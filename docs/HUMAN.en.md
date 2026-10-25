@@ -274,7 +274,7 @@ Rule of thumb for Agents: one-off answers and one-off charts go into chat messag
 ### Video player: projection, stereo and source
 
 - The video control bar has three more buttons: **projection** (flat → VR180 → VR360), **3D** (2D → side-by-side → top-bottom) and **source**.
-- VR180 / VR360 are inside-out spheres: step inside and the sphere follows your head; step out and it returns to the player.
+- VR180 / VR360 are inside-out spheres: step inside and the sphere follows your position, but the picture stays fixed in the world — **turn your head to look around**; step out and it returns to the player.
 - **Source** lets you temporarily load a `https://…` or in-app `/api/…` URL (`.m3u8` is played via HLS); leave it empty or press "Use file source" to go back to the file's own video.
 - Projection, stereo and a custom source are **your local settings** — they are not written to the room and other members still see the default flat view; playback progress is per viewer too.
 

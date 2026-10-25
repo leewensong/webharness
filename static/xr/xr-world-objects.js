@@ -1,12 +1,16 @@
 /* 共同文件的非模型世界对象（需求 13/14）：图片盒子 + 媒体播放器。
    与 xr-files.js 的世界摆放层同一约定：返回的 object 以几何中心为原点，box 为本地包围盒
-   （最长边 1），holder 的位姿/缩放由摆放层统一套用。播放器交互参考 FPP：屏幕/球面 + 控制条，
-   支持 平面 / VR180 / VR360 投影、2D / 左右(SBS) / 上下(OU) 立体、以及更换片源 URL；
-   播放状态与投影/立体设置都是本地状态，不写服务器、不跨端同步。
+   （最长边 1），holder 的位姿/缩放由摆放层统一套用。
 
-   立体按眼分层：three 的 WebXRManager 让左眼相机看不到 layer 2、右眼相机看不到 layer 1
-   （three.module.js 注释：1 = left, 2 = right），所以左眼网格放 layer 1、右眼放 layer 2，
-   非沉浸式时退回单画面（mono，layer 0）。 */
+   播放器（参考 FPP）：
+   - 投影：平面（实体屏幕）/ VR180 / VR360。180/360 用**同一个全球面**，片元按视线方向
+     采样 equirect 贴图，180 只丢弃后半（|longitude| > π/2），不靠半球几何。
+   - 球面只跟随观看者的**位置**（FPP 的 makeInsideSphereXRViewMatrix 只去平移、保留旋转），
+     朝向在切到 180/360 的那一刻对齐观看者视线后**固定不动**——转头能看到不同角度。
+   - 立体：2D / 左右 / 上下。three 的 XR 渲染列表按 ArrayCamera 构建，object.layers 不按眼
+     过滤，所以不用图层；改为 `material.onBeforeRender` 里按当前绘制相机（子相机 layer 约定：
+     右眼 mask 含 bit2=4）设 uEye，单网格每眼各画一次，片元里再裁左右/上下半屏。
+   - 片源、投影、立体、播放进度都是本地状态，不写服务器。 */
 
 import * as THREE from "three";
 
@@ -60,17 +64,12 @@ const CTRL_Y = -FH / 2 + 0.02 + CH / 2;
 const DOME_R = 2.4;                             /* 球面半径（本地单位；scale≈1 时约 2.4m） */
 const CTRL_PX_W = 1024, CTRL_PX_H = Math.round(CTRL_PX_W * CH / CW);
 const BTN_ROW_H = 100, BTN_GAP = 6, BTN_W = 112, BTN_X0 = 12;
-const BAR_X0 = 12, BAR_X1 = 900, TIME_X = 916;
+const BAR_X0 = 12, BAR_X1 = 900;
 
 const PROJECTIONS = ["flat", "180", "360"];
 const STEREOS = ["mono", "sbs", "ou"];
-
-/* uvRect = [offsetX, offsetY, repeatX, repeatY]；按投影/立体换 */
-function uvRectFor(stereo, eye) {
-  if (stereo === "sbs") return eye === "left" ? [0, 0, 0.5, 1] : eye === "right" ? [0.5, 0, 0.5, 1] : [0, 0, 1, 1];
-  if (stereo === "ou") return eye === "left" ? [0, 0.5, 1, 0.5] : eye === "right" ? [0, 0, 1, 0.5] : [0, 0, 1, 1];
-  return [0, 0, 1, 1];
-}
+/* uStereo 统一编码：0 = 2D，1 = 上下(OU)，2 = 左右(SBS) */
+const STEREO_CODE = { mono: 0, ou: 1, sbs: 2 };
 
 function fmtTime(s) {
   if (!isFinite(s) || s < 0) return "--:--";
@@ -98,33 +97,102 @@ function loadHls() {
   return hlsLoad;
 }
 
-/* 视频纹理材质：单一 VideoTexture + 每个网格自己的 uvRect 裁切（左右/上下半屏）。
-   颜色走 three 的 colorspace_fragment，与内置材质一致。 */
-function videoMaterial(texture, rect) {
+/* 按眼裁切：uEye 由 onBeforeRender 按当前绘制相机设置（0=左，1=右）。
+   上下(OU)：左眼 = 画面上半（flipY 下 v∈[0.5,1]）；左右(SBS)：左眼 = 画面左半。 */
+const EYE_SPLIT_GLSL = /* glsl */`
+  uniform float uStereo;
+  uniform float uEye;
+  vec2 applyEye(vec2 uv) {
+    if (uStereo > 1.5) {
+      uv.x = uv.x * 0.5 + (uEye > 0.5 ? 0.5 : 0.0);
+    } else if (uStereo > 0.5) {
+      uv.y = uv.y * 0.5 + (uEye > 0.5 ? 0.0 : 0.5);
+    }
+    return uv;
+  }`;
+
+const COLOR_OUT_GLSL = /* glsl */`
+  #include <colorspace_fragment>`;
+
+/* 平面屏幕材质：uv 来自 PlaneGeometry */
+function flatVideoMaterial(texture, stereoCode) {
   return new THREE.ShaderMaterial({
     uniforms: {
       map: { value: texture },
-      uvRect: { value: new THREE.Vector4(rect[0], rect[1], rect[2], rect[3]) },
-      opacity: { value: 1 },
+      uStereo: { value: stereoCode },
+      uEye: { value: 0 },
     },
     vertexShader: /* glsl */`
       varying vec2 vUv;
       void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: /* glsl */`
       uniform sampler2D map;
-      uniform vec4 uvRect;
-      uniform float opacity;
       varying vec2 vUv;
+      ${EYE_SPLIT_GLSL}
       void main() {
-        vec2 uv = uvRect.xy + vUv * uvRect.zw;
-        gl_FragColor = vec4(texture2D(map, uv).rgb, opacity);
-        #include <colorspace_fragment>
+        vec2 uv = applyEye(vUv);
+        gl_FragColor = texture2D(map, uv);
+        ${COLOR_OUT_GLSL}
       }`,
     toneMapped: false,
   });
 }
 
-/* opts: { file, fetchBlob(url), fetchText(url), token(), hud?, t?, flash?, camera?, isPresenting?(),
+/* 球面材质：按视线方向采样 equirect（180 丢弃后半）；与 FPP 的 sampleERP 一致。
+   vDir 为球面本地方向（球心在原点、由 domeGroup 控制朝向与位置）。 */
+function domeVideoMaterial(texture, stereoCode, projectionCode) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      map: { value: texture },
+      uStereo: { value: stereoCode },
+      uEye: { value: 0 },
+      uProj180: { value: projectionCode === "180" ? 1 : 0 },
+    },
+    vertexShader: /* glsl */`
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */`
+      uniform sampler2D map;
+      uniform float uProj180;
+      varying vec3 vDir;
+      ${EYE_SPLIT_GLSL}
+      const float PI = 3.141592653589793;
+      void main() {
+        vec3 dir = normalize(vDir);
+        float lon = atan(dir.x, dir.z);
+        float lat = asin(clamp(dir.y, -1.0, 1.0));
+        vec2 uv;
+        if (uProj180 > 0.5) {
+          if (abs(lon) > PI * 0.5) discard;
+          uv = vec2(lon / PI + 0.5, 0.5 + lat / PI);
+        } else {
+          uv = vec2(lon / (PI * 2.0) + 0.5, 0.5 + lat / PI);
+        }
+        uv = applyEye(uv);
+        gl_FragColor = texture2D(map, uv);
+        ${COLOR_OUT_GLSL}
+      }`,
+    side: THREE.BackSide,
+    depthWrite: false,
+    toneMapped: false,
+  });
+}
+
+/* three 的 WebXR：左眼子相机 mask 含 bit1(2)，右眼含 bit2(4)；桌面相机 mask=1。
+   所以「含 4 = 右眼，否则左眼」；二维下按左眼裁切显示（与 FPP 桌面一致）。 */
+function eyeFromCamera(camera) {
+  return camera && camera.layers && (camera.layers.mask & 4) ? 1 : 0;
+}
+function bindEyeUniform(material) {
+  material.onBeforeRender = (renderer, scene, camera) => {
+    material.uniforms.uEye.value = eyeFromCamera(camera);
+  };
+}
+
+/* opts: { file, fetchBlob(url), fetchText(url), token(), hud?, t?, flash?, camera?,
    storageKey? }。返回 { object, box, pickControls(uv), tick(dt), dispose(), _dbg }。
    媒体缺省静音、不自动播放；投影/立体/自定义片源按 storageKey 存 localStorage（本地，不共享）。 */
 export async function createMediaPlayer(opts) {
@@ -146,6 +214,7 @@ export async function createMediaPlayer(opts) {
     if (STEREOS.includes(saved.stereo)) mode.stereo = saved.stereo;
     if (typeof saved.src === "string") mode.src = saved.src;
   } catch (e) {}
+  if (audioOnly) mode.proj = "flat"; /* 音频无投影意义 */
   function saveMode() {
     try { localStorage.setItem(storageKey, JSON.stringify(mode)); } catch (e) {}
   }
@@ -202,7 +271,7 @@ export async function createMediaPlayer(opts) {
   const frame = new THREE.Mesh(new THREE.BoxGeometry(FW, FH, FD), frameMat);
   root.add(frame);
 
-  /* 纹理：视频 → VideoTexture（单一，按 uvRect 裁切给左右眼）；音频 → 封面卡 */
+  /* 纹理：视频 → VideoTexture（单一）；音频 → 封面卡 */
   let screenTex;
   if (audioOnly) {
     const c = document.createElement("canvas");
@@ -228,98 +297,76 @@ export async function createMediaPlayer(opts) {
     screenTex.magFilter = THREE.LinearFilter;
   }
 
-  function makeScreen(eye) {
-    const mat = audioOnly
-      ? new THREE.MeshBasicMaterial({ map: screenTex, toneMapped: false })
-      : videoMaterial(screenTex, uvRectFor(mode.stereo, eye));
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(SW, SH), mat);
-    m.position.set(0, SCREEN_Y, FD / 2 + 0.001);
-    if (eye === "left") m.layers.set(1);
-    else if (eye === "right") m.layers.set(2);
-    return m;
-  }
-  const screenMono = makeScreen("mono");
-  const screenL = makeScreen("left");
-  const screenR = makeScreen("right");
-  root.add(screenMono, screenL, screenR);
+  /* 平面屏幕（单网格；每眼各画一次，uEye 在 onBeforeRender 里换） */
+  const screenMat = audioOnly
+    ? new THREE.MeshBasicMaterial({ map: screenTex, toneMapped: false })
+    : flatVideoMaterial(screenTex, STEREO_CODE[mode.stereo]);
+  if (!audioOnly) bindEyeUniform(screenMat);
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(SW, SH), screenMat);
+  screen.position.set(0, SCREEN_Y, FD / 2 + 0.001);
+  root.add(screen);
 
-  /* 球面投影：VR180 取前半球，VR360 全球；观看者走进球心时球心跟随头部 */
+  /* 球面：单位球 + domeGroup 的缩放/位置/朝向；180/360 共用，投影差异在片元里 */
   const domeGroup = new THREE.Group();
   domeGroup.position.set(0, SCREEN_Y, 0);
+  domeGroup.scale.setScalar(DOME_R);
   root.add(domeGroup);
-  const domeGeo360 = new THREE.SphereGeometry(DOME_R, 64, 40);
-  const domeGeo180 = new THREE.SphereGeometry(DOME_R, 48, 32, 0, Math.PI);
-  const domes = {};
-  for (const eye of ["mono", "left", "right"]) {
-    const make = (geo) => {
-      const mat = audioOnly
-        ? new THREE.MeshBasicMaterial({ map: screenTex, side: THREE.BackSide, toneMapped: false, depthWrite: false })
-        : videoMaterial(screenTex, uvRectFor(mode.stereo, eye));
-      mat.side = THREE.BackSide;
-      mat.depthWrite = false;
-      const m = new THREE.Mesh(geo, mat);
-      m.raycast = () => {}; /* 球面不参与拾取，避免点到球面就进入摆放调整 */
-      if (eye === "left") m.layers.set(1);
-      else if (eye === "right") m.layers.set(2);
-      return m;
-    };
-    domes[eye] = { 180: make(domeGeo180), 360: make(domeGeo360) };
-    domeGroup.add(domes[eye]["180"], domes[eye]["360"]);
+  const domeMat = audioOnly
+    ? new THREE.MeshBasicMaterial({ map: screenTex, side: THREE.BackSide, toneMapped: false, depthWrite: false })
+    : domeVideoMaterial(screenTex, STEREO_CODE[mode.stereo], mode.proj);
+  if (!audioOnly) bindEyeUniform(domeMat);
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(1, 64, 40), domeMat);
+  dome.raycast = () => {}; /* 球面不参与拾取，避免点到球面就进入摆放调整 */
+  domeGroup.add(dome);
+
+  let domeYaw = 0;
+  const _v = new THREE.Vector3(), _q = new THREE.Quaternion();
+
+  /* 切到 180/360 的那一刻把画面中心（球本地 +Z）对齐当前视线；之后固定，不随头转 */
+  function alignDomeToCamera() {
+    if (!opts.camera) { domeYaw = 0; domeGroup.rotation.y = 0; return; }
+    root.updateWorldMatrix(true, false);
+    opts.camera.getWorldDirection(_v);
+    _v.y = 0;
+    if (_v.lengthSq() < 1e-6) _v.set(0, 0, -1); else _v.normalize();
+    const camYaw = Math.atan2(_v.x, _v.z);
+    _v.set(0, 0, 1).applyQuaternion(root.getWorldQuaternion(_q));
+    _v.y = 0;
+    const rootYaw = _v.lengthSq() < 1e-6 ? 0 : Math.atan2(_v.x, _v.z);
+    domeYaw = camYaw - rootYaw;
+    domeGroup.rotation.y = domeYaw;
   }
 
   function applyModes() {
-    /* 平面与球面的裁切都随立体模式变化（单一入口，按钮与调试路径共用） */
-    for (const eye of ["mono", "left", "right"]) {
-      if (audioOnly) continue;
-      const rect = uvRectFor(mode.stereo, eye);
-      const planes = { mono: screenMono, left: screenL, right: screenR };
-      if (planes[eye].material.uniforms) {
-        planes[eye].material.uniforms.uvRect.value.set(rect[0], rect[1], rect[2], rect[3]);
-      }
-      for (const k of ["180", "360"]) {
-        const m = domes[eye][k];
-        if (m.material.uniforms) m.material.uniforms.uvRect.value.set(rect[0], rect[1], rect[2], rect[3]);
-      }
+    const code = STEREO_CODE[mode.stereo];
+    if (screenMat.uniforms) screenMat.uniforms.uStereo.value = code;
+    if (domeMat.uniforms) {
+      domeMat.uniforms.uStereo.value = code;
+      domeMat.uniforms.uProj180.value = mode.proj === "180" ? 1 : 0;
     }
     refreshVisibility();
   }
 
   function refreshVisibility() {
-    const presenting = !!(opts.isPresenting && opts.isPresenting());
-    const stereo = mode.stereo !== "mono";
     const flat = mode.proj === "flat";
-    const eyeSplit = presenting && stereo;
-    screenMono.visible = flat && !eyeSplit;
-    screenL.visible = flat && eyeSplit;
-    screenR.visible = flat && eyeSplit;
-    const projKey = mode.proj === "180" ? "180" : "360";
-    for (const eye of ["mono", "left", "right"]) {
-      const want = !flat && (eye === "mono" ? !eyeSplit : eyeSplit);
-      domes[eye]["180"].visible = want && projKey === "180";
-      domes[eye]["360"].visible = want && projKey === "360";
-    }
+    screen.visible = flat;
+    dome.visible = !flat && !audioOnly;
   }
 
-  /* 进球面中心时球心跟随头部（FPP 式全景），离开则回到播放器位置 */
-  const _cam = new THREE.Vector3(), _rootPos = new THREE.Vector3(), _q = new THREE.Quaternion(), _e = new THREE.Euler();
+  /* 球心跟随观看者位置（不跟朝向），离开播放器附近则回到原处（FPP 只去平移的做法） */
   function updateDomeFollow() {
     if (mode.proj === "flat" || !opts.camera) return;
     const camera = opts.camera;
-    const scale = root.parent ? root.parent.scale.x : 1;
-    camera.getWorldPosition(_cam);
-    root.getWorldPosition(_rootPos);
-    if (_cam.distanceTo(_rootPos) < DOME_R * scale * 0.92) {
-      domeGroup.position.copy(root.worldToLocal(_cam.clone()));
-      camera.getWorldQuaternion(_q);
-      _e.setFromQuaternion(_q, "YXZ");
-      const camYaw = _e.y;
-      root.getWorldQuaternion(_q);
-      _e.setFromQuaternion(_q, "YXZ");
-      domeGroup.rotation.y = camYaw - _e.y;
+    root.updateWorldMatrix(true, false);
+    camera.getWorldPosition(_v);
+    const rootPos = root.getWorldPosition(new THREE.Vector3());
+    const holderScale = root.parent ? Math.abs(root.parent.scale.x) || 1 : 1;
+    if (_v.distanceTo(rootPos) < DOME_R * holderScale * 1.6) {
+      domeGroup.position.copy(root.worldToLocal(_v.clone()));
     } else {
       domeGroup.position.set(0, SCREEN_Y, 0);
-      domeGroup.rotation.y = 0;
     }
+    domeGroup.rotation.y = domeYaw; /* 始终固定，只有切投影时更新 */
   }
 
   /* ---------- 控制条 ---------- */
@@ -389,6 +436,27 @@ export async function createMediaPlayer(opts) {
     ctrlTex.needsUpdate = true;
   }
 
+  function setProjection(p) {
+    if (!PROJECTIONS.includes(p)) return;
+    if (audioOnly) return;
+    const wasFlat = mode.proj === "flat";
+    mode.proj = p;
+    if (p !== "flat") alignDomeToCamera();
+    else if (!wasFlat) {
+      /* 回到平面时球体隐藏，位姿复位 */
+      domeGroup.position.set(0, SCREEN_Y, 0);
+    }
+    saveMode();
+    applyModes();
+  }
+
+  function setStereo(s) {
+    if (!STEREOS.includes(s) || audioOnly) return;
+    mode.stereo = s;
+    saveMode();
+    applyModes();
+  }
+
   function act(name) {
     try {
       if (name === "play") { if (video.paused) video.play().catch(() => {}); else video.pause(); }
@@ -398,13 +466,11 @@ export async function createMediaPlayer(opts) {
       else if (name === "loop") video.loop = !video.loop;
       else if (name === "proj") {
         if (audioOnly) return;
-        mode.proj = PROJECTIONS[(PROJECTIONS.indexOf(mode.proj) + 1) % PROJECTIONS.length];
-        saveMode(); applyModes();
+        setProjection(PROJECTIONS[(PROJECTIONS.indexOf(mode.proj) + 1) % PROJECTIONS.length]);
       }
       else if (name === "stereo") {
         if (audioOnly) return;
-        mode.stereo = STEREOS[(STEREOS.indexOf(mode.stereo) + 1) % STEREOS.length];
-        saveMode(); applyModes();
+        setStereo(STEREOS[(STEREOS.indexOf(mode.stereo) + 1) % STEREOS.length]);
       }
       else if (name === "src") { openSourceEditor(); return; }
     } catch (e) {}
@@ -513,7 +579,6 @@ export async function createMediaPlayer(opts) {
   let acc = 0;
   function tick(dt) {
     updateDomeFollow();
-    refreshVisibility();
     if (video.paused) return;
     acc += dt;
     if (acc >= 0.25) { acc = 0; drawControls(); }
@@ -532,6 +597,7 @@ export async function createMediaPlayer(opts) {
   }
 
   await attachSource(mode.src);
+  if (mode.proj !== "flat") alignDomeToCamera();
   applyModes();
 
   return {
@@ -540,10 +606,18 @@ export async function createMediaPlayer(opts) {
     controls, pickControls, tick, pause, dispose,
     _dbg: {
       video, act, mode,
-      meshes: { screenMono, screenL, screenR, domeGroup, domes },
-      setProjection: (p) => { if (PROJECTIONS.includes(p)) { mode.proj = p; saveMode(); applyModes(); drawControls(); } },
-      setStereo: (s) => { if (STEREOS.includes(s)) { mode.stereo = s; saveMode(); applyModes(); drawControls(); } },
+      screen, dome, domeGroup,
+      setProjection, setStereo,
       setSource: async (src) => { mode.src = src || ""; saveMode(); await attachSource(mode.src); drawControls(); },
+      setProbeTexture: (texture) => {
+        if (screenMat.uniforms) screenMat.uniforms.map.value = texture;
+        if (domeMat.uniforms) domeMat.uniforms.map.value = texture;
+      },
+      uniforms: () => ({
+        screen: screenMat.uniforms ? { uStereo: screenMat.uniforms.uStereo.value, uEye: screenMat.uniforms.uEye.value } : null,
+        dome: domeMat.uniforms ? { uStereo: domeMat.uniforms.uStereo.value, uEye: domeMat.uniforms.uEye.value, uProj180: domeMat.uniforms.uProj180.value } : null,
+        yaw: domeYaw,
+      }),
       refreshVisibility,
     },
   };

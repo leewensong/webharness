@@ -404,10 +404,10 @@ else: 放行
 
 ## 视频播放器：投影 / 立体 / 片源（需求 14）
 
-- **按眼分层**：three r186 的 `WebXRManager` 在 `updateCamera` 里固定 `cameraL.layers.mask = cameraXR.layers.mask & -5`、`cameraR.layers.mask = ... & -3`（源码注释「1 = left, 2 = right」）。因此左眼网格 `layers.set(1)`、右眼 `layers.set(2)`、单画面网格留在 layer 0；非沉浸式时隐藏左右网格、显示单画面（`opts.isPresenting()`）。
-- **单一 VideoTexture + uvRect**：平面/球面共用一个 `VideoTexture`，每个网格一个 `ShaderMaterial`，uniform `uvRect = [offsetX, offsetY, repeatX, repeatY]`。2D=(0,0,1,1)；SBS 左=(0,0,.5,1) 右=(.5,0,.5,1)；OU 左=(0,.5,1,.5) 右=(0,0,1,.5)。片元里 `texture2D(map, uvRect.xy + vUv*uvRect.zw)` 后接 `#include <colorspace_fragment>`，与内置材质同一色彩管线；避免为两只眼各建一份视频纹理（每帧双份上传）。
-- **球面**：`SphereGeometry(2.4, 64, 40)`（360）与 `SphereGeometry(2.4, 48, 32, 0, π)`（180，覆盖 +Z 前半球）；材质 `BackSide`、`depthWrite:false`；`mesh.raycast = () => {}` 让球面不参与拾取。
-- **跟随**：`tick()` 里若投影非平面且相机到播放器距离 < 2.4×scale×0.92，把球心放到 `root.worldToLocal(camera)` 并按「相机 yaw − root yaw」转向；否则回到 `(0, SCREEN_Y, 0)`。球心跟随只影响本地渲染。
+- **按眼裁切（不用图层）**：three 的 XR 渲染列表用 ArrayCamera 构建（`cameraXR.layers.mask = camera.layers.mask | 0b110`，再渲染每个子相机），`object.layers` 不按眼过滤——所以「左眼 layer 1 / 右眼 layer 2」不成立（两只眼的网格会同时画进每只眼）。正确做法：单网格 + `material.onBeforeRender(renderer, scene, camera)` 里按当前绘制相机设 uniform `uEye`（`cameraR.layers.mask` 含 bit2 = 右眼；桌面相机 mask=1 → 左眼），片元按 `uStereo`（0=2D、1=上下、2=左右）裁半屏；桌面按左眼裁切显示，切换立体立刻可见（与 FPP 一致）。
+- **单一 VideoTexture + 片元裁切**：平面与球面共用一个 `VideoTexture`；裁切公式：左右 `u' = u*0.5 + (右?0.5:0)`；上下 `v' = v*0.5 + (左?0.5:0)`（flipY 下 v=1 是画面上沿，左眼取上半）。片元末尾 `#include <colorspace_fragment>`，与内置材质同一色彩管线；避免为两只眼各建一份视频纹理（每帧双份上传）。
+- **球面投影（方向采样）**：与 FPP 相同——**一个全球面**（`SphereGeometry(1, 64, 40)`，domeGroup 缩放到 2.4），顶点传 `vDir = normalize(position)`；片元里 `lon = atan(dir.x, dir.z)`、`lat = asin(dir.y)`，`u = lon/范围 + 0.5`、`v = 0.5 + lat/π`（flipY），180 时范围为 π 且 `|lon| > π/2` discard。180 不再依赖半球几何朝向，不会出现「半球朝错方向看不见」。球面 `BackSide`、`depthWrite:false`、`raycast = () => {}`。
+- **球面朝向与跟随（FPP `makeInsideSphereXRViewMatrix`：只把视图矩阵平移清零、保留旋转）**：切到 180/360 的那一刻把球本地 +Z（画面中心）对齐当前观看者视线并**固定**（`domeYaw = camYaw − rootYaw`）；`tick()` 只按观看者位置平移球心（距离 < 1.6×半径时），**绝不跟随头部旋转**——转头能看到不同角度；离开附近回到播放器位置。
 - **片源**：HUD DOM 输入行（与文本编辑面板同风格、同系统键盘路径）。`attachSource(src)`：hls → 原生/hls.js；`/` 开头 → Bearer 取 blob；`http(s)` → 直接 `video.src`（`crossOrigin=anonymous`）。切换前 `cleanupSource()`（destroy hls / pause / removeAttribute / revoke）。
 - **持久化**：`localStorage["wh.xrplayer.<room>.<fileId>"] = {proj, stereo, src}`；只读本地，不写服务器。文件内容替换导致播放器重建后仍按该键恢复偏好。
 - **控制条布局**：两行。第一行按钮（⏪10 / ▶⏸ / 10⏩ / 静音 / 循环 / 投影 / 立体 / 片源，音频省略后两个），第二行进度条 + 当前/总时长。按钮区与进度区分别命中（`BTN_ROW_H` 分界），进度条点击即跳转。
