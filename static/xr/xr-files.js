@@ -448,6 +448,8 @@ export function createXRFiles(opts) {
       const placed = !!(curFile.world && curFile.world.visible);
       if (canEdit()) items.push({ act: "menuReshow", label: placed ? t("xrFileUnplace") : t("xrFileReshow"), dim: placementPending(curFile.id) });
       if (!placed && placeChatModel && canTempPreview(curFile)) items.push({ act: "menuTemp", label: t(tempFileId === curFile.id ? "xrFileHideModel" : "xrFileTemp") });
+      /* 随时可用的「找回」：拖飞/收起的物体一键回到面前 */
+      if (canEdit()) items.push({ act: "menuBring", label: t("xrFileBring"), dim: placementPending(curFile.id) });
       /* GLB 内置动画控制：仅已摆入且带动画；无动画不发条目（纯本地操作，无需 canEdit） */
       const rec = worldRecs.get(curFile.id);
       if (rec && rec.state === "ready" && rec.clips && rec.clips.length) {
@@ -508,6 +510,8 @@ export function createXRFiles(opts) {
       toggleFilePlacement(f);
     } else if (act === "menuTemp") {
       toggleTempPreview(f);
+    } else if (act === "menuBring") {
+      await bringToFront(f);
     } else if (act === "menuAnimToggle") {
       const rec = worldRecs.get(f.id);
       if (rec && rec.mixer) {
@@ -883,6 +887,8 @@ export function createXRFiles(opts) {
         } else {
           rec.file = f;
           rec.pendingPlace = false; /* 另一客户端已摆入，按远端位姿显示，不重新计算 */
+          rec.pendingScale = null;
+          rec.pendingRespawn = false;
           if (rec.state === "ready") applyPose(rec);
         }
       }
@@ -944,21 +950,59 @@ export function createXRFiles(opts) {
           rec.action = rec.mixer.clipAction(clips[0]);
           rec.action.play();
         }
-        if (rec.pendingPlace) doInitialPlace(rec);
+        if (rec.pendingPlace) doInitialPlace(rec, { scale: rec.pendingScale, respawn: !!rec.pendingRespawn });
         else applyPose(rec);
       } catch (err) {
         if (currentWorldRec(rec)) {
           rec.state = "failed";
           if (statusEl) statusEl.textContent = t("xrFileLoadFail");
-          if (rec.pendingPlace) { rec.pendingPlace = false; removeWorld(rec.file.id); }
+          if (rec.pendingPlace) { rec.pendingPlace = false; rec.pendingScale = null; rec.pendingRespawn = false; removeWorld(rec.file.id); }
           drawPanel();
         }
       }
     })();
   }
 
-  /* 摆入（任务 16）：**已收起过的**按服务端保留的位姿复现；只在从未摆过时才在摆放者
-     面前空位算一次初始位姿（Box3 ~1m 归一化 + 底边落地 + 朝向摆放者）。 */
+  /* 「跑远/越界」判定：超出房间合理范围（拖飞、抬到天上、落到地下）→ 再显示时复位。
+     阈值取略大于展厅墙半径 6m；房间场景外壳更大时也留有余量。 */
+  const SAFE_RADIUS = 6.5;
+  const SAFE_MAX_Y = 5;
+  const SAFE_MIN_Y = -0.5;
+  function poseIsLost(pose) {
+    if (!pose || !Array.isArray(pose.position)) return true;
+    const [x, y, z] = pose.position;
+    if (![x, y, z].every(Number.isFinite)) return true;
+    return Math.hypot(x, z) > SAFE_RADIUS || y > SAFE_MAX_Y || y < SAFE_MIN_Y;
+  }
+
+  /* 用户正前方的落点：面前 1.6m、限制在半径 5.5m 内（别放到墙外）、面向用户。
+     y 需要知道物体原始包围盒，所以由调用方（doInitialPlace 或 frontPose）结合 box 计算。 */
+  function frontSpot() {
+    const p = camera.getWorldPosition(new THREE.Vector3());
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()));
+    fwd.y = 0;
+    if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1); else fwd.normalize();
+    let x = p.x + fwd.x * 1.6;
+    let z = p.z + fwd.z * 1.6;
+    const hr = Math.hypot(x, z);
+    if (hr > 5.5) { x *= 5.5 / hr; z *= 5.5 / hr; }
+    return { x, z, yaw: Math.atan2(p.x - x, p.z - z) };
+  }
+
+  /* 已就绪对象的「放到我面前」位姿（保留当前缩放，底边落地） */
+  function frontPose(rec, scaleOpt) {
+    const spot = frontSpot();
+    const size = rec.box ? rec.box.getSize(new THREE.Vector3()) : new THREE.Vector3(0.5, 1, 0.5);
+    const s = Number.isFinite(scaleOpt) && scaleOpt > 0 ? scaleOpt : rec.holder.scale.x || 1;
+    return {
+      position: [+spot.x.toFixed(4), +((size.y / 2) * s).toFixed(4), +spot.z.toFixed(4)],
+      rotation: [0, +spot.yaw.toFixed(4), 0],
+      scale: [+s.toFixed(4), +s.toFixed(4), +s.toFixed(4)],
+    };
+  }
+
+  /* 摆入（任务 16）：**已收起过的**按服务端保留的位姿复现；位姿跑远/越界时复位到
+     用户正前方（保留原缩放）；只在从未摆过时才按 Box3 ~1m 归一化算初始位姿。 */
   async function placeFile(file) {
     if (!canEdit()) { if (statusEl) statusEl.textContent = t("xrFileNoPerm"); return; }
     if (disposed || placementPending(file.id)) return;
@@ -967,6 +1011,29 @@ export function createXRFiles(opts) {
     if (tempFileId === file.id) clearTempPreview();
     const stored = file.world && file.world.pose;
     if (stored && stored.position) {
+      /* 拖飞/越界过：不按原位姿复现，复位到用户正前方（保留原缩放） */
+      if (poseIsLost(stored)) {
+        const scale0 = Array.isArray(stored.scale) ? stored.scale[0] : null;
+        let rec0 = worldRecs.get(file.id);
+        if (!rec0) {
+          rec0 = newRec(file);
+          rec0.pendingPlace = true;
+          rec0.pendingScale = scale0;
+          rec0.pendingRespawn = true;
+          loadWorldModel(rec0);
+          drawPanel();
+          return;
+        }
+        if (rec0.state !== "ready") {
+          rec0.pendingPlace = true;
+          rec0.pendingScale = scale0;
+          rec0.pendingRespawn = true;
+          return;
+        }
+        if (rec0.placing) return;
+        doInitialPlace(rec0, { scale: scale0, respawn: true });
+        return;
+      }
       const undo = pushUndo(file, "place", snapshotOf(file)); /* 再显示可撤销（撤销 = 又收起来） */
       placementBusy.add(file.id);
       drawPanel();
@@ -1002,20 +1069,19 @@ export function createXRFiles(opts) {
     doInitialPlace(rec);
   }
 
-  async function doInitialPlace(rec) {
+  async function doInitialPlace(rec, opts) {
     if (!currentWorldRec(rec) || rec.placing || rec.state !== "ready") return;
     rec.placing = true;
     rec.pendingPlace = false;
-    const p = camera.getWorldPosition(new THREE.Vector3());
-    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()));
-    fwd.y = 0;
-    if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1);
-    fwd.normalize();
-    const spot = { x: p.x + fwd.x * 1.6, z: p.z + fwd.z * 1.6 };
-    const rotY = Math.atan2(p.x - spot.x, p.z - spot.z);
+    const o = opts || {};
+    const spot = frontSpot();
+    const rotY = spot.yaw;
     const size = rec.box.getSize(new THREE.Vector3());
     const maxDim = Math.max(size.x, size.y, size.z) || 1;
-    const s = THREE.MathUtils.clamp(1.0 / maxDim, 0.02, MAX_WORLD_SCALE);
+    /* 复位/放到我面前：保留原缩放；首次摆入：归一化到约 1m */
+    const s = Number.isFinite(o.scale) && o.scale > 0
+      ? THREE.MathUtils.clamp(o.scale, 0.02, MAX_WORLD_SCALE)
+      : THREE.MathUtils.clamp(1.0 / maxDim, 0.02, MAX_WORLD_SCALE);
     const undoFile = filesCache.find((f) => f.id === rec.file.id);
     const undo = undoFile && !(undoFile.world && undoFile.world.visible) ? pushUndo(undoFile, "place", snapshotOf(undoFile)) : null;
     try {
@@ -1030,7 +1096,7 @@ export function createXRFiles(opts) {
       });
       if (!currentWorldRec(rec)) return;
       applyFilePayload(payload.file, payload.revision);
-      flash(t("xrFilePlace"));
+      flash(o.respawn ? t("xrFileRespawned") : t("xrFilePlace"));
     } catch (err) {
       removeUndo(undo); /* 只移除本次失败操作，不能弹掉其他文件的并发操作 */
       if (currentWorldRec(rec)) removeWorld(rec.file.id);
@@ -1039,6 +1105,61 @@ export function createXRFiles(opts) {
       rec.placing = false;
       drawPanel();
     }
+  }
+
+  /* 「放到我面前」：不管已显示/已收起、拖到多远，都拉回用户正前方（保留缩放）。
+     已就绪 → 直接算位姿写服务端；未显示/未就绪 → 加载完成后走 doInitialPlace。 */
+  async function bringToFront(file) {
+    if (!canEdit()) { if (statusEl) statusEl.textContent = t("xrFileNoPerm"); return; }
+    if (disposed || placementPending(file.id)) return;
+    file = filesCache.find((f) => f.id === file.id);
+    if (!file) return;
+    if (tempFileId === file.id) clearTempPreview();
+    const stored = file.world && file.world.pose;
+    const scale0 = Array.isArray(stored && stored.scale) ? stored.scale[0] : null;
+    const visible = !!(file.world && file.world.visible);
+    const rec = worldRecs.get(file.id);
+    if (visible && rec && rec.state === "ready" && rec.box) {
+      if (rec.placing) return;
+      const pose = frontPose(rec, scale0);
+      const undo = pushUndo(file, "move", snapshotOf(file));
+      placementBusy.add(file.id);
+      drawPanel();
+      try {
+        await putPlacement(file.id, {
+          visible: true,
+          ...pose,
+          ...(stored && stored.spin != null ? { spin: stored.spin } : {}),
+        });
+        flash(t("xrFileBrought"));
+      } catch (err) {
+        removeUndo(undo);
+        if (statusEl) statusEl.textContent = (err && err.message) || t("xrSendFail");
+      } finally {
+        placementBusy.delete(file.id);
+        drawPanel();
+      }
+      return;
+    }
+    let r2 = rec;
+    if (!r2) {
+      r2 = newRec(file);
+      r2.pendingPlace = true;
+      r2.pendingScale = scale0;
+      r2.pendingRespawn = true;
+      loadWorldModel(r2);
+      drawPanel();
+      return;
+    }
+    if (r2.state !== "ready") {
+      r2.pendingPlace = true;
+      r2.pendingScale = scale0;
+      r2.pendingRespawn = true;
+      drawPanel();
+      return;
+    }
+    if (r2.placing) return;
+    doInitialPlace(r2, { scale: scale0, respawn: true });
   }
 
   function applyFilePayload(f2, rev) {
