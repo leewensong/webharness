@@ -157,7 +157,7 @@
   - _需求：13.1、13.4、13.5、13.6、13.7_
 - [ ] 28. vendor：three 0.186 FBX/OBJ/STL/PLY/3MF/USD Loader + fflate/NURBS/usd 解析器；hls.js 1.6.0 light（Apache-2.0）
   - _需求：13.4、13.5_
-- [ ] 29. `static/model-loaders.js` 共享多格式解析 + 后处理；model-preview.js 缩略图接入
+- [x] 29. `static/model-loaders.js` 共享多格式解析 + 后处理；model-preview.js 缩略图接入
   - _需求：13.5、13.8_
 - [ ] 30. xr-files.js：世界对象分派（model / picture 盒子 / media 播放器）、播放器控制条拾取与本地播放、资源释放；列表与预览面板按钮对全部可摆放 kind 生效；非 glTF 隐藏临时预览
   - _需求：13.1、13.2、13.3、13.5_
@@ -172,3 +172,8 @@
 - [x] 34. 片源切换：HUD URL 输入、HLS 自动识别、Bearer 站内地址、恢复原片源；localStorage 偏好
   - _需求：14.5–14.7、14.9_
 - [ ] 35. 验证：桌面模块级（球面/分层/uvRect/片源切换）+ Quest 真机抽查（立体与全景观感）
+
+## Phase 7：glTF 压缩解码与资源库筛选
+
+- [x] 36. Draco / KTX2(basis) / meshopt 解码：vendor three 0.186 解码器与 wasm，统一 `createGLTFLoader` 接入共同文件、聊天附件、形象、房间场景；资源库形象/场景选择器只列 glTF 家族
+  - _需求：13.5、13.6_

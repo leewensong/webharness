@@ -17,7 +17,7 @@
    将来用户与 Agent 可自行决定位置（需求 9 的 xr_state，本期只预留）。 */
 
 import * as THREE from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { createGLTFLoader } from "../model-loaders.js";
 
 export const AREA = { w: 6, d: 3, h: 3.0 };      // 家具活动区（宽 × 深）
 export const SHELL = { w: 14, d: 12.6, zMin: -6.6, zMax: 6.0, wallH: 3.0 };
@@ -298,7 +298,7 @@ async function loadExternalScene(group, url, token, isDisposed, disposeFn) {
       objectUrl = URL.createObjectURL(await resp.blob());
       src = objectUrl;
     }
-    const gltf = await new GLTFLoader().loadAsync(src);
+    const gltf = await (await createGLTFLoader(undefined, opts.renderer)).loadAsync(src);
     model = gltf.scene || (gltf.scenes && gltf.scenes[0]);
     if (!model) throw new Error("empty scene");
     /* 源场景常自带灯光，会与既有的半球光/平行光叠加过曝 */

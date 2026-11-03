@@ -5,7 +5,7 @@
    任何 3D 故障不得影响 2D 正常聊天（需求 1.5、7.4）。 */
 
 import * as THREE from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { createGLTFLoader } from "../model-loaders.js";
 import { isModelFilename } from "../model-preview.js";
 import { mergeXRI18n } from "./xr-i18n.js";
 import { createPanelSystem } from "./xr-panels.js";
@@ -151,7 +151,7 @@ export async function createXR(ctx) {
   /* ---------- 成员形象（需求 4）：xr-avatars 加载 GLB/VRM + 缺省胶囊，站位按用户名散列。
      初始成员取 roomInfo()（进入 3D 时已错过的最后一次 roomEvents 快照），之后随
      roomEvents 增量同步。加载失败静默回退胶囊（需求 4.5）。 */
-  const avatars = createAvatarSystem({ t, tf, username: ctx.username, token: ctx.token });
+  const avatars = createAvatarSystem({ t, tf, username: ctx.username, token: ctx.token, renderer });
   scene.add(avatars.group);
 
   /* ---------- 房间 3D 场景（需求 9 的 map3d） ----------
@@ -179,7 +179,7 @@ export async function createXR(ctx) {
     roomAppliedKey = key;
     let next = null;
     try {
-      next = buildRoomScene(desc, { token: ctx.token && ctx.token() });
+      next = buildRoomScene(desc, { token: ctx.token && ctx.token(), renderer });
     } catch (err) {
       console.warn("[xr] 房间场景构建失败，保持展厅", err);
       next = null;
@@ -721,7 +721,7 @@ export async function createXR(ctx) {
       renderFileMarkdown: ctx.renderFileMarkdown,
       placeChatModel, removeChatModel,
       disposeObjectTree,
-      statusEl, hud,
+      statusEl, hud, renderer,
       isPresenting: () => renderer.xr.isPresenting,
       pxPerM: PANEL_W / REF_CSS,
     });
@@ -1163,7 +1163,8 @@ export async function createXR(ctx) {
   const chatModels = new Map();  // msgId → THREE.Group（已归一化）
   const modelOrder = [];
   const placingModels = new Map(); // id → 本次加载票据；隐藏/关闭后旧回调作废
-  const gltfLoader = new GLTFLoader();
+  let gltfLoaderPromise = null;
+  const getGltfLoader = () => (gltfLoaderPromise ||= createGLTFLoader(undefined, renderer));
 
   function disposeObjectTree(obj) {
     obj.traverse((o) => {
@@ -1211,7 +1212,7 @@ export async function createXR(ctx) {
         src = objUrl;
       }
       if (disposed || placingModels.get(id) !== ticket) return false;
-      const gltf = await gltfLoader.loadAsync(src);
+      const gltf = await (await getGltfLoader()).loadAsync(src);
       const model = gltf.scene || (gltf.scenes && gltf.scenes[0]);
       if (disposed || placingModels.get(id) !== ticket) { if (model) disposeObjectTree(model); return false; }
       if (!model) throw new Error("empty model");

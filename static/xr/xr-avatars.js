@@ -4,8 +4,8 @@
    化身（需求 4.5）。退出 3D 时 dispose 全量释放。 */
 
 import * as THREE from "three";
-import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { VRMLoaderPlugin, VRMUtils } from "@pixiv/three-vrm";
+import { createGLTFLoader } from "../model-loaders.js";
 import { HAND_ORIENTATION, xrOrientationToPalm, measureHandFrame, handFrameWorld } from "./xr-hand-pose.js";
 import { readBodyTracking, measureHeadFrame } from "./xr-body-tracking.js";
 
@@ -164,8 +164,16 @@ export function createAvatarSystem(opts) {
   let inFlight = 0;
   const MAX_CONCURRENT = 2;
 
-  const gltfLoader = new GLTFLoader();
-  gltfLoader.register((parser) => new VRMLoaderPlugin(parser));
+  let gltfLoaderPromise = null;
+  function getGltfLoader() {
+    if (!gltfLoaderPromise) {
+      gltfLoaderPromise = createGLTFLoader(undefined, opts.renderer).then((loader) => {
+        loader.register((parser) => new VRMLoaderPlugin(parser));
+        return loader;
+      });
+    }
+    return gltfLoaderPromise;
+  }
 
   function disposeRec(rec) {
     rec.disposed = true;
@@ -348,7 +356,7 @@ export function createAvatarSystem(opts) {
         objUrl = URL.createObjectURL(await resp.blob());
         src = objUrl;
       }
-      const gltf = await gltfLoader.loadAsync(src);
+      const gltf = await (await getGltfLoader()).loadAsync(src);
       if (rec.disposed) return;
       if (rec.modelUrl !== job.url) return; /* 加载期间又换了形象：这份过期，丢弃 */
       const vrm = gltf.userData && gltf.userData.vrm;

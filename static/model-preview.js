@@ -52,7 +52,8 @@ function disposeObject(THREE, obj) {
    预览 dataURL 或 null。超时放弃后调用方不等待本 Promise，模型资源在 finally 中释放。 */
 async function renderFromBuffer(buffer, format) {
   const { THREE, parseModel } = await loadDeps();
-  const { object: model } = await parseModel(format, buffer);
+  const renderer = getRenderer(THREE);
+  const { object: model } = await parseModel(format, buffer, { renderer });
 
   const box = new THREE.Box3().setFromObject(model);
   if (box.isEmpty()) throw new Error("empty bounds");
@@ -74,7 +75,6 @@ async function renderFromBuffer(buffer, format) {
     camera.position.copy(center).addScaledVector(viewDir, dist);
     camera.lookAt(center);
 
-    const renderer = getRenderer(THREE);
     renderer.render(scene, camera);
     return renderer.domElement.toDataURL("image/png");
   } finally {

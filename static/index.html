@@ -3062,7 +3062,9 @@
       if (!grid) return;
       try {
         const data = await api("/api/library/resources");
-        const models = (data.resources || []).filter((r) => r.status === "active" && r.currentVersion && r.currentVersion.kind === "model");
+        const models = (data.resources || []).filter((r) => r.status === "active" && r.currentVersion
+          && r.currentVersion.kind === "model"
+          && ["model/gltf-binary", "model/gltf+json", "model/vrm"].includes(r.currentVersion.mime));
         if (!models.length) { grid.innerHTML = `<div class="hint">${escapeHtml(t("libraryModelEmpty"))}</div>`; return; }
         grid.innerHTML = models.map((r) => {
           const cv = r.currentVersion;
@@ -6258,7 +6260,9 @@
         <h4 style="margin:12px 0 6px">${escapeHtml(t("libraryVersionHistory"))}</h4>
         ${(() => {
           const cur = resource.currentVersion;
-          const usable = cur && cur.kind === "model" && cur.reviewStatus === "approved" && cur.scanStatus === "clean" && resource.status === "active";
+          const usable = cur && cur.kind === "model"
+            && ["model/gltf-binary", "model/gltf+json", "model/vrm"].includes(cur.mime)
+            && cur.reviewStatus === "approved" && cur.scanStatus === "clean" && resource.status === "active";
           return usable ? `<div class="inline-row" style="gap:6px;margin:6px 0">
             <button class="btn ghost small" data-use-avatar="${resource.id}">${escapeHtml(t("libraryUseAsAvatarBtn"))}</button>
             <button class="btn ghost small" data-use-scene="${resource.id}">${escapeHtml(t("libraryUseAsSceneBtn"))}</button>

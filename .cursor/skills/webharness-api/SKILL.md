@@ -673,7 +673,7 @@ sequenceDiagram
 | `text`（.txt/.json/.csv/.mermaid/.py…白名单扩展名） | 文本面板 | 文本面板 + 可 3D 编辑 | ✔ 数据/源码/图源码 |
 | `image`（png/jpg/gif/webp/bmp） | `<img>` | 纹理平面；可**摆入房间**为相框盒子 | ✔ 截图/设计图 |
 | `svg` | 位图化 `<img>`（不执行脚本） | 位图化；可摆入房间为相框盒子 | ✔ 矢量图 |
-| `model`（.glb/.gltf/.vrm，以及 .fbx/.obj/.stl/.ply/.3mf/.usdz/.usd/.usda/.usdc） | 3D 缩略卡 | **摆入房间**常驻展示；临时预览仅 glTF 家族 | ✔ 3D 一律走这里；首选自包含 .glb（OBJ 外挂 .mtl、FBX 外挂贴图不会被加载） |
+| `model`（.glb/.gltf/.vrm，以及 .fbx/.obj/.stl/.ply/.3mf/.usdz/.usd/.usda/.usdc） | 3D 缩略卡 | **摆入房间**常驻展示；临时预览仅 glTF 家族 | ✔ 3D 一律走这里；首选自包含 .glb（OBJ 外挂 .mtl、FBX 外挂贴图不会被加载）。Draco / KTX2 / meshopt 压缩的 glTF 直接支持 |
 | `video`（mp4/webm/mov/m4v，以及 HLS `.m3u8`） | 原生播放器 | 播放面板；可摆入房间为播放器（屏幕 + ⏪10/▶⏸/10⏩/静音/循环/进度条，播放状态各端本地） | |
 | `audio` | 原生控件 | 信息卡；可摆入房间为播放器（封面卡 + 控制条） | |
 | `other` | 下载 | 信息卡（引导回 2D） | |

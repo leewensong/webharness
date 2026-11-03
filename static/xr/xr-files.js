@@ -921,7 +921,7 @@ export function createXRFiles(opts) {
             box = pic.box.clone();
           } else {
             const format = modelFormatOf(rec.file.name, rec.file.mime) || "gltf";
-            const parsed = await parseModel(format, await blob.arrayBuffer());
+            const parsed = await parseModel(format, await blob.arrayBuffer(), { renderer: opts.renderer });
             model = parsed.object;
             animations = parsed.animations;
           }

@@ -383,6 +383,7 @@ else: 放行
 ### 客户端：共享加载模块 `static/model-loaders.js`
 
 - `modelFormatOf(name, mime)` → `gltf|fbx|obj|stl|ply|3mf|usd|null`；`parseModel(format, arrayBuffer)` → `{ object, animations }`，按格式动态 import 对应 Loader（vendored three 0.186：FBX/OBJ/STL/PLY/3MF/USD + fflate/NURBS/usd 解析器）。
+- **解码器**：`createGLTFLoader(manager, renderer)` 统一挂 `DRACOLoader`（vendor 的 `libs/draco/gltf/*`，走 wasm）、`KTX2Loader`（`libs/basis/*`，`detectSupport(renderer)`；无 renderer 时用 1×1 离屏渲染器）与 `MeshoptDecoder`（`libs/meshopt_decoder.module.js`，等 `ready`）。共同文件、聊天 3D 附件、形象、房间场景都走同一个工厂，避免各自漏配。
 - 统一后处理（参考 webxr-3d-viewer `normalizeModel`）：几何结果包成 `Mesh(MeshStandardMaterial)`、PLY 无 index 且无面 → `Points`、缺法线 `computeVertexNormals`、内置灯光隐藏、缺材质补中性材质；3MF 为 Z-up，外包一层 `rotation.x = -π/2`。
 - xr-files.js `loadWorldModel` 与 model-preview.js 缩略图都走 `parseModel`，位姿约定（holder 居中 + 显式 scale + 底边落地）不变。
 

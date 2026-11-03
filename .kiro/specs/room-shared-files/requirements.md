@@ -208,11 +208,11 @@
    - 播放状态（播放/暂停/进度/静音）SHALL 为**本地状态**，不写服务器、不跨端同步（同步播放列为暂缓项）；缺省静音、不自动播放（浏览器自动播放策略 + 避免多台播放器同时出声）。
    - 收起、删除、内容替换、退出 3D 时 SHALL 暂停并释放媒体元素与纹理。
 4. **流媒体**：`.m3u8`（HLS 播放列表）SHALL 归入 kind=video（mime `application/vnd.apple.mpegurl`）；播放器 SHALL 优先用原生 HLS（Safari/visionOS），否则按需加载内置 hls.js；播放列表本身经 Bearer 鉴权取回，列表内引用的分片地址按原样访问（建议写绝对地址）。
-5. **多格式 3D 模型**：kind=model SHALL 在 GLB/GLTF/VRM 之外识别 `.fbx .obj .stl .ply .3mf .usdz .usd .usda .usdc`（按扩展名；mime 用 `model/*` 细分），全部可在 XR 摆入房间与 2D 缩略图预览；加载器按需动态 import（不进 3D 首屏）。
+5. **多格式 3D 模型**：kind=model SHALL 在 GLB/GLTF/VRM 之外识别 `.fbx .obj .stl .ply .3mf .usdz .usd .usda .usdc`（按扩展名；mime 用 `model/*` 细分），全部可在 XR 摆入房间与 2D 缩略图预览；加载器按需动态 import（不进 3D 首屏）。glTF 的 **Draco / KTX2(basis) / meshopt** 压缩扩展 SHALL 内置解码（解码器与 wasm 随 three 0.186 vendor，按需加载）。
    - 只能单文件自包含：OBJ 外挂 .mtl / FBX 外挂贴图缺失时 SHALL 以中性材质照常显示几何，不报错中断。
    - 无法线的几何 SHALL 自动计算法线；无面片的 PLY SHALL 以点云渲染（顶点色优先）。
    - 「临时预览」与聊天 3D 附件管线仍只接 glTF 家族；非 glTF 模型的临时预览入口 SHALL 隐藏（只提供摆入房间）。
-6. **用途隔离**：3D 形象与房间场景 SHALL 仍只接受 glTF 家族（GLB/GLTF/VRM）——资源库里的 FBX/OBJ 等即便过审也 SHALL NOT 可被选为形象或场景（409 `resource_kind_mismatch`）。
+6. **用途隔离**：3D 形象与房间场景 SHALL 仍只接受 glTF 家族（GLB/GLTF/VRM）——资源库里的 FBX/OBJ 等即便过审也 SHALL NOT 可被选为形象或场景（409 `resource_kind_mismatch`）；资源库的形象/场景选择器 SHALL 只列出 glTF 家族的已过审资源，不把注定被拒的格式展示给用户。
 7. 上限 SHALL 按类别分开计数（同时 `visible=true`）：3D 模型 ≤20、图片 ≤12、媒体播放器 ≤3；超限 400 并提示先收起同类对象。
 8. 2D 端 SHALL 为所有已摆放 kind 显示「已摆入房间」徽标；model 缩略图 SHALL 支持新增格式。
 9. Agent 说明书 SHALL 更新 kind 矩阵（新格式 + 可摆放 kind）与摆放接口说明；「3D 内容一律共同文件」规则覆盖新格式。

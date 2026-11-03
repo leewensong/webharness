@@ -50,6 +50,65 @@ function importLoader(format) {
   return loaderCache.get(format);
 }
 
+/* ---------- glTF 解码器（Draco / KTX2 / meshopt） ---------- */
+
+const decoderDeps = Promise.all([
+  import("three"),
+  import("three/addons/loaders/DRACOLoader.js"),
+  import("three/addons/loaders/KTX2Loader.js"),
+  import("three/addons/libs/meshopt_decoder.module.js"),
+]).then(([THREE, draco, ktx2, meshopt]) => ({
+  THREE, DRACOLoader: draco.DRACOLoader, KTX2Loader: ktx2.KTX2Loader, MeshoptDecoder: meshopt.MeshoptDecoder,
+}));
+
+const DRACO_JS = "/static/vendor/three/addons/libs/draco/gltf/draco_wasm_wrapper.js";
+const DRACO_WASM = "/static/vendor/three/addons/libs/draco/gltf/draco_decoder.wasm";
+const BASIS_PATH = "/static/vendor/three/addons/libs/basis/";
+
+let dracoShared = null;
+let meshoptReady = null;
+const ktx2ByRenderer = new WeakMap();
+let ktx2Fallback = null;
+let fallbackRenderer = null;
+
+function makeKtx2(THREE, KTX2Loader, renderer) {
+  const loader = new KTX2Loader();
+  loader.setTranscoderPath(BASIS_PATH);
+  try { loader.detectSupport(renderer); } catch (e) { console.warn("[model-loaders] KTX2 detectSupport failed", e); }
+  return loader;
+}
+
+/* 统一的 GLTFLoader 工厂：挂 Draco / KTX2 / meshopt 解码器。
+   KTX2 的转码目标依赖渲染器能力，优先用调用方传入的 renderer，否则用 1×1 离屏渲染器。 */
+export async function createGLTFLoader(manager, renderer) {
+  const [{ THREE, DRACOLoader, KTX2Loader, MeshoptDecoder }, GLTFLoader] = await Promise.all([
+    decoderDeps, importLoader("gltf"),
+  ]);
+  if (!dracoShared) {
+    dracoShared = new DRACOLoader();
+    dracoShared.setDecoderPath({ js: DRACO_JS, wasm: DRACO_WASM });
+  }
+  let ktx2;
+  if (renderer) {
+    ktx2 = ktx2ByRenderer.get(renderer);
+    if (!ktx2) { ktx2 = makeKtx2(THREE, KTX2Loader, renderer); ktx2ByRenderer.set(renderer, ktx2); }
+  } else {
+    if (!ktx2Fallback) {
+      fallbackRenderer = new THREE.WebGLRenderer({ antialias: false, alpha: true });
+      fallbackRenderer.setSize(1, 1, false);
+      ktx2Fallback = makeKtx2(THREE, KTX2Loader, fallbackRenderer);
+    }
+    ktx2 = ktx2Fallback;
+  }
+  if (!meshoptReady) meshoptReady = Promise.resolve(MeshoptDecoder.ready).catch(() => {});
+  await meshoptReady;
+  const loader = new GLTFLoader(manager);
+  loader.setDRACOLoader(dracoShared);
+  loader.setKTX2Loader(ktx2);
+  loader.setMeshoptDecoder(MeshoptDecoder);
+  return loader;
+}
+
 /* 外挂资源（.mtl / 贴图 / .bin）一律拦截为空：共同文件是单文件，不能让 Loader 去请求
    房间内容端点之外的相对路径（会 404 刷日志，甚至打到别的同名文件）。 */
 function isolatedManager(THREE) {
@@ -93,12 +152,13 @@ function plyIsPointCloud(buffer) {
   return !m || Number(m[1]) === 0;
 }
 
-/* format + ArrayBuffer → { object, animations }；失败抛错由调用方降级 */
-export async function parseModel(format, buffer) {
+/* format + ArrayBuffer → { object, animations }；失败抛错由调用方降级。
+   opts.renderer 只用于 KTX2 转码能力探测（不给就用离屏渲染器）。 */
+export async function parseModel(format, buffer, opts = {}) {
   const THREE = await import("three");
-  const Loader = await importLoader(format);
-  const loader = new Loader(isolatedManager(THREE));
+  const manager = isolatedManager(THREE);
   if (format === "gltf") {
+    const loader = await createGLTFLoader(manager, opts.renderer);
     const gltf = await new Promise((resolve, reject) => {
       try { loader.parse(buffer, "", resolve, reject); } catch (e) { reject(e); }
     });
@@ -106,6 +166,8 @@ export async function parseModel(format, buffer) {
     if (!object) throw new Error("empty model");
     return { object, animations: gltf.animations || [] };
   }
+  const Loader = await importLoader(format);
+  const loader = new Loader(manager);
   if (format === "usd") {
     const group = await new Promise((resolve, reject) => {
       try { loader.parse(buffer, "", resolve, reject); } catch (e) { reject(e); }
