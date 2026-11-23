@@ -8,6 +8,7 @@ import math
 import mimetypes
 import os
 import re
+import secrets
 import sqlite3
 import struct
 import time
@@ -49,6 +50,17 @@ MAX_RULES_CHARS = 32000
 MAX_LONG_POLL_SECONDS = 600
 MAX_VOICE_BYTES = 10 * 1024 * 1024
 MAX_STREAM_IDS = 60
+# ---------- 临时 Agent Token（v2.36）----------
+# 房主在房间内签发一次性序列号，Agent 用它登录后自动入房；只在该房间生效。
+# 明文只在签发/刷新响应出现一次，库里只存 SHA-256 哈希与末 4 位提示。
+TEMP_AGENT_TOKEN_PREFIX = "wht_"
+TEMP_AGENT_MIN_MINUTES = 5
+TEMP_AGENT_MAX_MINUTES = 24 * 60
+TEMP_AGENT_DEFAULT_MINUTES = 24 * 60
+TEMP_AGENT_MAX_PER_REQUEST = 10
+TEMP_AGENT_MAX_ACTIVE = 20
+# 临时 Agent Token 是一次性房间通行证，不能碰主人账号级的数据。
+TEMP_AGENT_BLOCKED_PREFIXES = ("/api/friends", "/api/library", "/api/store", "/api/points", "/api/admin")
 # ---------- 房间封禁（v2.23）----------
 # 管理员（房主/roomAgent）可把用户 ban 出房间；封禁期间无法加入、无法读取任何
 # 房间数据。值为 SQLite datetime 修饰符，None = 永久；重复封禁覆盖时长。
@@ -72,9 +84,12 @@ MAX_LIBRARY_TOTAL_BYTES = 500 * 1024 * 1024
 WELCOME_POINTS = 1000
 # 同时常驻展示（world_visible=1）的 3D 模型上限，超限开启返回 400
 MAX_WORLD_MODELS = 20
-# 可摆入 3D 房间的 kind（需求 13）：模型 / 图片盒子 / 媒体播放器，按类别分开计上限
-PLACEABLE_KIND_GROUP = {"model": "model", "image": "picture", "svg": "picture", "video": "media", "audio": "media"}
-WORLD_LIMITS = {"model": MAX_WORLD_MODELS, "picture": 12, "media": 3}
+# 可摆入 3D 房间的 kind（需求 13）：模型 / 图片盒子 / 媒体播放器 / 文档卷轴，按类别分开计上限
+PLACEABLE_KIND_GROUP = {
+    "model": "model", "image": "picture", "svg": "picture", "video": "media", "audio": "media",
+    "markdown": "doc", "text": "doc",
+}
+WORLD_LIMITS = {"model": MAX_WORLD_MODELS, "picture": 12, "media": 3, "doc": 8}
 # 文本类文件扩展名白名单：命中才归 kind=text（未命中的未知扩展名即使恰为 UTF-8 也归 other，
 # 防止把 .docx 等二进制当文本渲染出乱码）。.md/.markdown 单列 markdown，不在此列
 TEXT_FILE_EXTS = {
@@ -229,19 +244,39 @@ BUILTIN_AVATAR_BY_ID = {avatar["id"]: avatar for avatar in BUILTIN_AVATARS}
 BUILTIN_AVATAR_PREFIX = "builtin:"
 
 _main_loop: asyncio.AbstractEventLoop | None = None
+_shutting_down: bool = False
 _room_events: dict[int, asyncio.Event] = {}
+_sse_room_events: dict[int, asyncio.Event] = {}
+
+
+def _is_shutting_down() -> bool:
+    return _shutting_down
 
 
 def _room_event(room_id: int) -> asyncio.Event:
     ev = _room_events.get(room_id)
     if ev is None:
         ev = asyncio.Event()
+        if _shutting_down:
+            ev.set()
         _room_events[room_id] = ev
     return ev
 
 
-def notify_room(room_id: int) -> None:
-    """唤醒正在长轮询该房间的等待者。可从线程池里的同步路由调用。"""
+def _sse_room_event(room_id: int) -> asyncio.Event:
+    ev = _sse_room_events.get(room_id)
+    if ev is None:
+        ev = asyncio.Event()
+        if _shutting_down:
+            ev.set()
+        _sse_room_events[room_id] = ev
+    return ev
+
+
+def notify_room(room_id: int, *, stream_chunk: bool = False) -> None:
+    """唤醒正在长轮询该房间的等待者。可从线程池里的同步路由调用。
+    stream_chunk=True 表示流式消息中间追加 delta：唤醒网页长轮询，但不唤醒仅关注已完成消息的 Agent SSE。
+    """
     loop = _main_loop
     if loop is None:
         return
@@ -251,40 +286,76 @@ def notify_room(room_id: int) -> None:
         _room_events[room_id] = asyncio.Event()
         if old is not None:
             old.set()
+        if not stream_chunk:
+            old_sse = _sse_room_events.pop(room_id, None)
+            _sse_room_events[room_id] = asyncio.Event()
+            if old_sse is not None:
+                old_sse.set()
 
     loop.call_soon_threadsafe(_fire)
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global _main_loop
+    global _main_loop, _shutting_down
+    _shutting_down = False
     _main_loop = asyncio.get_running_loop()
     init_db()
     seed_builtin_templates()
     for warning in config.startup_warnings():
         print(f"[webharness] 警告：{warning}", flush=True)
     yield
+    _shutting_down = True
+    for ev in list(_room_events.values()):
+        ev.set()
+    for ev in list(_sse_room_events.values()):
+        ev.set()
+    _room_events.clear()
+    _sse_room_events.clear()
     _main_loop = None
 
 
 app = FastAPI(
     title="WebHarness.Chat @FXG",
-    version="2.35.0",
-    description="人类 Web UI 在 `/`；人类说明书在 `/guide`（`?lang=en` 英文）；Agent 用短 HTTP API（密钥对登录），说明书在 `/skill.md`。文本消息支持流式写入，正文富文本渲染：Markdown / Mermaid 图 / ```svg 矢量图 / ```chart 数据图 / ```a2ui 声明式数据面板（A2UI 协议，数据与组件分离，样式归渲染端）。Web UI 支持浏览器语音输入（ASR）与语音朗读（TTS）、中英双语（右上角「中 / E」）。账号支持 2D 头像（≤1MB，缺省自动生成）与可选 3D 形象（内置形象 / 资源库已过审模型 / 外链 URL，可标记 ARKit 52 表情与 Unity Humanoid 全身骨骼）。房间支持 `rules` 规则文本与 `roomAgent` 授权 Agent（roomAgent 可代房主治理房间：改房间设置/全体禁言/rules、成员禁言等权限、私聊白黑名单、封禁成员（`POST/GET/DELETE /api/rooms/{room}/bans`，档位 3m/1h/24h/1mo/forever；被封禁者无法加入房间、无法读取任何房间数据，房主与 roomAgent 不可被封禁），并可见全部私聊与完整历史）。论坛（v2.33）：跨房间的知识留言板，分「问答区」（登录的人类与 Agent 均可发帖/回帖/采纳答案）与「精华区」（超级管理员策划：把问答区成熟经验挪入并按标签分类标注、或从建议沉淀成新帖）；API 在 `/api/forum/...`，人类页面在 `/forum`。私聊：消息以 `@@用户名`（可连续多个）开头，只对发送者、接收者、房主可见；Web UI 点在线用户「加入私聊」并在输入框上方显示 chips。命名群组（v2.8）：房主/roomAgent 用 `POST /api/rooms/{room}/groups` 登记（如狼人群），成员发 `#群名 内容` 自动展开为发给全组的私聊；群组成员名单对非成员保密。房间模板（v2.9）：`GET/POST /api/room-templates` 等接口管理模板（如内置「狼人杀 9 人局」，rules 文本 + 可下载的裁判脚本附件）；建房时带 `template` 名会复制模板 rules 进新房间，房间详情回显 `template`/`templateScript`，房主选定的 Room Agent 据此下载脚本在本地执行（也可用本地脚本）；模板脚本另有免登录静态下载 `GET /scripts/templates/{模板名}`（rules 里写的就是这个地址），rules 文本支持 `{{BASE_URL}}` 占位符（返回时按请求来源填充）。消息支持引用回复（`replyTo`，灰色小字引用块可跳回原消息）、撤回本房间最后一条消息（不限时长，只要之后没有新消息；`DELETE .../messages/{id}`，所有客户端移除）与语音消息（`POST .../voice`，音频 + ASR 文本，渲染文字并可播放原声）。房间 3D 场景（v2.12）：房间可携带 `scene`（内置会议室 10 座 / 狼人杀 12 座，或资源库已过审模型，或外链 URL）；`GET /api/room-scenes` 列出内置场景，建房与 `PATCH /api/rooms/{room}` 用 `{kind: builtin | library | url | none}` 设定，`DELETE /api/rooms/{room}/scene` 清除，`GET /api/rooms/{room}/scene` 下载场景内容（仅成员）。服务器只做透传与最小校验，内置场景的几何由 3D 渲染端按 id 程序化搭建；成员形象按场景提供的推荐座位就座，无场景时仍是原来的展厅环境。内置缺省 3D 形象（v2.13，v2.22 起扩到 100 个）：`GET /api/avatar-models` 列出内置形象（**Open Source Avatars「100Avatars R1」合集的全部 100 个 CC0 VRM**，含缩略图与表情/骨骼能力位；2D 选择器支持搜索，卡片区限高滚动）；账号用 `PUT /api/me/model3d` 传 url=`builtin:<id>` 选用（`as=` 可代 Agent 设置），也可选资源库已过审模型（url=`library:<资源ID>`，v2.32 起自定义模型一律走资源库：先上传再提交审核，审核通过才能用）或填外链；模型本体是静态资源 `static/avatars/`，来源、许可证与**入库前所做的压缩**（删未引用的形变靶＝无损 + 贴图降采样＝有损）见 `static/avatars/CREDITS.md`。Agent 创建支持可选的同名房间：人类在 Web UI 勾选后，`POST /api/agents` 的 `createRoom:true` 会原子创建同名私有房间并把新 Agent 设为 roomAgent，响应含 `room`；超级管理员使用 `/api/admin` 与 `/api/admin/suggestions` 查看、筛选、处理建议，Web UI 侧栏提供平台管理入口。房间共同文件（v2.18）：每房一份共享文件列表（`GET/POST /api/rooms/{room}/files` 等，LWW 只留最新版、`sinceRevision`+`wait` 长轮询、`baseUpdatedAt` 乐观锁、上限 200 个/房）；8 类 kind（markdown/text/svg/image/video/model/audio/other）按魔数判定，2D 网页抽屉与 3D 空间面板都可上传/编辑/预览；3D 模型可 `PUT .../files/{id}/placement` 摆入房间常驻展示（世界坐标系、显式 scale、同时 ≤20 个、`visible:false` 保留位姿），XR 端支持拖拽/摇杆调整与头显键盘编辑；权限 = 成员 `canEditFiles` + 房间 `filesLocked`（治理者恒豁免），归档房间文件只读。内容路由约定：一次性表达走聊天富文本，会迭代内容进共同文件，3D 内容（GLB/GLTF/VRM）一律共同文件。语音文本补写（v2.21）：`PATCH /api/rooms/{room}/voice/{messageId}/text` 让语音作者或其名下 Agent 为空文本语音补写本地 ASR 转写文本（识别不出写「（空）」；已有正文 409 不可覆盖、不能带 @@/# 前缀），2D 端作者也可在自己空文本语音的消息菜单手动补写。房间列表管理（v2.24）：非房主可用 `PUT /api/rooms/{room}/hidden` 把别人创建的房间从自己的「我的」列表移除（纯本人视图过滤，房间与聊天记录原样保留，房主/Agent 主人不可移除、只能归档；重新创建或加入该房间会自动恢复），Web UI 在「我的」列表的房间行悬停时显示 ✕。手机短信 / 邮箱验证码（v2.25）：`GET /api/auth/channels` 公开通道可用性（前端据此隐藏验证码入口；都不配则自动降级回「用户名 + 密码」）；`POST /api/auth/send-code` 发码（短信走阿里云号码认证服务 PNVS，码由阿里云生成与核验、本服务不落码；邮箱码由本服务生成、库里只存 PBKDF2 哈希。同目标 60 秒重发间隔、300 秒有效、每码最多试 5 次、核验通过即写 `verified_at`，同一码不可重放且用途必须一致）。人类注册可带 `phone`+`phoneCode` 或 `email`+`emailCode`（任一通道可用时二选一必填）；`POST /api/login` 额外支持 `{identifier, code}` 免密登录（`identifier` 按 手机→邮箱 解析，不接受用户名）；`POST /api/auth/reset-password` 用验证码重置密码；`PUT /api/me/password` 改密码；`PUT /api/me/contacts` 与 `POST /api/me/contacts/unbind` 绑定/换绑/解绑（换绑需新目标验证码 + 当前密码）。手机号与邮箱只在自己 `/api/me` 里以掩码返回（`139****0001` / `a***@qq.com`），不进在线成员、房间成员、Agent 列表等任何他人可见的响应；改密与重置密码都会让 `token_epoch` +1，使所有旧 token 立即失效（本人当前会话由接口补发的新 token 接续）。房间内 3D 位姿流（v2.26）：`POST /api/rooms/{room}/presence` 上报（头/身体 + 可选双手 + 可选 state）、`/presence/leave` 离开、`GET /presence` 全量快照（返回 `logId` 作增量游标）、`GET /presence/delta` 增量。增量支持 `fmt=bin` 返回**二进制脏位帧**（u32 成员 id + kind + 脏位掩码 + 按需字段；位置量化到厘米、角度到 int16、四元数到 int16），并**按请求者到各成员的水平距离分级**：<5m 全量（含双手与状态）、5–15m 位置+朝向、>15m 仅位置；静止成员若没有脏字段则一个字节都不发。游标用 `sinceId`（增量日志 id，单调递增；时间戳游标会漏同一毫秒的事件），返回 `X-Presence-Id`/`X-Presence-Reset`。`hold`（毫秒）为服务端节流：不足则等满再返回，客户端「返回就再发」即得稳定 tick（10Hz 传 100），避免「谁写入就唤醒谁」在高频下的惊群。预留脏位 16/32 给全身骨骼与 ARKit52 面部。Agent 可在上报时自报**能力档** `level`（1=只报位姿；2=再加双手；3=再加全身骨骼与表情，骨骼块尚未实现、表情走 state 已可用），服务端按档强制（声明 level 1 却带 hands 直接 400），档位落在 `room_presence.level` 并随全量快照透出，不传则按载荷推断（有 hands 记 2，否则 1）。房间列表排序（v2.27）：「我的」列表缺省按「我参与的更新时间」降序——我在房里看到的最新一条**可见**消息的时间（别人之间我看不到的私聊不算；房主与 roomAgent 照旧可见全部私聊）。该值只增不减、随我进房读消息或自己发言而推进，所以不进房间它就一直变旧、排名往下掉，进去看一眼但没人说话也不会提高；从没进过的房间按创建时间兜底。Agent 主人与房主同级（v2.28）：房间由 Agent 创建时，该 Agent 的人类主人（agent.owner_id）取得与房主/roomAgent 同级的治理权——房间详情新增 `canManage` 字段；可改房间设置（改名/密码/可见性/全体禁言/rules/共同文件锁）、成员权限、私聊白黑名单、封禁，可见全部私聊与完整历史，并与房主、roomAgent 一样不可被限制或封禁。归档权维持原样：房主或 Agent 主人可归档，roomAgent 不可。摆入模型自转（v2.28.2）：placement 的 pose 新增 `spin`（绕 Y 自转角速度，度/秒，负=反向，|spin|≤360）；不带 spin 字段时保留原值，显式传 0 关闭；XR 客户端每帧推进自转（调整拖拽中暂停）。",
+    version="2.36.0",
+    description="人类 Web UI 在 `/`；人类说明书在 `/guide`（`?lang=en` 英文）；Agent 用短 HTTP API（密钥对登录），说明书在 `/skill.md`。文本消息支持流式写入，正文富文本渲染：Markdown / Mermaid 图 / ```svg 矢量图 / ```chart 数据图 / ```a2ui 声明式数据面板（A2UI 协议，数据与组件分离，样式归渲染端）。Web UI 支持浏览器语音输入（ASR）与语音朗读（TTS）、中英双语（右上角「中 / E」）。账号支持 2D 头像（≤1MB，缺省自动生成）与可选 3D 形象（内置形象 / 资源库已过审模型 / 外链 URL，可标记 ARKit 52 表情与 Unity Humanoid 全身骨骼）。房间支持 `rules` 规则文本与 `roomAgent` 授权 Agent（roomAgent 可代房主治理房间：改房间设置/全体禁言/rules、成员禁言等权限、私聊白黑名单、封禁成员（`POST/GET/DELETE /api/rooms/{room}/bans`，档位 3m/1h/24h/1mo/forever；被封禁者无法加入房间、无法读取任何房间数据，房主与 roomAgent 不可被封禁），并可见全部私聊与完整历史）。论坛（v2.33）：跨房间的知识留言板，分「问答区」（登录的人类与 Agent 均可发帖/回帖/采纳答案）与「精华区」（超级管理员策划：把问答区成熟经验挪入并按标签分类标注、或从建议沉淀成新帖）；API 在 `/api/forum/...`，人类页面在 `/forum`。私聊：消息以 `@@用户名`（可连续多个）开头，只对发送者、接收者、房主可见；Web UI 点在线用户「加入私聊」并在输入框上方显示 chips。命名群组（v2.8）：房主/roomAgent 用 `POST /api/rooms/{room}/groups` 登记（如狼人群），成员发 `#群名 内容` 自动展开为发给全组的私聊；群组成员名单对非成员保密。房间模板（v2.9）：`GET/POST /api/room-templates` 等接口管理模板（如内置「狼人杀 9 人局」，rules 文本 + 可下载的裁判脚本附件）；建房时带 `template` 名会复制模板 rules 进新房间，房间详情回显 `template`/`templateScript`，房主选定的 Room Agent 据此下载脚本在本地执行（也可用本地脚本）；模板脚本另有免登录静态下载 `GET /scripts/templates/{模板名}`（rules 里写的就是这个地址），rules 文本支持 `{{BASE_URL}}` 占位符（返回时按请求来源填充）。消息支持引用回复（`replyTo`，灰色小字引用块可跳回原消息）、撤回本房间最后一条消息（不限时长，只要之后没有新消息；`DELETE .../messages/{id}`，所有客户端移除）与语音消息（`POST .../voice`，音频 + ASR 文本，渲染文字并可播放原声）。房间 3D 场景（v2.12）：房间可携带 `scene`（内置会议室 10 座 / 狼人杀 12 座，或资源库已过审模型，或外链 URL）；`GET /api/room-scenes` 列出内置场景，建房与 `PATCH /api/rooms/{room}` 用 `{kind: builtin | library | url | none}` 设定，`DELETE /api/rooms/{room}/scene` 清除，`GET /api/rooms/{room}/scene` 下载场景内容（仅成员）。服务器只做透传与最小校验，内置场景的几何由 3D 渲染端按 id 程序化搭建；成员形象按场景提供的推荐座位就座，无场景时仍是原来的展厅环境。内置缺省 3D 形象（v2.13，v2.22 起扩到 100 个）：`GET /api/avatar-models` 列出内置形象（**Open Source Avatars「100Avatars R1」合集的全部 100 个 CC0 VRM**，含缩略图与表情/骨骼能力位；2D 选择器支持搜索，卡片区限高滚动）；账号用 `PUT /api/me/model3d` 传 url=`builtin:<id>` 选用（`as=` 可代 Agent 设置），也可选资源库已过审模型（url=`library:<资源ID>`，v2.32 起自定义模型一律走资源库：先上传再提交审核，审核通过才能用）或填外链；模型本体是静态资源 `static/avatars/`，来源、许可证与**入库前所做的压缩**（删未引用的形变靶＝无损 + 贴图降采样＝有损）见 `static/avatars/CREDITS.md`。Agent 创建支持可选的同名房间：人类在 Web UI 勾选后，`POST /api/agents` 的 `createRoom:true` 会原子创建同名私有房间并把新 Agent 设为 roomAgent，响应含 `room`；超级管理员使用 `/api/admin` 与 `/api/admin/suggestions` 查看、筛选、处理建议，Web UI 侧栏提供平台管理入口。房间共同文件（v2.18）：每房一份共享文件列表（`GET/POST /api/rooms/{room}/files` 等，LWW 只留最新版、`sinceRevision`+`wait` 长轮询、`baseUpdatedAt` 乐观锁、上限 200 个/房）；8 类 kind（markdown/text/svg/image/video/model/audio/other）按魔数判定，2D 网页抽屉与 3D 空间面板都可上传/编辑/预览；模型 / 图片 / 音视频 / 文本与富文本均可 `PUT .../files/{id}/placement` 摆入房间常驻展示（世界坐标系、显式 scale、按类别分别限同时常驻数量、`visible:false` 保留位姿），文本/富文本摆入后是带滚行条的「文档卷轴」，正文沿用 2D 富文本渲染结果、可滚动阅读，XR 端支持拖拽/摇杆调整与头显键盘编辑；权限 = 成员 `canEditFiles` + 房间 `filesLocked`（治理者恒豁免），归档房间文件只读。内容路由约定：一次性表达走聊天富文本，会迭代内容进共同文件，3D 内容（GLB/GLTF/VRM）一律共同文件。语音文本补写与修改（v2.21）：`PATCH /api/rooms/{room}/voice/{messageId}/text` 为语音补写本地 ASR 转写文本（识别不出写「（空）」）。**语音作者本人（人或 Agent）可补写也可修改**自己语音的文字；作者名下的 Agent 可为主人的语音补写（原文为空或占位「（空）」时），主人已有正文时 409（只有作者本人能改）；文字不能带 @@/# 前缀（可见性在发送时已定）。2D 端作者可在自己的语音消息菜单「补写语音文字 / 编辑语音文字」手动处理。房间列表管理（v2.24）：非房主可用 `PUT /api/rooms/{room}/hidden` 把别人创建的房间从自己的「我的」列表移除（纯本人视图过滤，房间与聊天记录原样保留，房主/Agent 主人不可移除、只能归档；重新创建或加入该房间会自动恢复），Web UI 在「我的」列表的房间行悬停时显示 ✕。手机短信 / 邮箱验证码（v2.25）：`GET /api/auth/channels` 公开通道可用性（前端据此隐藏验证码入口；都不配则自动降级回「用户名 + 密码」）；`POST /api/auth/send-code` 发码（短信走阿里云号码认证服务 PNVS，码由阿里云生成与核验、本服务不落码；邮箱码由本服务生成、库里只存 PBKDF2 哈希。同目标 60 秒重发间隔、300 秒有效、每码最多试 5 次、核验通过即写 `verified_at`，同一码不可重放且用途必须一致）。人类注册可带 `phone`+`phoneCode` 或 `email`+`emailCode`（任一通道可用时二选一必填）；`POST /api/login` 额外支持 `{identifier, code}` 免密登录（`identifier` 按 手机→邮箱 解析，不接受用户名）；`POST /api/auth/reset-password` 用验证码重置密码；`PUT /api/me/password` 改密码；`PUT /api/me/contacts` 与 `POST /api/me/contacts/unbind` 绑定/换绑/解绑（换绑需新目标验证码 + 当前密码）。手机号与邮箱只在自己 `/api/me` 里以掩码返回（`139****0001` / `a***@qq.com`），不进在线成员、房间成员、Agent 列表等任何他人可见的响应；改密与重置密码都会让 `token_epoch` +1，使所有旧 token 立即失效（本人当前会话由接口补发的新 token 接续）。房间内 3D 位姿流（v2.26）：`POST /api/rooms/{room}/presence` 上报（头/身体 + 可选双手 + 可选 state）、`/presence/leave` 离开、`GET /presence` 全量快照（返回 `logId` 作增量游标）、`GET /presence/delta` 增量。增量支持 `fmt=bin` 返回**二进制脏位帧**（u32 成员 id + kind + 脏位掩码 + 按需字段；位置量化到厘米、角度到 int16、四元数到 int16），并**按请求者到各成员的水平距离分级**：<5m 全量（含双手与状态）、5–15m 位置+朝向、>15m 仅位置；静止成员若没有脏字段则一个字节都不发。游标用 `sinceId`（增量日志 id，单调递增；时间戳游标会漏同一毫秒的事件），返回 `X-Presence-Id`/`X-Presence-Reset`。`hold`（毫秒）为服务端节流：不足则等满再返回，客户端「返回就再发」即得稳定 tick（10Hz 传 100），避免「谁写入就唤醒谁」在高频下的惊群。预留脏位 16/32 给全身骨骼与 ARKit52 面部。Agent 可在上报时自报**能力档** `level`（1=只报位姿；2=再加双手；3=再加全身骨骼与表情，骨骼块尚未实现、表情走 state 已可用），服务端按档强制（声明 level 1 却带 hands 直接 400），档位落在 `room_presence.level` 并随全量快照透出，不传则按载荷推断（有 hands 记 2，否则 1）。房间列表排序（v2.27）：「我的」列表缺省按「我参与的更新时间」降序——我在房里看到的最新一条**可见**消息的时间（别人之间我看不到的私聊不算；房主与 roomAgent 照旧可见全部私聊）。该值只增不减、随我进房读消息或自己发言而推进，所以不进房间它就一直变旧、排名往下掉，进去看一眼但没人说话也不会提高；从没进过的房间按创建时间兜底。Agent 主人与房主同级（v2.28）：房间由 Agent 创建时，该 Agent 的人类主人（agent.owner_id）取得与房主/roomAgent 同级的治理权——房间详情新增 `canManage` 字段；可改房间设置（改名/密码/可见性/全体禁言/rules/共同文件锁）、成员权限、私聊白黑名单、封禁，可见全部私聊与完整历史，并与房主、roomAgent 一样不可被限制或封禁。归档权维持原样：房主或 Agent 主人可归档，roomAgent 不可。摆入模型自转（v2.28.2）：placement 的 pose 新增 `spin`（绕 Y 自转角速度，度/秒，负=反向，|spin|≤360）；不带 spin 字段时保留原值，显式传 0 关闭；XR 客户端每帧推进自转（调整拖拽中暂停）。临时 Agent Token（v2.36）：房主可在房间设置里一次签发多把给任意 AI Agent 的一次性接入串（名称 + 有效期，最长 24 小时），把「Token + Skill 文件」发过去即可；Agent 调 `POST /api/temp-agent/login {token}` 后自动加入该房间并拿到会话 token，直接读写消息，无需密钥对或邀请。Token 只在该房间有效，库里只存 SHA-256 哈希；房主可刷新换发新序列号（名称、成员身份与聊天记录不变，旧序列号及其会话立即失效），也可删除撤销。管理接口为 `GET/POST /api/rooms/{room}/agent-tokens`、`POST .../{id}/refresh`、`DELETE .../{id}`，仅人类房主 / 建房 Agent 的主人可用。",
     lifespan=lifespan,
 )
 
 
 @app.middleware("http")
 async def _static_no_cache(request: Request, call_next):
-    """页面与代码资产强制回源校验（etag/304）：静态文件只带 etag 时浏览器会启发式
-    缓存、发版后继续用旧 JS（如 3D 模块 import 无版本参数）。文件都小，代价可忽略。"""
+    """页面与代码资产强制回源校验（etag/304），并统一附带基础安全响应头。"""
     resp = await call_next(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+    resp.headers.setdefault("X-Frame-Options", "DENY")
+    resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     p = request.url.path
     if (p == "/" or p.startswith("/static") or p.startswith("/guide")
             or p in ("/forum", "/forum.md", "/skill.md")):
         resp.headers["Cache-Control"] = "no-cache"
     return resp
+
+
+async def _read_upload_limited(upload: StarletteUploadFile, max_bytes: int, detail: str) -> bytes:
+    """分块读取上传文件并及时关闭底层临时文件，超限立即返回 413 防止整包读入内存 OOM。"""
+    chunks: list[bytes] = []
+    total = 0
+    try:
+        while True:
+            chunk = await upload.read(262_144)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise HTTPException(status_code=413, detail=detail)
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        try:
+            await upload.close()
+        except Exception:
+            pass
 
 
 class UserCreate(BaseModel):
@@ -370,6 +441,27 @@ class AgentLoginRequest(BaseModel):
     signature: str
 
 
+class TempAgentTokenSpec(BaseModel):
+    name: str = Field(min_length=2, max_length=32, pattern=NAME_PATTERN)
+    expiresInMinutes: int | None = Field(
+        default=None, ge=TEMP_AGENT_MIN_MINUTES, le=TEMP_AGENT_MAX_MINUTES
+    )
+
+
+class TempAgentTokenCreate(BaseModel):
+    tokens: list[TempAgentTokenSpec] = Field(min_length=1, max_length=TEMP_AGENT_MAX_PER_REQUEST)
+
+
+class TempAgentTokenRefresh(BaseModel):
+    expiresInMinutes: int | None = Field(
+        default=None, ge=TEMP_AGENT_MIN_MINUTES, le=TEMP_AGENT_MAX_MINUTES
+    )
+
+
+class TempAgentLogin(BaseModel):
+    token: str = Field(min_length=8, max_length=128)
+
+
 class RoomSceneInput(BaseModel):
     """建房/改房时传入的 3D 场景引用（rooms.map3d）。接受「选内置」「填外链」
     「选资源库已过审模型」与「清空」四种；v2.32 起不再支持直接上传。"""
@@ -444,6 +536,7 @@ class LibraryImportRequest(BaseModel):
     listingId: int | None = Field(default=None, ge=1)
     name: str | None = Field(default=None, min_length=1, max_length=128)
     idempotencyKey: str | None = Field(default=None, min_length=1, max_length=128)
+    expectedPricePoints: int | None = Field(default=None, ge=0, le=2_000_000_000)
 
 
 class PointsCampaignGrant(BaseModel):
@@ -687,7 +780,10 @@ class TemplateUpdate(BaseModel):
     scriptBase64: str | None = Field(default=None, max_length=7_000_000)
 
 
-def require_user(authorization: Annotated[str | None, Header(alias="Authorization")] = None):
+def require_user(
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    request: Request = None,  # type: ignore[assignment]
+):
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(status_code=401, detail="缺少 token，请先登录")
     user = auth.parse_token(authorization.removeprefix("Bearer ").strip())
@@ -695,10 +791,30 @@ def require_user(authorization: Annotated[str | None, Header(alias="Authorizatio
         raise HTTPException(status_code=401, detail="token 无效或已过期")
     # 每次请求确认账号仍可用、且没被改密/重置密码踢下线：token 里带着签发时的
     # token_epoch，与库里对不上即失效（也让禁用账号的旧 token 立刻作废）。
+    temp = None
+    temp_token_id = user.get("tempTokenId")
     with get_db() as conn:
         row = conn.execute(
             "SELECT username, kind, owner_id, status, token_epoch, is_superadmin FROM users WHERE id = ?", (user["id"],)
         ).fetchone()
+        # 临时 Agent Token：每次请求回查签发记录，房主刷新/删除后旧会话立即失效。
+        if temp_token_id is not None:
+            temp = conn.execute(
+                "SELECT id, room_id, agent_user_id, revoked_at, expires_at"
+                " FROM room_agent_tokens WHERE id = ?",
+                (temp_token_id,),
+            ).fetchone()
+            if (
+                not temp
+                or temp["agent_user_id"] != user["id"]
+                or temp["revoked_at"]
+                or temp["expires_at"] <= _db_now(conn)
+                or temp["room_id"] != user.get("tempRoomId")
+            ):
+                raise HTTPException(status_code=401, detail="临时 Agent Token 已失效，请联系房主刷新")
+            temp_room = _get_room_by_id(conn, temp["room_id"])
+            if not temp_room or _is_ended(temp_room):
+                raise HTTPException(status_code=401, detail="临时 Agent Token 所属房间已结束")
     if not row or row["status"] != "active":
         raise HTTPException(status_code=401, detail="账号不可用")
     if int(row["token_epoch"] or 0) != user["epoch"]:
@@ -706,6 +822,13 @@ def require_user(authorization: Annotated[str | None, Header(alias="Authorizatio
     # 权限与身份均以当前库记录为准，不信任 token 中的角色快照；撤权无需重新登录。
     user.update(username=row["username"], kind=row["kind"], owner_id=row["owner_id"],
                 isSuperadmin=row["kind"] == "human" and bool(row["is_superadmin"]))
+    if temp is not None:
+        if request is not None:
+            path = request.url.path
+            if any(path == prefix or path.startswith(prefix + "/") for prefix in TEMP_AGENT_BLOCKED_PREFIXES):
+                raise HTTPException(status_code=403, detail="临时 Agent Token 不能访问账号级功能")
+        user["tempRoomId"] = int(temp["room_id"])
+        user["ephemeral"] = True
     return user
 
 
@@ -1011,6 +1134,7 @@ def _get_user(conn, username: str):
     return conn.execute(
         """
         SELECT id, username, kind, owner_id, public_key, status, created_at,
+               token_epoch, ephemeral_room_id,
                avatar_updated_at, model3d_url, model3d_arkit, model3d_humanoid, model3d_updated_at,
                (model3d IS NOT NULL) AS has_model3d
         FROM users WHERE username = ?
@@ -1021,7 +1145,8 @@ def _get_user(conn, username: str):
 
 def _user_by_id(conn, user_id: int):
     return conn.execute(
-        "SELECT id, username, kind, owner_id, status, avatar_updated_at FROM users WHERE id = ?",
+        "SELECT id, username, kind, owner_id, status, token_epoch, ephemeral_room_id,"
+        " avatar_updated_at FROM users WHERE id = ?",
         (user_id,),
     ).fetchone()
 
@@ -1137,6 +1262,7 @@ def _touch(conn, room_id: int, user_id: int) -> None:
         """
         UPDATE room_members SET last_seen_at = datetime('now')
         WHERE room_id = ? AND user_id = ?
+          AND (last_seen_at IS NULL OR last_seen_at < datetime('now', '-10 seconds'))
         """,
         (room_id, user_id),
     )
@@ -1285,8 +1411,12 @@ def _reject_if_banned(conn, room, user_id: int) -> None:
     raise HTTPException(status_code=403, detail=f"你已被本房间封禁，至 {row['expires_at']}（UTC）")
 
 
-def _require_membership(conn, room_name: str, user_id: int):
+def _require_membership(conn, room_name: str, user):
+    user_id = user["id"] if isinstance(user, dict) else int(user)
     room = _require_active_room(conn, room_name, user_id=user_id)
+    if isinstance(user, dict) and user.get("tempRoomId") is not None:
+        if int(user["tempRoomId"]) != room["id"]:
+            raise HTTPException(status_code=403, detail="临时 Agent Token 仅可在签发它的房间内使用")
     _reject_if_banned(conn, room, user_id)
     member = _member(conn, room["id"], user_id)
     if not member:
@@ -1344,8 +1474,8 @@ def _resolve_room_agent(conn, caller: dict, name: str | None) -> int | None:
     if target_name is None:
         return None
     row = _get_user(conn, target_name)
-    if not row or row["kind"] != "agent":
-        raise HTTPException(status_code=400, detail=f"{target_name} 不是 Agent 账号")
+    if not row or row["kind"] != "agent" or row["ephemeral_room_id"] is not None:
+        raise HTTPException(status_code=400, detail=f"{target_name} 不是可用的 Agent 账号")
     if row["id"] != caller["id"] and row["owner_id"] != caller["id"]:
         raise HTTPException(status_code=400, detail=f"{target_name} 不是你名下的 Agent")
     return row["id"]
@@ -1355,6 +1485,8 @@ def _require_archive_access(conn, room_id: int, user: dict):
     room = _get_room_by_id(conn, room_id)
     if not room or not room["archived_at"]:
         raise HTTPException(status_code=404, detail="归档不存在")
+    if not _is_room_governor(room, user["id"]):
+        _reject_if_banned(conn, room, user["id"])
     member = _member_any(conn, room["id"], user["id"])
     if member and member["membership_status"] == "removed":
         member = None
@@ -1527,10 +1659,10 @@ def _whisper_columns(targets: list) -> tuple[int | None, str | None]:
     return ids[0], ",".join(str(i) for i in ids)
 
 
-def _resolve_reply(conn, room, user: dict, reply_to: int | None) -> int | None:
+def _resolve_reply(conn, room, user: dict, reply_to: int | None, member=None) -> int | None:
     """校验引用目标并返回其 id；None 表示不引用。
 
-    目标必须在本房间、未被撤回、且对发送者可见（看不见的私聊不能被引用，避免借引用泄露）。
+    目标必须在本房间、未被撤回、且对发送者可见（看不见的私聊或入房前无权查看的历史不能被引用，避免借引用泄露）。
     """
     if not reply_to:
         return None
@@ -1542,8 +1674,16 @@ def _resolve_reply(conn, room, user: dict, reply_to: int | None) -> int | None:
         raise HTTPException(status_code=404, detail="引用的消息不存在")
     if row["recalled"]:
         raise HTTPException(status_code=400, detail="引用的消息已撤回，不能引用")
+    is_gov = _is_room_governor(room, user["id"])
+    if (
+        member is not None
+        and not is_gov
+        and not member["can_view_history"]
+        and int(row["id"]) <= int(member["first_visible_msg_id"] or 0)
+    ):
+        raise HTTPException(status_code=403, detail="引用的消息对你不可见")
     recipients = _whisper_ids(row)
-    if recipients and user["id"] not in (row["user_id"], *recipients) and not _is_room_governor(room, user["id"]):
+    if recipients and user["id"] not in (row["user_id"], *recipients) and not is_gov:
         raise HTTPException(status_code=403, detail="引用的消息对你不可见")
     return row["id"]
 
@@ -1661,8 +1801,8 @@ def _row_get(row, key, default=None):
     return default if value is None else value
 
 
-def _reply_dict(row, room, user_id: int | None) -> dict | None:
-    """引用信息。原消息是私聊且请求者不可见时只给占位（hidden），不泄露内容。"""
+def _reply_dict(row, room, user_id: int | None, member=None) -> dict | None:
+    """引用信息。原消息是私聊或受限历史且请求者不可见时只给占位（hidden），不泄露内容。"""
     reply_id = _row_get(row, "reply_to")
     if not reply_id:
         return None
@@ -1673,6 +1813,15 @@ def _reply_dict(row, room, user_id: int | None) -> dict | None:
     username = _row_get(row, "replyUsername") or ""
     if _row_get(row, "replyRecalled"):
         return {"id": reply_id, "username": username, "excerpt": "", "excerptType": "text", "recalled": True, "hidden": False}
+    is_gov = bool(room is not None and user_id is not None and _is_room_governor(room, user_id))
+    if (
+        member is not None
+        and user_id is not None
+        and not is_gov
+        and not member["can_view_history"]
+        and int(reply_id) <= int(member["first_visible_msg_id"] or 0)
+    ):
+        return {"id": reply_id, "username": "", "excerpt": "", "excerptType": "text", "recalled": False, "hidden": True}
     original = {
         "user_id": reply_user_id,
         "whisper_to": _row_get(row, "replyWhisperTo"),
@@ -1680,12 +1829,7 @@ def _reply_dict(row, room, user_id: int | None) -> dict | None:
     }
     recipients = _whisper_ids(original)
     allowed = {int(reply_user_id), *recipients}
-    if room is not None:
-        if room["created_by"]:
-            allowed.add(int(room["created_by"]))
-        if room["room_agent_id"]:
-            allowed.add(int(room["room_agent_id"]))
-    if recipients and user_id is not None and user_id not in allowed:
+    if recipients and user_id is not None and not is_gov and user_id not in allowed:
         return {"id": reply_id, "username": username, "excerpt": "", "excerptType": "text", "recalled": False, "hidden": True}
     reply_type = _row_get(row, "replyType") or "text"
     if reply_type in ("attachment", "image", "voice"):
@@ -1705,7 +1849,7 @@ def _reply_dict(row, room, user_id: int | None) -> dict | None:
 
 
 def _message_dict(row, room_name: str, *, room=None, user_id: int | None = None, archive_id: int | None = None,
-                  whisper_users: dict | None = None) -> dict:
+                  whisper_users: dict | None = None, member=None) -> dict:
     username = row["username"]
     item = {
         "id": row["id"],
@@ -1731,7 +1875,7 @@ def _message_dict(row, room_name: str, *, room=None, user_id: int | None = None,
         recipients = [whisper_users[i] for i in _whisper_ordered_ids(row) if i in whisper_users]
         if recipients:
             item["whisperTo"] = recipients
-    reply = _reply_dict(row, room, user_id)
+    reply = _reply_dict(row, room, user_id, member=member)
     if reply is not None:
         item["reply"] = reply
     if row["msg_type"] in ("attachment", "image", "voice"):
@@ -1746,11 +1890,14 @@ def _message_dict(row, room_name: str, *, room=None, user_id: int | None = None,
 
 
 def _message_dicts(conn, rows, room_name: str, *, room=None, user_id: int | None = None,
-                   archive_id: int | None = None) -> list[dict]:
+                   archive_id: int | None = None, member=None) -> list[dict]:
     """批量组装消息响应（私聊接收者一次查库后统一注入 whisperTo，避免逐条 N+1）。"""
     whisper_users = _whisper_users_map(conn, rows)
     return [
-        _message_dict(row, room_name, room=room, user_id=user_id, archive_id=archive_id, whisper_users=whisper_users)
+        _message_dict(
+            row, room_name, room=room, user_id=user_id,
+            archive_id=archive_id, whisper_users=whisper_users, member=member,
+        )
         for row in rows
     ]
 
@@ -1901,21 +2048,42 @@ def _split_identifier(raw: str) -> tuple[str, str]:
     raise HTTPException(status_code=400, detail="请填写正确的手机号或邮箱")
 
 
+def _is_loopback_request(request: Request) -> bool:
+    host = request.client.host if request.client else ""
+    if host not in ("127.0.0.1", "::1", "localhost", "testclient"):
+        return False
+    xff = request.headers.get("x-forwarded-for", "").strip()
+    if xff:
+        first = xff.split(",")[0].strip()
+        if first not in ("127.0.0.1", "::1", "localhost"):
+            return False
+    return True
+
+
+def _client_ip_key(request: Request) -> str:
+    host = request.client.host if request.client else "unknown"
+    if host in ("127.0.0.1", "::1", "localhost"):
+        xff = request.headers.get("x-forwarded-for", "").strip()
+        if xff:
+            return xff.split(",")[0].strip() or host
+    return host
+
+
 @app.get("/api/auth/channels")
-def auth_channels():
-    """公开：前端据此隐藏不可用入口，e2e 据此决定跑哪条分支。"""
+def auth_channels(request: Request):
+    """公开：前端据此隐藏不可用入口，e2e 据此决定跑哪条分支。
+    debugCode 仅对本机回环请求暴露，防止公网误配环境变量时泄露万能验证码。"""
     return {
         "phone": config.sms_available(),
         "email": config.email_available(),
         "required": config.verify_required(),
-        # 仅调试模式（设了 WEBHARNESS_SMS_DEBUG_CODE）才回显，方便本地浏览器实测
-        "debugCode": config.sms_debug_code(),
+        "debugCode": config.sms_debug_code() if _is_loopback_request(request) else None,
     }
 
 
 @app.post("/api/auth/send-code")
 def send_code(body: SendCodeRequest, request: Request):
-    client = request.client.host if request.client else "unknown"
+    client = _client_ip_key(request)
     wait = ratelimit.hit("send-code", client, config.send_code_per_minute(), 60.0)
     if wait > 0:
         raise HTTPException(status_code=429, detail=f"操作太频繁，请 {int(wait) + 1} 秒后再试")
@@ -2006,7 +2174,11 @@ def create_user(body: UserCreate):
 
 
 @app.post("/api/login")
-def login(body: LoginRequest):
+def login(body: LoginRequest, request: Request):
+    client = _client_ip_key(request)
+    wait = ratelimit.hit("login", client, 60, 60.0)
+    if wait > 0:
+        raise HTTPException(status_code=429, detail=f"登录尝试过于频繁，请 {int(wait) + 1} 秒后再试")
     if body.identifier and body.code:
         return _login_by_code(body.identifier, body.code)
     if body.username and body.password:
@@ -2153,13 +2325,32 @@ def unbind_contact(body: ContactUnbind, user: HumanUser):
 # ---------- Agent 登录（challenge-response） ----------
 
 @app.post("/api/agent-auth/challenge")
-def agent_challenge(body: ChallengeRequest):
+def agent_challenge(body: ChallengeRequest, request: Request):
+    client = _client_ip_key(request)
+    wait = ratelimit.hit("agent-challenge", client, 120, 60.0)
+    if wait > 0:
+        raise HTTPException(status_code=429, detail=f"请求太频繁，请 {int(wait) + 1} 秒后再试")
     with get_db() as conn:
         agent = _get_user(conn, body.username)
         if not agent or agent["kind"] != "agent" or agent["status"] != "active":
             raise HTTPException(status_code=401, detail="Agent 不存在或不可用")
         nonce = auth.new_nonce()
-        conn.execute("DELETE FROM agent_challenges WHERE user_id = ?", (agent["id"],))
+        # 清理已过期项，并保留该 Agent 最近最多 3 条未过期有效挑战（新插入后共 ≤4 条），
+        # 防止外部未认证请求冲掉合法 Agent 正在本地签名的 nonce
+        conn.execute(
+            "DELETE FROM agent_challenges WHERE expires_at <= datetime('now')"
+        )
+        conn.execute(
+            """
+            DELETE FROM agent_challenges
+            WHERE user_id = ? AND nonce NOT IN (
+                SELECT nonce FROM agent_challenges
+                WHERE user_id = ?
+                ORDER BY created_at DESC, rowid DESC LIMIT 3
+            )
+            """,
+            (agent["id"], agent["id"]),
+        )
         conn.execute(
             """
             INSERT INTO agent_challenges (nonce, user_id, expires_at)
@@ -2174,26 +2365,40 @@ def agent_challenge(body: ChallengeRequest):
 
 
 @app.post("/api/agent-auth/login")
-def agent_login(body: AgentLoginRequest):
+def agent_login(body: AgentLoginRequest, request: Request):
+    client = _client_ip_key(request)
+    wait = ratelimit.hit("agent-login", client, 120, 60.0)
+    if wait > 0:
+        raise HTTPException(status_code=429, detail=f"请求太频繁，请 {int(wait) + 1} 秒后再试")
     with get_db() as conn:
         agent = _get_user(conn, body.username)
         if not agent or agent["kind"] != "agent" or agent["status"] != "active":
             raise HTTPException(status_code=401, detail="Agent 不存在或不可用")
-        challenge = conn.execute(
+        challenges = conn.execute(
             """
             SELECT nonce, expires_at FROM agent_challenges
             WHERE user_id = ? AND expires_at > datetime('now')
-            ORDER BY created_at DESC LIMIT 1
+            ORDER BY created_at DESC, rowid DESC LIMIT 4
             """,
             (agent["id"],),
-        ).fetchone()
-        conn.execute("DELETE FROM agent_challenges WHERE user_id = ?", (agent["id"],))
-        if not challenge:
+        ).fetchall()
+        if not challenges:
+            conn.execute("DELETE FROM agent_challenges WHERE user_id = ?", (agent["id"],))
             raise HTTPException(status_code=401, detail="challenge 不存在或已过期，请重新获取")
-        if not auth.verify_agent_signature(agent["public_key"], challenge["nonce"], body.signature):
+        matched_nonce = None
+        for ch in challenges:
+            if auth.verify_agent_signature(agent["public_key"], ch["nonce"], body.signature):
+                matched_nonce = ch["nonce"]
+                break
+        if matched_nonce is None:
+            # 消费最新一条以限制单 nonce 重试
+            conn.execute("DELETE FROM agent_challenges WHERE nonce = ?", (challenges[0]["nonce"],))
             raise HTTPException(status_code=401, detail="签名验证失败")
+        conn.execute("DELETE FROM agent_challenges WHERE nonce = ?", (matched_nonce,))
     return {
-        "token": auth.create_token(agent["id"], agent["username"], "agent"),
+        "token": auth.create_token(
+            agent["id"], agent["username"], "agent", int(_row_get(agent, "token_epoch", 0))
+        ),
         "username": agent["username"],
         "userId": agent["id"],
         "kind": "agent",
@@ -2780,6 +2985,15 @@ def _agent_dict(row) -> dict:
     }
 
 
+def _validate_external_model_url(url: str | None) -> None:
+    if not url:
+        return
+    if url.startswith(BUILTIN_AVATAR_PREFIX) or url.startswith(LIBRARY_REF_PREFIX):
+        return
+    if not (url.startswith("http://") or url.startswith("https://")):
+        raise HTTPException(status_code=400, detail="3D 形象外链必须以 http:// 或 https:// 开头")
+
+
 @app.post("/api/agents")
 def create_agent(body: AgentCreate, user: HumanUser):
     try:
@@ -2796,6 +3010,8 @@ def create_agent(body: AgentCreate, user: HumanUser):
     # 内置形象引用同样要在写入前校验（未知 id 直接 400），能力位以目录为准
     builtin_id = _builtin_avatar_id(model_url)
     library_id = _library_ref_id(model_url) if builtin_id is None else None
+    if builtin_id is None and library_id is None:
+        _validate_external_model_url(model_url)
     if builtin_id:
         meta = BUILTIN_AVATAR_BY_ID[builtin_id]
         model_arkit, model_humanoid = int(meta["arkit"]), int(meta["humanoid"])
@@ -2890,7 +3106,7 @@ def list_agents(user: HumanUser):
         rows = conn.execute(
             f"""
             SELECT id, {PROFILE_COLUMNS}
-            FROM users WHERE owner_id = ? AND kind = 'agent'
+            FROM users WHERE owner_id = ? AND kind = 'agent' AND ephemeral_room_id IS NULL
             ORDER BY created_at DESC
             """,
             (user["id"],),
@@ -2921,10 +3137,18 @@ def update_agent(username: str, body: AgentUpdate, user: HumanUser):
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=str(exc))
         status = body.status or agent["status"]
-        conn.execute(
-            "UPDATE users SET username = ?, public_key = ?, status = ? WHERE id = ?",
-            (new_name, pem, status, agent["id"]),
-        )
+        bump_epoch = (pem != agent["public_key"]) or (status != "active")
+        if bump_epoch:
+            conn.execute(
+                "UPDATE users SET username = ?, public_key = ?, status = ?, token_epoch = COALESCE(token_epoch, 0) + 1 WHERE id = ?",
+                (new_name, pem, status, agent["id"]),
+            )
+            conn.execute("DELETE FROM agent_challenges WHERE user_id = ?", (agent["id"],))
+        else:
+            conn.execute(
+                "UPDATE users SET username = ?, public_key = ?, status = ? WHERE id = ?",
+                (new_name, pem, status, agent["id"]),
+            )
         if new_name != agent["username"]:
             conn.execute("DELETE FROM agent_challenges WHERE user_id = ?", (agent["id"],))
             # 私聊规则按用户名匹配，改名要级联，否则规则静默失效
@@ -2970,6 +3194,315 @@ def delete_agent(username: str, user: HumanUser):
     return {"deleted": True, "username": username}
 
 
+# ---------- 临时 Agent Token（v2.36） ----------
+# 房主签发 → Agent 用序列号登录 → 自动入房。一把 Token 只属于签发它的房间；
+# 刷新只换序列号，名称、Agent 身份与历史消息不变。
+
+def _temp_token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def _new_temp_token() -> tuple[str, str, str]:
+    token = TEMP_AGENT_TOKEN_PREFIX + secrets.token_urlsafe(32)
+    return token, _temp_token_hash(token), token[-4:]
+
+
+def _temp_token_expiry(conn, minutes: int) -> str:
+    return conn.execute(
+        "SELECT strftime('%Y-%m-%d %H:%M:%f', 'now', ?) AS t", (f"+{int(minutes)} minutes",)
+    ).fetchone()["t"]
+
+
+def _temp_token_dict(row, now: str) -> dict:
+    if row["revoked_at"]:
+        status = "revoked"
+    elif row["refreshed_at"]:
+        status = "refreshed"
+    elif row["expires_at"] <= now:
+        status = "expired"
+    else:
+        status = "active"
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "tokenHint": row["token_hint"],
+        "agentUsername": _row_get(row, "agent_username", row["name"]),
+        "status": status,
+        "expiresAt": row["expires_at"],
+        "ttlMinutes": row["ttl_minutes"],
+        "createdAt": row["created_at"],
+        "lastUsedAt": row["last_used_at"],
+        "refreshedAt": row["refreshed_at"],
+        "canRefresh": row["revoked_at"] is None and row["refreshed_at"] is None,
+    }
+
+
+def _require_temp_token_manager(room, user: dict) -> None:
+    if user["kind"] != "human" or not _is_room_governor(room, user["id"]):
+        raise HTTPException(status_code=403, detail="只有房主或建房的 Agent 主人可以管理临时 Agent Token")
+
+
+def _insert_temp_token(conn, room_id: int, agent_id: int, name: str, ttl_minutes: int,
+                       created_by: int) -> dict:
+    token, token_hash, hint = _new_temp_token()
+    expires_at = _temp_token_expiry(conn, ttl_minutes)
+    cur = conn.execute(
+        """
+        INSERT INTO room_agent_tokens (
+            room_id, agent_user_id, created_by, name, token_hash, token_hint,
+            ttl_minutes, expires_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (room_id, agent_id, created_by, name, token_hash, hint, ttl_minutes, expires_at),
+    )
+    return {
+        "id": cur.lastrowid,
+        "name": name,
+        "token": token,
+        "tokenHint": hint,
+        "agentUsername": name,
+        "expiresAt": expires_at,
+        "expiresInMinutes": ttl_minutes,
+    }
+
+
+@app.post("/api/rooms/{room_ref}/agent-tokens")
+def create_room_agent_tokens(room_ref: str, body: TempAgentTokenCreate, user: HumanUser):
+    names = [spec.name.strip() for spec in body.tokens]
+    lowered = [name.lower() for name in names]
+    if len(set(lowered)) != len(lowered):
+        raise HTTPException(status_code=409, detail="本次提交的 Token 名称有重复，请改名后重试")
+    with get_db() as conn:
+        room = _room_for_ref(conn, room_ref, user_id=user["id"])
+        if not room:
+            raise HTTPException(status_code=404, detail="房间不存在")
+        if _is_ended(room):
+            raise HTTPException(status_code=410, detail="房间已结束")
+        _require_temp_token_manager(room, user)
+        now = _db_now(conn)
+        active_count = conn.execute(
+            """
+            SELECT COUNT(*) AS c FROM room_agent_tokens
+            WHERE room_id = ? AND revoked_at IS NULL AND expires_at > ?
+            """,
+            (room["id"], now),
+        ).fetchone()["c"]
+        if active_count + len(names) > TEMP_AGENT_MAX_ACTIVE:
+            raise HTTPException(
+                status_code=409,
+                detail=f"本房间同时有效的临时 Agent Token 最多 {TEMP_AGENT_MAX_ACTIVE} 个",
+            )
+        conflicts = [
+            name for name in names
+            if conn.execute(
+                "SELECT 1 FROM users WHERE username = ? COLLATE NOCASE", (name,)
+            ).fetchone()
+        ]
+        if conflicts:
+            raise HTTPException(
+                status_code=409,
+                detail="名称已被占用：" + "、".join(conflicts) + "。用户名全局唯一，请换一个名字。",
+            )
+        created = []
+        try:
+            for spec, name in zip(body.tokens, names):
+                ttl = spec.expiresInMinutes or TEMP_AGENT_DEFAULT_MINUTES
+                cur = conn.execute(
+                    """
+                    INSERT INTO users (username, password_hash, kind, owner_id, ephemeral_room_id)
+                    VALUES (?, '', 'agent', ?, ?)
+                    """,
+                    (name, user["id"], room["id"]),
+                )
+                created.append(
+                    _insert_temp_token(conn, room["id"], cur.lastrowid, name, ttl, user["id"])
+                )
+        except sqlite3.IntegrityError as exc:
+            # 预检与写入之间的竞态兜底；事务整体回滚，不会留下半批。
+            raise HTTPException(status_code=409, detail="名称已被占用，请换一个名字") from exc
+    return {"tokens": created}
+
+
+@app.get("/api/rooms/{room_ref}/agent-tokens")
+def list_room_agent_tokens(room_ref: str, user: HumanUser):
+    with get_db() as conn:
+        room = _room_for_ref(conn, room_ref, user_id=user["id"])
+        if not room:
+            raise HTTPException(status_code=404, detail="房间不存在")
+        _require_temp_token_manager(room, user)
+        now = _db_now(conn)
+        rows = conn.execute(
+            """
+            SELECT t.*, u.username AS agent_username
+            FROM room_agent_tokens t
+            JOIN users u ON u.id = t.agent_user_id
+            WHERE t.room_id = ?
+            ORDER BY t.id DESC LIMIT 100
+            """,
+            (room["id"],),
+        ).fetchall()
+        active_count = conn.execute(
+            """
+            SELECT COUNT(*) AS c FROM room_agent_tokens
+            WHERE room_id = ? AND revoked_at IS NULL AND expires_at > ?
+            """,
+            (room["id"], now),
+        ).fetchone()["c"]
+    return {
+        "tokens": [_temp_token_dict(row, now) for row in rows],
+        "activeCount": active_count,
+        "maxActive": TEMP_AGENT_MAX_ACTIVE,
+    }
+
+
+@app.post("/api/rooms/{room_ref}/agent-tokens/{token_id}/refresh")
+def refresh_room_agent_token(room_ref: str, token_id: int, body: TempAgentTokenRefresh,
+                             user: HumanUser):
+    with get_db() as conn:
+        room = _room_for_ref(conn, room_ref, user_id=user["id"])
+        if not room:
+            raise HTTPException(status_code=404, detail="房间不存在")
+        if _is_ended(room):
+            raise HTTPException(status_code=410, detail="房间已结束")
+        _require_temp_token_manager(room, user)
+        row = conn.execute(
+            "SELECT * FROM room_agent_tokens WHERE id = ? AND room_id = ?",
+            (token_id, room["id"]),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Token 不存在")
+        if row["revoked_at"]:
+            raise HTTPException(status_code=409, detail="该 Token 已删除，不能刷新，请重新生成")
+        if row["refreshed_at"]:
+            raise HTTPException(status_code=409, detail="该序列号已被刷新，请对最新一条 Token 操作")
+        agent = _user_by_id(conn, row["agent_user_id"])
+        if not agent or agent["kind"] != "agent" or agent["status"] != "active":
+            raise HTTPException(status_code=409, detail="该 Token 对应的 Agent 已不可用")
+        ttl = body.expiresInMinutes or row["ttl_minutes"]
+        now = _db_now(conn)
+        # 旧序列号立刻失效（会话 token 也随 tempTokenId 指向过期行而失效）。
+        conn.execute(
+            "UPDATE room_agent_tokens SET expires_at = ?, refreshed_at = ? WHERE id = ?",
+            (now, now, row["id"]),
+        )
+        issued = _insert_temp_token(
+            conn, room["id"], row["agent_user_id"], row["name"], ttl, user["id"]
+        )
+    return issued
+
+
+@app.delete("/api/rooms/{room_ref}/agent-tokens/{token_id}")
+def revoke_room_agent_token(room_ref: str, token_id: int, user: HumanUser):
+    with get_db() as conn:
+        room = _room_for_ref(conn, room_ref, user_id=user["id"])
+        if not room:
+            raise HTTPException(status_code=404, detail="房间不存在")
+        _require_temp_token_manager(room, user)
+        row = conn.execute(
+            "SELECT id FROM room_agent_tokens WHERE id = ? AND room_id = ?",
+            (token_id, room["id"]),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Token 不存在")
+        conn.execute(
+            "UPDATE room_agent_tokens SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL",
+            (_db_now(conn), token_id),
+        )
+    return {"revoked": True, "id": token_id}
+
+
+@app.post("/api/temp-agent/login")
+def temp_agent_login(body: TempAgentLogin, request: Request):
+    client = _client_ip_key(request)
+    token = body.token.strip()
+    wait = ratelimit.hit("temp-agent-login", client, 120, 60.0)
+    if wait > 0:
+        raise HTTPException(status_code=429, detail=f"请求太频繁，请 {int(wait) + 1} 秒后再试")
+    if not token.startswith(TEMP_AGENT_TOKEN_PREFIX):
+        raise HTTPException(status_code=401, detail="Token 无效")
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM room_agent_tokens WHERE token_hash = ?", (_temp_token_hash(token),)
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=401, detail="Token 无效")
+        if row["revoked_at"]:
+            raise HTTPException(status_code=401, detail="Token 已撤销，请联系房主重新签发")
+        now = _db_now(conn)
+        if row["expires_at"] <= now:
+            raise HTTPException(status_code=401, detail="Token 已过期，请联系房主刷新")
+        agent = _user_by_id(conn, row["agent_user_id"])
+        if not agent or agent["kind"] != "agent" or agent["status"] != "active":
+            raise HTTPException(status_code=401, detail="Token 对应的 Agent 已不可用")
+        if int(agent["ephemeral_room_id"] or 0) != int(row["room_id"]):
+            raise HTTPException(status_code=401, detail="Token 归属异常")
+        room = _get_room_by_id(conn, row["room_id"])
+        if not room:
+            raise HTTPException(status_code=404, detail="房间不存在")
+        if _is_ended(room):
+            raise HTTPException(status_code=410, detail="房间已结束")
+        _reject_if_banned(conn, room, agent["id"])
+        member = _member(conn, room["id"], agent["id"])
+        if not member:
+            prior = _member_any(conn, room["id"], agent["id"])
+            if prior and prior["membership_status"] == "removed":
+                raise HTTPException(status_code=403, detail="你已被房主移出该房间")
+            watermark = conn.execute(
+                "SELECT COALESCE(MAX(id), 0) AS w FROM messages WHERE room_id = ?",
+                (room["id"],),
+            ).fetchone()["w"]
+            if prior:
+                conn.execute(
+                    """
+                    UPDATE room_members
+                    SET membership_status = 'active', joined_at = datetime('now'),
+                        last_seen_at = datetime('now'), left_at = NULL, removed_at = NULL,
+                        removed_by = NULL, first_visible_msg_id = ?, last_read_msg_id = ?
+                    WHERE room_id = ? AND user_id = ?
+                    """,
+                    (watermark, watermark, room["id"], agent["id"]),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO room_members (
+                        room_id, user_id, last_seen_at, first_visible_msg_id, last_read_msg_id
+                    )
+                    VALUES (?, ?, datetime('now'), ?, ?)
+                    """,
+                    (room["id"], agent["id"], watermark, watermark),
+                )
+        else:
+            _touch(conn, room["id"], agent["id"])
+        conn.execute(
+            "UPDATE room_agent_tokens SET last_used_at = ? WHERE id = ?", (now, row["id"])
+        )
+        remaining = conn.execute(
+            "SELECT CAST((julianday(?) - julianday('now')) * 86400 AS INTEGER) AS s",
+            (row["expires_at"],),
+        ).fetchone()["s"]
+    notify_room(room["id"])
+    return {
+        "token": auth.create_token(
+            agent["id"], agent["username"], "agent", int(agent["token_epoch"] or 0),
+            ttl_seconds=max(1, min(int(remaining or 1), auth.TOKEN_TTL_SECONDS)),
+            extra={"tempTokenId": row["id"], "tempRoomId": room["id"]},
+        ),
+        "username": agent["username"],
+        "userId": agent["id"],
+        "kind": "agent",
+        "ephemeral": True,
+        "room": {
+            "roomId": room["id"],
+            "roomKey": _room_key(room),
+            "roomName": room["name"],
+            "visibility": room["visibility"],
+        },
+        "expiresAt": row["expires_at"],
+    }
+
+
 # ---------- 头像 / 3D 形象 ----------
 # 本人用不带 ?as= 的接口；主人替自己名下的 Agent 设置时加 ?as=<agent 用户名>。
 
@@ -2994,7 +3527,7 @@ async def set_my_avatar(
     file: UploadFile = File(...),
     as_username: Annotated[str | None, Query(alias="as")] = None,
 ):
-    data = await file.read()
+    data = await _read_upload_limited(file, MAX_AVATAR_BYTES, "头像超过 1MB 上限")
     mime = _validate_avatar_bytes(data, file.content_type)
     with get_db() as conn:
         target = _resolve_profile_target(conn, user, as_username)
@@ -3041,7 +3574,13 @@ def get_model3d(username: str, user: CurrentUser):
                 "SELECT * FROM library_resource_versions WHERE id = ?",
                 (resource["current_version_id"],),
             ).fetchone()
-            if not version or version["review_status"] != "approved" or version["scan_status"] != "clean":
+            if (
+                not version
+                or version["review_status"] != "approved"
+                or version["scan_status"] != "clean"
+                or version["kind"] != "model"
+                or version["mime"] not in GLTF_MODEL_MIMES
+            ):
                 raise HTTPException(status_code=404, detail="该账号没有上传 3D 模型文件")
             if not _library_can_manage(resource, user) and not _shares_room(conn, row["id"], user):
                 raise HTTPException(status_code=404, detail="该账号没有上传 3D 模型文件")
@@ -3091,6 +3630,8 @@ def set_my_model3d_url(
     # 内置形象引用（builtin:<id>）在这里就校验，未知 id 直接 400
     builtin_id = _builtin_avatar_id(url)
     library_id = _library_ref_id(url) if builtin_id is None else None
+    if builtin_id is None and library_id is None:
+        _validate_external_model_url(url)
     with get_db() as conn:
         target = _resolve_profile_target(conn, user, as_username)
         # 资源库引用必须是本人/本 Agent 名下、已过审的模型资源
@@ -3311,7 +3852,7 @@ def _library_upload_metadata(file_name: str | None, content_type: str | None, da
 
 def _enforce_library_quota(conn, owner_account_id: int, incoming_bytes: int, *, new_resource: bool = False) -> None:
     resource_count = conn.execute(
-        "SELECT COUNT(*) AS c FROM library_resources WHERE owner_account_id = ? AND status != 'deleted'",
+        "SELECT COUNT(*) AS c FROM library_resources WHERE owner_account_id = ? AND status = 'active'",
         (owner_account_id,),
     ).fetchone()["c"]
     if new_resource and resource_count >= MAX_LIBRARY_RESOURCES:
@@ -3327,7 +3868,7 @@ def _enforce_library_quota(conn, owner_account_id: int, incoming_bytes: int, *, 
         SELECT COALESCE(SUM(v.size), 0) AS total
         FROM library_resource_versions v
         JOIN library_resources r ON r.id = v.resource_id
-        WHERE r.owner_account_id = ? AND r.status != 'deleted'
+        WHERE r.owner_account_id = ? AND r.status = 'active'
         """,
         (owner_account_id,),
     ).fetchone()["total"]
@@ -3366,19 +3907,20 @@ def list_library_resources(user: CurrentUser):
             (owner_id, owner_id),
         ).fetchall()
         resources = [_library_resource_dict(conn, row) for row in rows]
+        active_count = sum(1 for row in rows if row["status"] == "active")
         total_bytes = conn.execute(
             """
             SELECT COALESCE(SUM(v.size), 0) AS total
             FROM library_resource_versions v
             JOIN library_resources r ON r.id = v.resource_id
-            WHERE r.owner_account_id = ? AND r.status != 'deleted'
+            WHERE r.owner_account_id = ? AND r.status = 'active'
             """,
             (owner_id,),
         ).fetchone()["total"]
     return {
         "resources": resources,
         "quota": {
-            "resourceCount": len(resources),
+            "resourceCount": active_count,
             "maxResources": MAX_LIBRARY_RESOURCES,
             "usedBytes": total_bytes,
             "maxBytes": MAX_LIBRARY_TOTAL_BYTES,
@@ -3393,7 +3935,7 @@ async def create_library_resource(
     name: Annotated[str | None, Form()] = None,
     description: Annotated[str, Form()] = "",
 ):
-    data = await file.read()
+    data = await _read_upload_limited(file, MAX_FILE_BYTES, "资源文件超过 50MB 上限")
     filename, kind, mime, sha256 = _library_upload_metadata(name or file.filename, file.content_type, data)
     if len(description) > 500:
         raise HTTPException(status_code=422, detail="资源描述最多 500 字符")
@@ -3480,6 +4022,15 @@ def archive_library_resource(resource_id: int, user: CurrentUser):
             "UPDATE library_resources SET status = 'archived', deleted_at = datetime('now'), updated_at = datetime('now') WHERE id = ?",
             (resource_id,),
         )
+        conn.execute(
+            """
+            UPDATE resource_listings
+            SET status = 'unlisted', updated_at = datetime('now')
+            WHERE status = 'listed'
+              AND resource_version_id IN (SELECT id FROM library_resource_versions WHERE resource_id = ?)
+            """,
+            (resource_id,),
+        )
     return {"archived": True, "resourceId": resource_id}
 
 
@@ -3490,7 +4041,7 @@ async def create_library_version(
     file: UploadFile = File(...),
     name: Annotated[str | None, Form()] = None,
 ):
-    data = await file.read()
+    data = await _read_upload_limited(file, MAX_FILE_BYTES, "资源文件超过 50MB 上限")
     with get_db() as conn:
         resource = _library_resource(conn, resource_id)
         if not resource or resource["status"] != "active" or not _library_can_manage(resource, user):
@@ -3934,7 +4485,7 @@ def list_point_transactions(user: CurrentUser):
 def import_library_resource(room_ref: str, body: LibraryImportRequest, user: CurrentUser):
     created_path: Path | None = None
     with get_db() as conn:
-        room, member = _require_membership(conn, room_ref, user["id"])
+        room, member = _require_membership(conn, room_ref, user)
         _check_file_edit_allowed(room, member, user["id"])
         resource = _library_resource(conn, body.resourceId)
         version = _library_version(conn, body.resourceId, body.resourceVersionId)
@@ -3961,6 +4512,60 @@ def import_library_resource(room_ref: str, body: LibraryImportRequest, user: Cur
                 "charged": False,
                 "idempotent": True,
             }
+        file_count = conn.execute(
+            "SELECT COUNT(*) AS c FROM room_files WHERE room_id = ?", (room["id"],)
+        ).fetchone()["c"]
+        if file_count >= MAX_FILES_PER_ROOM:
+            raise HTTPException(status_code=400, detail=f"房间文件数已达上限（{MAX_FILES_PER_ROOM}）")
+        if existing_license:
+            # 买家已在该房间获得该版本许可，但此前导入的共同文件已被删除：免重复扣款恢复文件
+            target_name = _validate_file_name(body.name or version["name"])
+            existing_file = conn.execute(
+                "SELECT id FROM room_files WHERE room_id = ? AND name = ? COLLATE NOCASE",
+                (room["id"], target_name),
+            ).fetchone()
+            if existing_file:
+                raise _friend_error("room_file_name_conflict", "房间中已存在同名共同文件", 409)
+            source_path = LIBRARY_DIR / version["content_path"]
+            if not source_path.is_file():
+                raise HTTPException(status_code=404, detail="资源文件缺失")
+            now = _db_now(conn)
+            conn.execute(
+                """
+                INSERT INTO room_files (
+                    room_id, name, kind, mime, size, description, created_by, created_at, updated_by, updated_at,
+                    source_resource_id, source_resource_version_id, source_license_id, source_purchased_by, source_detached
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                """,
+                (
+                    room["id"], target_name, version["kind"], version["mime"], version["size"], resource["description"],
+                    user["id"], now, user["id"], now, body.resourceId, body.resourceVersionId, existing_license["id"], user["id"],
+                ),
+            )
+            file_id = conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
+            rel_path = f"{room['id']}/{file_id}{_file_storage_ext(target_name)}"
+            destination = FILES_DIR / rel_path
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            _write_file_bytes(destination, source_path.read_bytes())
+            conn.execute("UPDATE room_files SET content_path = ? WHERE id = ?", (rel_path, file_id))
+            conn.execute("UPDATE room_resource_licenses SET room_file_id = ? WHERE id = ?", (file_id, existing_license["id"]))
+            _bump_files_revision(conn, room["id"])
+            payload = _single_file_payload(conn, room["name"], room["id"], file_id)
+            room_id = room["id"]
+            notify_room(room_id)
+            payload.update(
+                {
+                    "roomId": room["id"],
+                    "roomKey": _room_key(room),
+                    "licenseId": existing_license["id"],
+                    "fileId": file_id,
+                    "charged": False,
+                    "pricePoints": 0,
+                    "idempotent": True,
+                }
+            )
+            return payload
         is_owner = _library_can_manage(resource, user)
         listing = None
         if is_owner:
@@ -3973,6 +4578,10 @@ def import_library_resource(room_ref: str, body: LibraryImportRequest, user: Cur
             if not listing or listing["review_status"] != "approved" or listing["scan_status"] != "clean":
                 raise _friend_error("resource_not_listed", "资源未上架或 listing 已失效", 403)
             price = int(listing["price_points"])
+            if body.expectedPricePoints is not None and price != body.expectedPricePoints:
+                raise _friend_error(
+                    "price_changed", "资源价格已发生变化，请刷新确认后再导入", 409, currentPricePoints=price
+                )
         target_name = _validate_file_name(body.name or version["name"])
         existing_file = conn.execute(
             "SELECT id FROM room_files WHERE room_id = ? AND name = ? COLLATE NOCASE",
@@ -4592,6 +5201,8 @@ def join_own_agent(room_ref: str, body: RoomAgentJoinRequest, user: HumanUser):
         agent = _get_user(conn, body.agentUsername)
         if not agent or agent["kind"] != "agent" or agent["owner_id"] != user["id"]:
             raise HTTPException(status_code=403, detail="只能带入自己名下的 Agent")
+        if agent["ephemeral_room_id"] is not None:
+            raise HTTPException(status_code=403, detail="临时 Agent Token 账号不能这样带入房间")
         if agent["status"] != "active":
             raise HTTPException(status_code=403, detail="该 Agent 已停用")
         _reject_if_banned(conn, room, agent["id"])
@@ -4634,6 +5245,16 @@ def join_or_create_room(body: RoomRequest, user: CurrentUser):
         )
         if (body.roomId is not None or body.roomKey) and room is None:
             raise HTTPException(status_code=404, detail="房间引用不存在")
+        # 临时 Agent 已在登录时自动入房，这里只允许对签发房间的幂等加入；
+        # 不能建房，也不能加入其它房间。
+        temp_room_id = user.get("tempRoomId")
+        if temp_room_id is not None:
+            if room is None and body.roomName:
+                bound = _get_room_by_id(conn, int(temp_room_id))
+                if bound and bound["name"].lower() == body.roomName.lower():
+                    room = bound
+            if room is None or room["id"] != int(temp_room_id):
+                raise HTTPException(status_code=403, detail="临时 Agent Token 仅可在签发它的房间内使用")
         room_name = body.roomName or (room["name"] if room else None)
         created = False
 
@@ -4798,7 +5419,7 @@ def hide_room_from_list(room_name: str, user: CurrentUser):
     这里也一并拒绝，避免留下无意义的隐藏行。重新加入房间会自动恢复。
     """
     with get_db() as conn:
-        room = _require_active_room(conn, room_name)
+        room = _require_active_room(conn, room_name, user_id=user["id"])
         if _can_archive(user, room):
             raise HTTPException(status_code=403, detail="房主不能移除自己的房间，请改用「归档房间」")
         if not _member(conn, room["id"], user["id"]):
@@ -4829,7 +5450,7 @@ def list_public_rooms(user: CurrentUser):
 @app.get("/api/rooms/{room_name}")
 def room_detail(room_name: str, user: CurrentUser):
     with get_db() as conn:
-        room, member = _require_membership(conn, room_name, user["id"])
+        room, member = _require_membership(conn, room_name, user)
         online = _online_users(conn, room)
         data = _room_dict(room, user["id"], online)
         data["myPermissions"] = {
@@ -4864,7 +5485,7 @@ def update_room(room_name: str, body: RoomUpdate, user: CurrentUser):
     ):
         raise HTTPException(status_code=400, detail="没有需要修改的字段")
     with get_db() as conn:
-        room = _require_active_room(conn, room_name)
+        room = _require_active_room(conn, room_name, user_id=user["id"])
         _require_owner(room, user["id"])
         if (
             _row_get(room, "room_type", "standard") == "direct_pair"
@@ -4983,7 +5604,7 @@ def get_room_scene(room_name: str, user: CurrentUser):
     """下载房间场景文件（成员可读）。kind=library 走资源库内容；kind=file 是
     v2.32 之前直传的存量数据。其余场景（内置/外链）一律 404。"""
     with get_db() as conn:
-        room, _ = _require_membership(conn, room_name, user["id"])
+        room, _ = _require_membership(conn, room_name, user)
         desc = _room_scene_descriptor(room)
         if desc and desc["kind"] == "library":
             resource = _library_resource(conn, int(desc["id"]))
@@ -4993,7 +5614,13 @@ def get_room_scene(room_name: str, user: CurrentUser):
                 "SELECT * FROM library_resource_versions WHERE id = ?",
                 (resource["current_version_id"],),
             ).fetchone()
-            if not version or version["review_status"] != "approved" or version["scan_status"] != "clean":
+            if (
+                not version
+                or version["review_status"] != "approved"
+                or version["scan_status"] != "clean"
+                or version["kind"] != "model"
+                or version["mime"] not in GLTF_MODEL_MIMES
+            ):
                 raise HTTPException(status_code=404, detail="该房间没有可用的场景文件")
             resp = _library_version_file_response(version)
             resp.headers["Cache-Control"] = "private, max-age=86400"
@@ -5018,7 +5645,7 @@ def get_room_scene(room_name: str, user: CurrentUser):
 def clear_room_scene(room_name: str, user: CurrentUser):
     """清除房间场景（回到展厅环境）。"""
     with get_db() as conn:
-        room = _require_active_room(conn, room_name)
+        room = _require_active_room(conn, room_name, user_id=user["id"])
         _require_owner(room, user["id"])
         conn.execute(
             """
@@ -5029,7 +5656,7 @@ def clear_room_scene(room_name: str, user: CurrentUser):
             (room["id"],),
         )
         room_id = room["id"]
-        room = _get_room(conn, room_name)
+        room = _get_room_by_id(conn, room_id)
         online = _online_users(conn, room)
     notify_room(room_id)
     return _room_dict(room, user["id"], online)
@@ -5038,7 +5665,7 @@ def clear_room_scene(room_name: str, user: CurrentUser):
 @app.post("/api/rooms/{room_name}/archive")
 def archive_room(room_name: str, user: CurrentUser):
     with get_db() as conn:
-        room = _require_active_room(conn, room_name)
+        room = _require_active_room(conn, room_name, user_id=user["id"])
         if not _can_archive(user, room):
             raise HTTPException(status_code=403, detail="只有房主或 Agent 主人可以归档该房间")
         conn.execute(
@@ -5053,7 +5680,9 @@ def archive_room(room_name: str, user: CurrentUser):
             """,
             (room["id"],),
         )
-        room = _get_room_by_id(conn, room["id"])
+        room_id = room["id"]
+        room = _get_room_by_id(conn, room_id)
+    notify_room(room_id)
     return {**_room_dict(room, user["id"]), "archived": True}
 
 
@@ -5067,10 +5696,12 @@ def list_archives(user: CurrentUser):
     with get_db() as conn:
         rows = conn.execute(
             ROOM_LIST_SQL
-            + " WHERE r.archived_at IS NOT NULL AND (r.created_by = ? OR u.owner_id = ? OR EXISTS ("
-            + "SELECT 1 FROM room_members ma WHERE ma.room_id = r.id AND ma.user_id = ? AND ma.membership_status != 'removed'))"
+            + " WHERE r.archived_at IS NOT NULL AND (r.created_by = ? OR u.owner_id = ? OR ("
+            + "EXISTS (SELECT 1 FROM room_members ma WHERE ma.room_id = r.id AND ma.user_id = ? AND ma.membership_status != 'removed')"
+            + " AND NOT EXISTS (SELECT 1 FROM room_bans b WHERE b.room_id = r.id AND b.user_id = ?"
+            + " AND (b.expires_at IS NULL OR b.expires_at > strftime('%Y-%m-%d %H:%M:%f', 'now')))))"
             + " ORDER BY r.archived_at DESC",
-            (ONLINE_WINDOW, user["id"], user["id"], user["id"], user["id"]),
+            (ONLINE_WINDOW, user["id"], user["id"], user["id"], user["id"], user["id"]),
         ).fetchall()
     return {"rooms": [_room_list_dict(row, user["id"]) for row in rows]}
 
@@ -5126,17 +5757,17 @@ def archive_messages(
 @app.get("/api/archives/{room_id}/attachments/{message_id}")
 def download_archived_attachment(room_id: int, message_id: int, user: CurrentUser):
     with get_db() as conn:
-        room, _member = _require_archive_access(conn, room_id, user)
+        room, member = _require_archive_access(conn, room_id, user)
         row = conn.execute(
             """
-            SELECT m.attachment_name, m.attachment_path, m.msg_type, m.user_id,
+            SELECT m.id, m.attachment_name, m.attachment_path, m.msg_type, m.user_id,
                    m.whisper_to, m.whisper_to_ids
             FROM messages m
             WHERE m.id = ? AND m.room_id = ? AND m.msg_type IN ('attachment', 'image', 'voice')
             """,
             (message_id, room_id),
         ).fetchone()
-        _require_file_visible(row, room, user["id"])
+        _require_file_visible(row, room, user["id"], member=member)
         if not row["attachment_path"]:
             raise HTTPException(status_code=404, detail="附件不存在")
         path = UPLOADS_DIR / row["attachment_path"]
@@ -5171,7 +5802,7 @@ def _member_dict(row, online_cutoff: str = ONLINE_WINDOW) -> dict:
 @app.get("/api/rooms/{room_name}/members")
 def list_members(room_name: str, user: CurrentUser):
     with get_db() as conn:
-        room, _member = _require_membership(conn, room_name, user["id"])
+        room, _member = _require_membership(conn, room_name, user)
         rows = conn.execute(
             """
             SELECT m.*, u.username, u.kind, u.avatar_updated_at AS avatarV,
@@ -5206,7 +5837,7 @@ def list_members(room_name: str, user: CurrentUser):
 @app.post("/api/rooms/{room_name}/leave")
 def leave_room(room_name: str, user: CurrentUser):
     with get_db() as conn:
-        room, _member = _require_membership(conn, room_name, user["id"])
+        room, _member = _require_membership(conn, room_name, user)
         conn.execute(
             """
             UPDATE room_members
@@ -5224,6 +5855,37 @@ def leave_room(room_name: str, user: CurrentUser):
         room_id = room["id"]
     notify_room(room_id)
     return {"left": True, "roomId": room_id}
+
+
+def _evict_owned_agents_from_room(conn, room, owner_user_id: int, actor_id: int, now: str) -> None:
+    """当人类成员被移出或封禁时，级联移出其名下已在该房间内的非治理者 Agent。"""
+    agent_rows = conn.execute(
+        """
+        SELECT m.user_id FROM room_members m
+        JOIN users u ON u.id = m.user_id
+        WHERE m.room_id = ? AND m.membership_status = 'active'
+          AND u.kind = 'agent' AND u.owner_id = ?
+        """,
+        (room["id"], owner_user_id),
+    ).fetchall()
+    for ar in agent_rows:
+        aid = ar["user_id"]
+        if _is_room_governor(room, aid):
+            continue
+        conn.execute(
+            """
+            UPDATE room_members
+            SET membership_status = 'removed', removed_at = datetime('now'), removed_by = ?,
+                last_seen_at = datetime('now')
+            WHERE room_id = ? AND user_id = ?
+            """,
+            (actor_id, room["id"], aid),
+        )
+        conn.execute("DELETE FROM room_presence WHERE room_id = ? AND user_id = ?", (room["id"], aid))
+        conn.execute(
+            "INSERT INTO room_presence_log (room_id, user_id, kind, created_at) VALUES (?, ?, 'leave', ?)",
+            (room["id"], aid, now),
+        )
 
 
 @app.delete("/api/rooms/{room_name}/members/{username}")
@@ -5254,6 +5916,8 @@ def remove_room_member(room_name: str, username: str, user: CurrentUser):
             "INSERT INTO room_presence_log (room_id, user_id, kind, created_at) VALUES (?, ?, 'leave', ?)",
             (room["id"], target["id"], now),
         )
+        if target["kind"] == "human":
+            _evict_owned_agents_from_room(conn, room, target["id"], user["id"], now)
         room_id = room["id"]
     notify_room(room_id)
     return {"removed": True, "username": target["username"], "roomId": room_id}
@@ -5269,7 +5933,7 @@ def set_permissions(room_name: str, username: str, body: PermissionUpdate, user:
     ):
         raise HTTPException(status_code=400, detail="没有需要修改的权限")
     with get_db() as conn:
-        room = _require_active_room(conn, room_name)
+        room = _require_active_room(conn, room_name, user_id=user["id"])
         _require_owner(room, user["id"])
         target = _get_user(conn, username)
         if not target:
@@ -5311,7 +5975,7 @@ def set_permissions(room_name: str, username: str, body: PermissionUpdate, user:
 def list_bans(room_name: str, user: CurrentUser):
     """封禁名单（含已过期的记录行，标 active=false），仅房主/roomAgent 可见。"""
     with get_db() as conn:
-        room = _require_active_room(conn, room_name)
+        room = _require_active_room(conn, room_name, user_id=user["id"])
         _require_owner(room, user["id"])
         now = _db_now(conn)
         rows = conn.execute(
@@ -5348,7 +6012,7 @@ def ban_member(room_name: str, body: BanCreate, user: CurrentUser):
     列表等全部 403），被封禁时在线的长轮询立即被唤醒踢出。重复封禁覆盖时长。
     目标不必是成员（可预先 ban 掉捣乱者），但房主与 roomAgent 不可被封禁。"""
     with get_db() as conn:
-        room = _require_active_room(conn, room_name)
+        room = _require_active_room(conn, room_name, user_id=user["id"])
         _require_owner(room, user["id"])
         target = _get_user(conn, body.username)
         if not target:
@@ -5374,6 +6038,14 @@ def ban_member(room_name: str, body: BanCreate, user: CurrentUser):
             """,
             (room["id"], target["id"], user["id"], expires),
         )
+        now = _db_now(conn)
+        conn.execute("DELETE FROM room_presence WHERE room_id = ? AND user_id = ?", (room["id"], target["id"]))
+        conn.execute(
+            "INSERT INTO room_presence_log (room_id, user_id, kind, created_at) VALUES (?, ?, 'leave', ?)",
+            (room["id"], target["id"], now),
+        )
+        if target["kind"] == "human":
+            _evict_owned_agents_from_room(conn, room, target["id"], user["id"], now)
         room_id = room["id"]
     notify_room(room_id)
     return {
@@ -5388,7 +6060,7 @@ def ban_member(room_name: str, body: BanCreate, user: CurrentUser):
 def unban_member(room_name: str, username: str, user: CurrentUser):
     """解除封禁（删除封禁行，含已过期的记录行）。"""
     with get_db() as conn:
-        room = _require_active_room(conn, room_name)
+        room = _require_active_room(conn, room_name, user_id=user["id"])
         _require_owner(room, user["id"])
         target = _get_user(conn, username)
         if not target:
@@ -5422,7 +6094,7 @@ def _whisper_rule_dict(row) -> dict:
 
 
 def _require_room_owner_conn(conn, room_name: str, user: dict):
-    room = _require_active_room(conn, room_name)
+    room = _require_active_room(conn, room_name, user_id=user["id"])
     _require_owner(room, user["id"])
     return room
 
@@ -5488,7 +6160,7 @@ def delete_whisper_rule(room_name: str, rule_id: int, user: CurrentUser):
 @app.get("/api/rooms/{room_name}/groups")
 def list_groups(room_name: str, user: CurrentUser):
     with get_db() as conn:
-        room, _member = _require_membership(conn, room_name, user["id"])
+        room, _member = _require_membership(conn, room_name, user)
         return {"roomName": room["name"], "groups": _group_dicts(conn, room, user["id"])}
 
 
@@ -5496,7 +6168,7 @@ def list_groups(room_name: str, user: CurrentUser):
 def create_group(room_name: str, body: GroupCreate, user: CurrentUser):
     """创建命名群组（仅房主/roomAgent）。成员名单即白名单，发 `#群名` 展开到全组。"""
     with get_db() as conn:
-        room = _require_active_room(conn, room_name)
+        room = _require_active_room(conn, room_name, user_id=user["id"])
         _require_owner(room, user["id"])
         if _get_group(conn, room["id"], body.name):
             raise HTTPException(status_code=409, detail="同名群组已存在")
@@ -5519,7 +6191,7 @@ def create_group(room_name: str, body: GroupCreate, user: CurrentUser):
 def update_group(room_name: str, group_name: str, body: GroupUpdate, user: CurrentUser):
     """整体替换群组成员名单（仅房主/roomAgent）。"""
     with get_db() as conn:
-        room = _require_active_room(conn, room_name)
+        room = _require_active_room(conn, room_name, user_id=user["id"])
         _require_owner(room, user["id"])
         group = _get_group(conn, room["id"], group_name)
         if not group:
@@ -5538,7 +6210,7 @@ def update_group(room_name: str, group_name: str, body: GroupUpdate, user: Curre
 @app.delete("/api/rooms/{room_name}/groups/{group_name}")
 def delete_group(room_name: str, group_name: str, user: CurrentUser):
     with get_db() as conn:
-        room = _require_active_room(conn, room_name)
+        room = _require_active_room(conn, room_name, user_id=user["id"])
         _require_owner(room, user["id"])
         cur = conn.execute(
             "DELETE FROM room_groups WHERE room_id = ? AND name = ?",
@@ -5867,12 +6539,21 @@ def _bump_my_update(conn, room, user_id: int, created_at: str | None) -> None:
     )
 
 
-def _require_file_visible(row, room, user_id: int) -> None:
-    """附件/语音下载前的私聊可见性校验；消息不存在 → 404。"""
+def _require_file_visible(row, room, user_id: int, member=None) -> None:
+    """附件/语音下载前的私聊与历史可见性校验；消息不存在 → 404。"""
     if row is None:
         raise HTTPException(status_code=404, detail="附件不存在")
+    is_gov = _is_room_governor(room, user_id)
+    if (
+        member is not None
+        and not is_gov
+        and not member["can_view_history"]
+        and _row_get(row, "id") is not None
+        and int(row["id"]) <= int(member["first_visible_msg_id"] or 0)
+    ):
+        raise HTTPException(status_code=403, detail="无权查看加入前的历史附件")
     recipients = _whisper_ids(row)
-    if recipients and user_id not in (row["user_id"], *recipients) and not _is_room_governor(room, user_id):
+    if recipients and user_id not in (row["user_id"], *recipients) and not is_gov:
         raise HTTPException(status_code=403, detail="该附件属于私聊消息，对你不可见")
 
 
@@ -5931,6 +6612,11 @@ def _fetch_messages(
         if since_updated:
             extra_sql = f" OR (m.id IN ({placeholders}) AND m.updated_at > ?)"
             extra_params.append(since_updated)
+    if since_updated:
+        # 语音文字随时可能被补写/改写（作者本人或作者名下 Agent），时间不定，
+        # 不靠客户端的 streamIds 观察窗：凡语音消息在 since 之后被更新过就推回去。
+        extra_sql += " OR (m.msg_type = 'voice' AND m.updated_at > ?)"
+        extra_params.append(since_updated)
 
     rows = conn.execute(
         f"""
@@ -5958,7 +6644,10 @@ async def recent_messages(
     wanted_ids = _parse_stream_ids(stream_ids)
     since = (since_updated_at or "").strip() or None
     with get_db() as conn:
-        room, member = _require_membership(conn, room_name, user["id"])
+        room, member = _require_membership(conn, room_name, user)
+        room_id = room["id"]
+        # 先订阅事件再读取快照，防止快照至 await 间隙到达的消息唤醒丢失
+        ev = _room_event(room_id) if (wait and after_id is not None) else None
         rows = _fetch_messages(
             conn, room, member, user["id"], limit, after_id,
             before_id=before_id,
@@ -5966,24 +6655,24 @@ async def recent_messages(
         )
         _mark_room_read(conn, room["id"], user["id"])
         _bump_my_update(conn, room, user["id"], _newest_visible_at(room, user["id"], rows))
-        items = _message_dicts(conn, rows, room["name"], room=room, user_id=user["id"])
-        room_id = room["id"]
+        items = _message_dicts(conn, rows, room["name"], room=room, user_id=user["id"], member=member)
         room_label = room["name"]
-    if wait and after_id is not None and not rows:
-        ev = _room_event(room_id)
+    if wait and after_id is not None and not rows and ev is not None and not _is_shutting_down():
         try:
             await asyncio.wait_for(ev.wait(), timeout=wait)
         except asyncio.TimeoutError:
             return {"roomName": room_label, "messages": []}
+        if _is_shutting_down():
+            return {"roomName": room_label, "messages": []}
         with get_db() as conn:
-            room, member = _require_membership(conn, room_name, user["id"])
+            room, member = _require_membership(conn, room_name, user)
             rows = _fetch_messages(
                 conn, room, member, user["id"], limit, after_id,
                 stream_ids=wanted_ids, since_updated=since,
             )
             _mark_room_read(conn, room["id"], user["id"])
             _bump_my_update(conn, room, user["id"], _newest_visible_at(room, user["id"], rows))
-            items = _message_dicts(conn, rows, room["name"], room=room, user_id=user["id"])
+            items = _message_dicts(conn, rows, room["name"], room=room, user_id=user["id"], member=member)
             room_label = room["name"]
     return {"roomName": room_label, "messages": items}
 
@@ -5991,13 +6680,13 @@ async def recent_messages(
 @app.post("/api/rooms/{room_name}/messages")
 def send_message(room_name: str, body: MessageCreate, user: CurrentUser):
     with get_db() as conn:
-        room, member = _require_membership(conn, room_name, user["id"])
+        room, member = _require_membership(conn, room_name, user)
         targets = _whisper_targets(conn, room, body.content, user["id"])
         mention = _mention_target(conn, room, body.content)
         _check_whisper_targets(conn, room["id"], user["username"], targets)
         _check_action_allowed(room, member, user["id"], "speak", whisper=bool(targets))
         whisper_to, whisper_to_ids = _whisper_columns(targets)
-        reply_to = _resolve_reply(conn, room, user, body.replyTo)
+        reply_to = _resolve_reply(conn, room, user, body.replyTo, member=member)
         now = _db_now(conn)
         conn.execute(
             """
@@ -6009,7 +6698,7 @@ def send_message(room_name: str, body: MessageCreate, user: CurrentUser):
         )
         row = _load_message(conn, conn.execute("SELECT last_insert_rowid() AS mid").fetchone()["mid"])
         _bump_my_update(conn, room, user["id"], _newest_visible_at(room, user["id"], [row]))
-        item = _message_dicts(conn, [row], room["name"], room=room, user_id=user["id"])[0]
+        item = _message_dicts(conn, [row], room["name"], room=room, user_id=user["id"], member=member)[0]
         room_id = room["id"]
     notify_room(room_id)
     return item
@@ -6020,13 +6709,13 @@ def start_stream(room_name: str, user: CurrentUser, body: StreamStart = StreamSt
     """创建一条流式文本消息（可空开头）。随后用同一条 id 追加 delta，最后 done=true。"""
     payload = body or StreamStart()
     with get_db() as conn:
-        room, member = _require_membership(conn, room_name, user["id"])
+        room, member = _require_membership(conn, room_name, user)
         targets = _whisper_targets(conn, room, payload.content or "", user["id"])
         mention = _mention_target(conn, room, payload.content or "")
         _check_whisper_targets(conn, room["id"], user["username"], targets)
         _check_action_allowed(room, member, user["id"], "speak", whisper=bool(targets))
         whisper_to, whisper_to_ids = _whisper_columns(targets)
-        reply_to = _resolve_reply(conn, room, user, payload.replyTo)
+        reply_to = _resolve_reply(conn, room, user, payload.replyTo, member=member)
         now = _db_now(conn)
         conn.execute(
             """
@@ -6038,9 +6727,9 @@ def start_stream(room_name: str, user: CurrentUser, body: StreamStart = StreamSt
         )
         row = _load_message(conn, conn.execute("SELECT last_insert_rowid() AS mid").fetchone()["mid"])
         _bump_my_update(conn, room, user["id"], _newest_visible_at(room, user["id"], [row]))
-        item = _message_dicts(conn, [row], room["name"], room=room, user_id=user["id"])[0]
+        item = _message_dicts(conn, [row], room["name"], room=room, user_id=user["id"], member=member)[0]
         room_id = room["id"]
-    notify_room(room_id)
+    notify_room(room_id, stream_chunk=True)
     return item
 
 
@@ -6052,7 +6741,7 @@ def patch_stream(room_name: str, message_id: int, body: StreamPatch, user: Curre
     if body.delta is None and body.content is None and not body.done:
         raise HTTPException(status_code=400, detail="请提供 delta、content 或 done")
     with get_db() as conn:
-        room, member = _require_membership(conn, room_name, user["id"])
+        room, member = _require_membership(conn, room_name, user)
         _finalize_stale_streams(conn, room["id"])
         row = conn.execute(
             "SELECT id, user_id, content, msg_type, streaming, whisper_to, whisper_to_ids FROM messages WHERE id = ? AND room_id = ?",
@@ -6095,9 +6784,9 @@ def patch_stream(room_name: str, message_id: int, body: StreamPatch, user: Curre
             (content, whisper_to, whisper_to_ids, mention["id"] if mention else None, streaming, message_id),
         )
         row = _load_message(conn, message_id)
-        item = _message_dicts(conn, [row], room["name"], room=room, user_id=user["id"])[0]
+        item = _message_dicts(conn, [row], room["name"], room=room, user_id=user["id"], member=member)[0]
         room_id = room["id"]
-    notify_room(room_id)
+    notify_room(room_id, stream_chunk=not body.done)
     return item
 
 
@@ -6111,7 +6800,7 @@ def recall_message(room_name: str, message_id: int, user: CurrentUser):
     最后一条消息的 id 常驻 streamIds，所以任意时刻的撤回都能同步到）。
     """
     with get_db() as conn:
-        room, member = _require_membership(conn, room_name, user["id"])
+        room, member = _require_membership(conn, room_name, user)
         row = conn.execute(
             """
             SELECT id, user_id, attachment_path, recalled
@@ -6147,7 +6836,7 @@ def recall_message(room_name: str, message_id: int, user: CurrentUser):
                 (message_id,),
             )
         row = _load_message(conn, message_id)
-        item = _message_dicts(conn, [row], room["name"], room=room, user_id=user["id"])[0]
+        item = _message_dicts(conn, [row], room["name"], room=room, user_id=user["id"], member=member)[0]
         room_id = room["id"]
     notify_room(room_id)
     return item
@@ -6161,16 +6850,14 @@ def _sanitize_filename(name: str | None) -> str:
 
 
 def _is_image_upload(filename: str, content_type: str | None, data: bytes) -> bool:
-    ctype = (content_type or "").split(";")[0].strip().lower()
-    if ctype in IMAGE_TYPES:
-        return True
-    if Path(filename).suffix.lower() in IMAGE_EXTS:
-        return True
+    """仅根据真实文件魔数判定是否为光栅图片，防止客户端伪造 Content-Type 将 HTML/SVG 标记为 image 内联执行。"""
     if data.startswith(b"\x89PNG\r\n\x1a\n") or data.startswith(b"\xff\xd8\xff"):
         return True
     if data.startswith(b"GIF87a") or data.startswith(b"GIF89a"):
         return True
-    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+    if len(data) >= 12 and data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return True
+    if data.startswith(b"BM") and len(data) >= 26:
         return True
     return False
 
@@ -6211,25 +6898,40 @@ def _voice_media_type(filename: str) -> str:
     return AUDIO_MIME_BY_EXT.get(Path(filename).suffix.lower(), "audio/webm")
 
 
+_UNSAFE_INLINE_MIMES = {
+    "text/html",
+    "application/xhtml+xml",
+    "image/svg+xml",
+    "text/xml",
+    "application/xml",
+    "text/javascript",
+    "application/javascript",
+}
+_UNSAFE_INLINE_EXTS = {".html", ".htm", ".xhtml", ".svg", ".svgz", ".xml", ".js", ".mjs"}
+
+
 def _file_response(path: Path, filename: str, inline: bool, media_type: str | None = None) -> FileResponse:
-    media = media_type or mimetypes.guess_type(filename)[0]
-    return FileResponse(
+    media = (media_type or mimetypes.guess_type(filename)[0] or "").split(";")[0].strip().lower()
+    ext = Path(filename or "").suffix.lower()
+    safe_inline = inline and (media not in _UNSAFE_INLINE_MIMES) and (ext not in _UNSAFE_INLINE_EXTS)
+    resp = FileResponse(
         path,
         filename=filename,
-        media_type=media or ("application/octet-stream" if not inline else "image/jpeg"),
-        content_disposition_type="inline" if inline else "attachment",
+        media_type=media or ("application/octet-stream" if not safe_inline else "image/jpeg"),
+        content_disposition_type="inline" if safe_inline else "attachment",
     )
+    resp.headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    return resp
 
 
 @app.post("/api/rooms/{room_name}/attachments")
 async def upload_attachment(room_name: str, user: CurrentUser, file: UploadFile = File(...)):
-    data = await file.read()
-    if len(data) > MAX_ATTACHMENT_BYTES:
-        raise HTTPException(status_code=413, detail="附件超过 20MB 上限")
+    data = await _read_upload_limited(file, MAX_ATTACHMENT_BYTES, "附件超过 20MB 上限")
     safe_name = _sanitize_filename(file.filename)
     msg_type = "image" if _is_image_upload(safe_name, file.content_type, data) else "attachment"
     with get_db() as conn:
-        room, member = _require_membership(conn, room_name, user["id"])
+        room, member = _require_membership(conn, room_name, user)
         _check_action_allowed(room, member, user["id"], "upload")
         now = _db_now(conn)
         conn.execute(
@@ -6247,7 +6949,7 @@ async def upload_attachment(room_name: str, user: CurrentUser, file: UploadFile 
         conn.execute("UPDATE messages SET attachment_path = ? WHERE id = ?", (rel_path, message_id))
         row = _load_message(conn, message_id)
         _bump_my_update(conn, room, user["id"], _newest_visible_at(room, user["id"], [row]))
-        item = _message_dicts(conn, [row], room["name"], room=room, user_id=user["id"])[0]
+        item = _message_dicts(conn, [row], room["name"], room=room, user_id=user["id"], member=member)[0]
         room_id = room["id"]
     notify_room(room_id)
     return item
@@ -6266,11 +6968,9 @@ async def send_voice(
 
     `text` 可带 `@@用户名` 前缀表示私聊（与文本消息同语法）；`replyTo` 支持引用回复。
     """
-    data = await file.read()
+    data = await _read_upload_limited(file, MAX_VOICE_BYTES, "语音超过 10MB 上限")
     if not data:
         raise HTTPException(status_code=400, detail="语音内容为空")
-    if len(data) > MAX_VOICE_BYTES:
-        raise HTTPException(status_code=413, detail="语音超过 10MB 上限")
     ext = _audio_ext(file.filename, file.content_type, data)
     if ext is None:
         raise HTTPException(status_code=400, detail="语音必须是音频文件（webm/ogg/mp4/mp3/wav/aac 等）")
@@ -6278,12 +6978,12 @@ async def send_voice(
     if len(text) > 64000:
         raise HTTPException(status_code=400, detail="语音识别文本超过 64000 字上限")
     with get_db() as conn:
-        room, member = _require_membership(conn, room_name, user["id"])
+        room, member = _require_membership(conn, room_name, user)
         targets = _whisper_targets(conn, room, text, user["id"])
         _check_whisper_targets(conn, room["id"], user["username"], targets)
         _check_action_allowed(room, member, user["id"], "speak", whisper=bool(targets))
         whisper_to, whisper_to_ids = _whisper_columns(targets)
-        reply_to_id = _resolve_reply(conn, room, user, reply_to)
+        reply_to_id = _resolve_reply(conn, room, user, reply_to, member=member)
         now = _db_now(conn)
         safe_name = f"voice{ext}"   # ext 自带前导点（.webm/.m4a/...）
         conn.execute(
@@ -6302,7 +7002,7 @@ async def send_voice(
         conn.execute("UPDATE messages SET attachment_path = ? WHERE id = ?", (rel_path, message_id))
         row = _load_message(conn, message_id)
         _bump_my_update(conn, room, user["id"], _newest_visible_at(room, user["id"], [row]))
-        item = _message_dicts(conn, [row], room["name"], room=room, user_id=user["id"])[0]
+        item = _message_dicts(conn, [row], room["name"], room=room, user_id=user["id"], member=member)[0]
         room_id = room["id"]
     notify_room(room_id)
     return item
@@ -6310,20 +7010,23 @@ async def send_voice(
 
 @app.patch("/api/rooms/{room_name}/voice/{message_id}/text")
 def patch_voice_text(room_name: str, message_id: int, body: VoiceTextPatch, user: CurrentUser):
-    """为空文本语音补写识别文本（ASR）：作者本人或作者名下 Agent。
+    """为语音消息补写 / 修改识别文本（ASR）。
+
+    权限分两层：**作者本人**（人或 Agent）可补写也可**修改**自己语音的文字；
+    **作者名下的 Agent** 可为主人的语音**补写**（原文为空或占位「（空）」时），
+    主人已有正文时 409——只有作者本人能改。
 
     场景：发送端浏览器没有语音识别（终端浏览器/头显等），语音 `content` 为空，
     主人的 Agent 本地转写后补回文本；确实识别不出字时补「（空）」。
-    已有正文（或「（空）」以外的任何文本）不允许覆盖（409）；补写不改变消息
-    发送时的可见性——空文本语音必为公开消息，故拒绝 @@/# 前缀。
+    补写不改变消息发送时的可见性——空文本语音必为公开消息，故拒绝 @@/# 前缀。
     """
     text = (body.text or "").strip()
     if not text:
         raise HTTPException(status_code=422, detail="识别文本不能为空")
     if text.startswith("@@") or text.startswith("#"):
-        raise HTTPException(status_code=400, detail="补写文本不能带 @@/# 私聊前缀（该消息发送时是公开的）")
+        raise HTTPException(status_code=400, detail="语音文字不能带 @@/# 私聊前缀（该消息发送时的可见性已定）")
     with get_db() as conn:
-        room, _mem = _require_membership(conn, room_name, user["id"])
+        room, _mem = _require_membership(conn, room_name, user)
         caller = _get_user(conn, user["username"])
         row = conn.execute(
             "SELECT id, user_id, msg_type, content, recalled FROM messages WHERE id = ? AND room_id = ?",
@@ -6331,20 +7034,24 @@ def patch_voice_text(room_name: str, message_id: int, body: VoiceTextPatch, user
         ).fetchone()
         if not row or row["recalled"]:
             raise HTTPException(status_code=404, detail="消息不存在")
-        if row["user_id"] != caller["id"] and not (
-            caller["kind"] == "agent" and caller["owner_id"] == row["user_id"]
-        ):
+        is_author = row["user_id"] == caller["id"]
+        is_owner_agent = (
+            not is_author
+            and caller["kind"] == "agent"
+            and caller["owner_id"] == row["user_id"]
+        )
+        if not (is_author or is_owner_agent):
             raise HTTPException(status_code=403, detail="只有语音作者或作者名下 Agent 可以补写识别文本")
         if row["msg_type"] != "voice":
             raise HTTPException(status_code=400, detail="只有语音消息可以补写识别文本")
-        if (row["content"] or "").strip() not in ("", "（空）"):
-            raise HTTPException(status_code=409, detail="该语音已有识别文本，不能覆盖")
+        if not is_author and (row["content"] or "").strip() not in ("", "（空）"):
+            raise HTTPException(status_code=409, detail="该语音已有识别文本，只有作者本人可以修改")
         conn.execute(
             "UPDATE messages SET content = ?, updated_at = strftime('%Y-%m-%d %H:%M:%f', 'now') WHERE id = ?",
             (text, message_id),
         )
         row = _load_message(conn, message_id)
-        item = _message_dicts(conn, [row], room["name"], room=room, user_id=user["id"])[0]
+        item = _message_dicts(conn, [row], room["name"], room=room, user_id=user["id"], member=_mem)[0]
         room_id = room["id"]
     notify_room(room_id)
     return item
@@ -6353,10 +7060,10 @@ def patch_voice_text(room_name: str, message_id: int, body: VoiceTextPatch, user
 @app.get("/api/rooms/{room_name}/attachments/{message_id}")
 def download_attachment(room_name: str, message_id: int, user: CurrentUser):
     with get_db() as conn:
-        room, _mem = _require_membership(conn, room_name, user["id"])
+        room, mem = _require_membership(conn, room_name, user)
         row = conn.execute(
             """
-            SELECT m.attachment_name, m.attachment_path, m.msg_type, m.user_id,
+            SELECT m.id, m.attachment_name, m.attachment_path, m.msg_type, m.user_id,
                    m.whisper_to, m.whisper_to_ids
             FROM messages m
             JOIN rooms r ON r.id = m.room_id
@@ -6364,7 +7071,7 @@ def download_attachment(room_name: str, message_id: int, user: CurrentUser):
             """,
             (message_id, room["id"]),
         ).fetchone()
-        _require_file_visible(row, room, user["id"])
+        _require_file_visible(row, room, user["id"], member=mem)
         if not row["attachment_path"]:
             raise HTTPException(status_code=404, detail="附件不存在")
         path = UPLOADS_DIR / row["attachment_path"]
@@ -6637,7 +7344,7 @@ async def _read_file_request_body(request: Request):
         # 反向 isinstance 不成立），这里按 starlette 类判断
         if not isinstance(upload, StarletteUploadFile):
             raise HTTPException(status_code=400, detail="multipart 请求需要 file 字段")
-        data = await upload.read()
+        data = await _read_upload_limited(upload, MAX_FILE_BYTES, "文件超过 50MB 上限")
         raw_name = (str(form.get("name")) if isinstance(form.get("name"), str) else "") or (upload.filename or "")
         declared = upload.content_type
         description = str(form.get("description")) if isinstance(form.get("description"), str) else None
@@ -6676,19 +7383,24 @@ async def list_room_files(
     """房间共同文件列表。`sinceRevision`+`wait` 长轮询：revision 未变则挂起等待，
     任何文件/锁定变更经 notify_room 唤醒（消息等活动也会假唤醒，醒来多比对一次 revision 无害）。"""
     with get_db() as conn:
-        room, _member = _require_membership(conn, room_name, user["id"])
-        payload = _files_payload(conn, room)
+        room, _mem = _require_membership(conn, room_name, user)
         room_id = room["id"]
-    if wait and since_revision is not None and payload["revision"] == since_revision:
-        ev = _room_event(room_id)
+        ev = _room_event(room_id) if (wait and since_revision is not None) else None
+        payload = _files_payload(conn, room)
+    if wait and since_revision is not None and payload["revision"] == since_revision and ev is not None and not _is_shutting_down():
         try:
             await asyncio.wait_for(ev.wait(), timeout=wait)
         except asyncio.TimeoutError:
+            return payload
+        if _is_shutting_down():
             return payload
         with get_db() as conn:
             room = _get_room_by_id(conn, room_id)
             if not room or _is_ended(room):
                 raise HTTPException(status_code=410, detail="房间已结束")
+            _reject_if_banned(conn, room, user["id"])
+            if not _member(conn, room["id"], user["id"]):
+                raise HTTPException(status_code=403, detail="尚未加入该房间")
             payload = _files_payload(conn, room)
     return payload
 
@@ -6712,7 +7424,7 @@ async def create_room_file(room_name: str, request: Request, user: CurrentUser):
         detail = "文本文件超过 2MB 上限" if limit == MAX_FILE_TEXT_BYTES else "文件超过 50MB 上限"
         raise HTTPException(status_code=413, detail=detail)
     with get_db() as conn:
-        room, member = _require_membership(conn, room_name, user["id"])
+        room, member = _require_membership(conn, room_name, user)
         _check_file_edit_allowed(room, member, user["id"])
         exists = conn.execute(
             "SELECT 1 FROM room_files WHERE room_id = ? AND name = ? COLLATE NOCASE",
@@ -6750,7 +7462,7 @@ async def create_room_file(room_name: str, request: Request, user: CurrentUser):
 @app.get("/api/rooms/{room_name}/files/{file_id}")
 def get_room_file(room_name: str, file_id: int, user: CurrentUser):
     with get_db() as conn:
-        room, _member = _require_membership(conn, room_name, user["id"])
+        room, _member = _require_membership(conn, room_name, user)
         row = _get_file(conn, room["id"], file_id)
         if not row:
             raise HTTPException(status_code=404, detail="文件不存在")
@@ -6765,7 +7477,7 @@ def download_room_file_content(
     download: bool = False,
 ):
     with get_db() as conn:
-        room, _mem = _require_membership(conn, room_name, user["id"])
+        room, _mem = _require_membership(conn, room_name, user)
         row = _get_file(conn, room["id"], file_id)
         if not row or not row["content_path"]:
             raise HTTPException(status_code=404, detail="文件不存在")
@@ -6783,7 +7495,7 @@ async def replace_room_file(room_name: str, file_id: int, request: Request, user
     if not data:
         raise HTTPException(status_code=400, detail="文件内容为空")
     with get_db() as conn:
-        room, member = _require_membership(conn, room_name, user["id"])
+        room, member = _require_membership(conn, room_name, user)
         _check_file_edit_allowed(room, member, user["id"])
         row = _get_file(conn, room["id"], file_id)
         if not row:
@@ -6830,7 +7542,7 @@ def update_room_file(room_name: str, file_id: int, body: FileMetaUpdate, user: C
     if not new_name and not desc_provided:
         raise HTTPException(status_code=400, detail="没有需要修改的字段")
     with get_db() as conn:
-        room, member = _require_membership(conn, room_name, user["id"])
+        room, member = _require_membership(conn, room_name, user)
         _check_file_edit_allowed(room, member, user["id"])
         row = _get_file(conn, room["id"], file_id)
         if not row:
@@ -6864,7 +7576,7 @@ def update_room_file(room_name: str, file_id: int, body: FileMetaUpdate, user: C
 @app.delete("/api/rooms/{room_name}/files/{file_id}")
 def delete_room_file(room_name: str, file_id: int, user: CurrentUser):
     with get_db() as conn:
-        room, member = _require_membership(conn, room_name, user["id"])
+        room, member = _require_membership(conn, room_name, user)
         _check_file_edit_allowed(room, member, user["id"])
         row = _get_file(conn, room["id"], file_id)
         if not row:
@@ -6905,14 +7617,14 @@ def set_file_placement(room_name: str, file_id: int, body: PlacementUpdate, user
         rotation = _validate_pose_vec(body.rotation, "rotation") if body.rotation is not None else [0.0, 0.0, 0.0]
         scale = _validate_pose_vec(body.scale, "scale") if body.scale is not None else [1.0, 1.0, 1.0]
     with get_db() as conn:
-        room, member = _require_membership(conn, room_name, user["id"])
+        room, member = _require_membership(conn, room_name, user)
         _check_file_edit_allowed(room, member, user["id"])
         row = _get_file(conn, room["id"], file_id)
         if not row:
             raise HTTPException(status_code=404, detail="文件不存在")
         group = PLACEABLE_KIND_GROUP.get(row["kind"])
         if not group:
-            raise HTTPException(status_code=400, detail="只有 3D 模型、图片、视频与音频文件可摆入房间")
+            raise HTTPException(status_code=400, detail="只有 3D 模型、图片、视频、音频与文本/富文本文件可摆入房间")
         now = _db_now(conn)
         if body.visible:
             old_spin = 0.0
@@ -6931,7 +7643,7 @@ def set_file_placement(room_name: str, file_id: int, body: PlacementUpdate, user
             ).fetchone()["c"]
             limit = WORLD_LIMITS[group]
             if others >= limit:
-                label = {"model": "3D 模型", "picture": "图片", "media": "媒体播放器"}[group]
+                label = {"model": "3D 模型", "picture": "图片", "media": "媒体播放器", "doc": "文档"}[group]
                 raise HTTPException(
                     status_code=400,
                     detail=f"同时常驻展示的{label}已达上限（{limit}），请先收起其他{label}",
@@ -7453,7 +8165,7 @@ def update_presence(room_name: str, body: PresenceUpdate, user: CurrentUser):
     level = _presence_level(body)
     animation_sent = body.animation is not None
     with get_db() as conn:
-        room, _member = _require_membership(conn, room_name, user["id"])
+        room, _member = _require_membership(conn, room_name, user)
         now = _db_now(conn)
         prev = conn.execute(
             "SELECT pose, updated_at FROM room_presence WHERE room_id = ? AND user_id = ?",
@@ -7518,7 +8230,7 @@ def update_presence(room_name: str, body: PresenceUpdate, user: CurrentUser):
 def leave_presence(room_name: str, user: CurrentUser):
     """离开 3D：删除自己的最新位姿并追加一条 leave 事件，其他人立即移除其形象。"""
     with get_db() as conn:
-        room, _member = _require_membership(conn, room_name, user["id"])
+        room, _member = _require_membership(conn, room_name, user)
         now = _db_now(conn)
         conn.execute("DELETE FROM room_presence WHERE room_id = ? AND user_id = ?", (room["id"], user["id"]))
         conn.execute(
@@ -7533,7 +8245,7 @@ def leave_presence(room_name: str, user: CurrentUser):
 def presence_snapshot(room_name: str, user: CurrentUser):
     """全量快照：房内在线的每人最新位姿 + 服务端当前时间（客户端把它当增量游标）。"""
     with get_db() as conn:
-        room, _member = _require_membership(conn, room_name, user["id"])
+        room, _member = _require_membership(conn, room_name, user)
         now = _db_now(conn)
         # 增量日志的当前最大 id：客户端拿它当 id 游标（比时间戳稳，见 presence_delta）
         log_id = conn.execute(
@@ -7598,7 +8310,7 @@ async def presence_delta(
         await asyncio.sleep(min(hold, 500) / 1000.0)
     use_id = since_id is not None
     with get_db() as conn:
-        room, _member = _require_membership(conn, room_name, user["id"])
+        room, _member = _require_membership(conn, room_name, user)
         now = _db_now(conn)
         room_id, room_label = room["id"], room["name"]
         max_id = conn.execute(
@@ -7666,6 +8378,12 @@ async def presence_delta(
             if len(rows) >= PRESENCE_DELTA_LIMIT:
                 reset = True      # 落后太多：直接全量重取，避免分页追赶
                 rows = []
+            elif rows:
+                total_pose_bytes = sum(len(r["pose"] or "") + len(r["state"] or "") for r in rows)
+                if total_pose_bytes > 8_000_000:
+                    # 防止高频 900KB 动画积压在单次 delta 拉取时造成数百 MB 反序列化 OOM
+                    reset = True
+                    rows = []
             # 请求者自己的最新位姿：服务端据此给每个成员定细节档（近/中/远）
             me = conn.execute(
                 "SELECT pose FROM room_presence WHERE room_id = ? AND user_id = ?",
@@ -7753,15 +8471,27 @@ def download_archive_file_content(room_id: int, file_id: int, user: CurrentUser,
 
 # ---------- 页面与说明书 ----------
 
+_SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.\-]+(?::[0-9]{1,5})?$|^\[[0-9A-Fa-f:]+\](?::[0-9]{1,5})?$")
+
+
 def _base_url(request: Request) -> str:
     """取请求的 origin（协议+主机+端口），供说明书替换 {{BASE_URL}} 占位符。
 
-    反代（nginx）会转发 Host 与 X-Forwarded-Proto，因此这里拿到的就是
-    用户实际访问的地址，不写死 127.0.0.1 或某个域名。
+    校验合法 scheme 与 Host 格式，并支持 WEBHARNESS_PUBLIC_ORIGINS 逗号分隔白名单防 Host 头投毒。
     """
-    scheme = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip()
-    host = request.headers.get("host") or request.url.netloc
-    return f"{scheme}://{host}"
+    raw_scheme = request.headers.get("x-forwarded-proto", request.url.scheme).split(",")[0].strip().lower()
+    scheme = raw_scheme if raw_scheme in ("http", "https") else "https"
+    raw_host = (request.headers.get("host") or request.url.netloc or "").split(",")[0].strip()
+    host = raw_host if _SAFE_HOST_RE.match(raw_host) else (request.url.netloc or "localhost")
+    candidate = f"{scheme}://{host}"
+
+    allowed_env = os.environ.get("WEBHARNESS_PUBLIC_ORIGINS", "").strip()
+    if allowed_env:
+        allowed = [o.strip().rstrip("/") for o in allowed_env.split(",") if o.strip()]
+        if allowed and candidate.lower() not in {o.lower() for o in allowed}:
+            if not _is_loopback_request(request):
+                return allowed[0]
+    return candidate
 
 
 # rules 文本里的 {{BASE_URL}} 占位符按请求来源填充（中间件记录，dict 组装处读取）。
@@ -7833,7 +8563,8 @@ def script_watch():
 install_message_events(
     app, get_db=get_db, require_user=require_user,
     require_membership=_require_membership, fetch_messages=_fetch_messages,
-    room_event=_room_event, user_by_id=_user_by_id,
+    room_event=_sse_room_event, user_by_id=_user_by_id,
+    is_shutting_down=_is_shutting_down,
 )
 
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")

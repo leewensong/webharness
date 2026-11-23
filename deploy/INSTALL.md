@@ -99,16 +99,36 @@ sudo ufw allow 443/tcp
 ```nginx
 # /etc/nginx/sites-available/webharness
 server {
-    listen 443 ssl;
+    listen 443 ssl http2;
     server_name chat.example.com;
 
     ssl_certificate     /etc/letsencrypt/live/chat.example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/chat.example.com/privkey.pem;
 
+    client_max_body_size 60m;   # 支持 50MB 共同文件 / 个人资源库上传
+
+    # Agent SSE 静默事件流：关闭缓冲并保持超过 7 天 token 周期的读超时
+    location ~ ^/api/rooms/[^/]+/message-events$ {
+        proxy_pass http://127.0.0.1:8765;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 604900s;
+        proxy_send_timeout 604900s;
+    }
+
     location / {
         proxy_pass http://127.0.0.1:8765;
+        proxy_http_version 1.1;
         proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
         proxy_read_timeout 700s;   # 长轮询 wait 上限 600s（MAX_LONG_POLL_SECONDS），留余量
         proxy_send_timeout 700s;
     }

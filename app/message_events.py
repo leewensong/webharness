@@ -11,7 +11,8 @@ from fastapi.responses import StreamingResponse
 
 
 def install_message_events(app, *, get_db, require_user, require_membership,
-                           fetch_messages, room_event, user_by_id):
+                           fetch_messages, room_event, user_by_id,
+                           is_shutting_down=lambda: False):
     @app.get("/api/rooms/{room_name}/message-events")
     async def message_events(
         room_name: str,
@@ -31,7 +32,7 @@ def install_message_events(app, *, get_db, require_user, require_membership,
         async def events():
             cursor = after_id
             pending = set()
-            while True:
+            while not is_shutting_down():
                 # Subscribe before taking the snapshot: an event between snapshot
                 # and await must not disappear or strand a newly arrived message.
                 ev = room_event(room_id)
@@ -80,6 +81,8 @@ def install_message_events(app, *, get_db, require_user, require_membership,
                     # IDs only: inbox remains the sole reader of message contents
                     # and the sole owner of the durable processing watermark.
                     yield 'event: messages\ndata: ' + json.dumps({"messageIds": sorted(ready)}) + '\n\n'
+                if is_shutting_down():
+                    return
                 remaining = expiry - time.time()
                 if remaining <= 0:
                     yield 'event: stop\ndata: {"status":401}\n\n'
@@ -88,6 +91,8 @@ def install_message_events(app, *, get_db, require_user, require_membership,
                     await asyncio.wait_for(ev.wait(), timeout=remaining)
                 except asyncio.TimeoutError:
                     yield 'event: stop\ndata: {"status":401}\n\n'
+                    return
+                if is_shutting_down():
                     return
 
         return StreamingResponse(events(), media_type="text/event-stream", headers={

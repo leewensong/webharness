@@ -1,3 +1,0 @@
--r requirements.txt
-# Starlette TestClient（回归测试使用 unittest，无需 pytest）
-httpx>=0.28,<1

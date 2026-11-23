@@ -5,8 +5,8 @@
    任何 3D 故障不得影响 2D 正常聊天（需求 1.5、7.4）。 */
 
 import * as THREE from "three";
-import { createGLTFLoader } from "../model-loaders.js";
 import { isModelFilename } from "../model-preview.js";
+import { createGLTFLoader } from "../model-loaders.js";
 import { mergeXRI18n } from "./xr-i18n.js";
 import { createPanelSystem } from "./xr-panels.js";
 import { createNativeSystem } from "./xr-native.js";
@@ -227,6 +227,9 @@ export async function createXR(ctx) {
   let presencePollAcc = 0;
   let presenceCursor = null;   /* 增量日志 id 游标（单调递增；比时间戳稳，不会漏同一毫秒的事件） */
   let presenceBusy = false;    /* 拉取在途（避免请求堆积） */
+  let presenceSendBusy = false;/* 上报在途互斥锁（消除弱网队头阻塞） */
+  let lastSentPose = null;     /* 上一次成功上报的位姿快照（静止降频） */
+  let lastPresenceSentAt = 0;  /* 上一次上报时间戳（ms） */
   let presenceHandSample = 0;
   const bodyTracker = new BodyTracker();
   let presenceOff = false;     /* 服务端不支持（404）→ 关闭 */
@@ -254,7 +257,7 @@ export async function createXR(ctx) {
     return r ? encodeURIComponent(r) : "";
   }
 
-  function localPosePayload() {
+  function localPosePayload(bumpHandSample = false) {
     const p = new THREE.Vector3();
     const q = new THREE.Quaternion();
     camera.getWorldPosition(p);
@@ -266,31 +269,58 @@ export async function createXR(ctx) {
       const sources = session && session.inputSources ? Array.from(session.inputSources) : [];
       hands = readXRHands(xrControllers, xrControllerGrips, xrHandSpaces, sources);
     }
-    // Keep the existing binary layout: a small state tag identifies the quaternion
-    // frame, preventing the receiver from applying the grip correction twice.
-    // Repeat the tag on logged samples. The server can coalesce a mode-change
-    // packet; a stable state alone would then never become dirty again. This
-    // counter also refreshes the tag when a viewer comes back into near LOD.
     const xr = xrInImmersive && renderer.xr.isPresenting
       ? bodyTracker.sample(p, q, hands, performance.now() / 1000) : null;
+    const sampleId = bumpHandSample ? ++presenceHandSample : presenceHandSample;
     return { p: [p.x, p.y, p.z], yaw: e.y, pitch: e.x, hands,
-      state: xr || hands.length ? { handOrientation: HAND_ORIENTATION, handSample: ++presenceHandSample,
+      state: xr || hands.length ? { handOrientation: HAND_ORIENTATION, handSample: sampleId,
         ...(xr ? {xr} : {}) } : null };
   }
 
-  async function presenceSend() {
+  function isPoseDirty(next, prev) {
+    if (!prev) return true;
+    const eps = 1e-3;
+    if (
+      Math.abs(next.p[0] - prev.p[0]) > eps ||
+      Math.abs(next.p[1] - prev.p[1]) > eps ||
+      Math.abs(next.p[2] - prev.p[2]) > eps ||
+      Math.abs(next.yaw - prev.yaw) > eps ||
+      Math.abs(next.pitch - prev.pitch) > eps
+    ) return true;
+    const nh = next.hands || [], ph = prev.hands || [];
+    if (nh.length !== ph.length) return true;
+    for (let i = 0; i < nh.length; i++) {
+      const a = nh[i], b = ph[i];
+      if (!a || !b || a.handedness !== b.handedness) return true;
+      for (let k = 0; k < 3; k++) if (Math.abs((a.p?.[k] || 0) - (b.p?.[k] || 0)) > eps) return true;
+      for (let k = 0; k < 4; k++) if (Math.abs((a.q?.[k] || 0) - (b.q?.[k] || 0)) > eps) return true;
+    }
+    return Boolean(next.state) !== Boolean(prev.state);
+  }
+
+  async function presenceSend(force = false) {
     const room = presenceRoom();
     if (presenceOff || disposed || !room) return;
+    if (!force && presenceSendBusy) return;
+    const probe = localPosePayload(false);
+    const now = performance.now();
+    if (!force && !isPoseDirty(probe, lastSentPose) && now - lastPresenceSentAt < 2500) return;
+    const payload = probe.state ? localPosePayload(true) : probe;
+    presenceSendBusy = true;
     try {
       /* 上报的响应**不动游标**：游标是增量日志 id，由增量响应头给出（曾经在这里用
          serverTime 覆盖过，时间戳喂给 sinceId 会 422，整个位姿流静默失效）。 */
       await ctx.api(`/api/rooms/${room}/presence`, {
         method: "POST",
-        body: JSON.stringify(localPosePayload()),
+        body: JSON.stringify(payload),
       });
+      lastSentPose = payload;
+      lastPresenceSentAt = performance.now();
     } catch (err) {
       if (err && err.status === 404) presenceOff = true; /* 旧服务端：静默关闭 */
       /* 服务端会把越速位移裁到步行上限（响应 clamped），不报错；这里只需忽略网络抖动 */
+    } finally {
+      presenceSendBusy = false;
     }
   }
 
@@ -719,6 +749,7 @@ export async function createXR(ctx) {
       canEdit: ctx.filesCanEdit,
       rasterizeDom: panels.rasterizeDom,
       renderFileMarkdown: ctx.renderFileMarkdown,
+      renderFileDoc: ctx.renderFileDoc,
       placeChatModel, removeChatModel,
       disposeObjectTree,
       statusEl, hud, renderer,
@@ -733,6 +764,7 @@ export async function createXR(ctx) {
       group: new THREE.Group(), openPanel: noop, closePanel: noop, isOpen: () => false,
       handlePick: () => false, beginDrag: () => null, dragMove: noop, dragEnd: noop,
       xrJoystick: () => false, scrollPanelContentBy: () => false, hoverPanel: () => false,
+      scrollWorldBy: () => false,
       adjusting: () => false, exitAdjust: noop, escStack: () => false, liftByWheel: () => false, tick: noop, dispose: noop,
     };
   }
@@ -951,46 +983,51 @@ export async function createXR(ctx) {
     ctx.clearStaged();
     strip = collectFromLog();
     byId.clear();
-    for (const e of strip) byId.set(e.id, e.msg);
+    for (const e of strip) byId.set(e.id, e);
     panels.removeAll();
     historyEnd = false;
     backfillPages = 0;
+    backfillAnchor = null;
     refreshTitle();
   }
 
   let backfillPages = 0;
+  let backfillAnchor = null;
   async function backfill() {
     if (backfilling || historyEnd || disposed) return;
+    if (backfillPages >= 12) { historyEnd = true; return; }
     const oldest = strip[0];
     if (!oldest || !oldest.msg || !oldest.msg.id) { historyEnd = true; return; }
     backfilling = true;
     statusEl.textContent = t("xrBackfilling");
     try {
-      while (!historyEnd && !disposed && backfillPages < 12) {
-        const anchor = strip[0].msg.id;
-        const data = await ctx.api(
-          `/api/rooms/${encodeURIComponent(ctx.roomName())}/messages?limit=200&beforeId=${encodeURIComponent(anchor)}`
-        );
-        if (disposed) break;
+      const anchor = backfillAnchor != null ? backfillAnchor : oldest.msg.id;
+      const data = await ctx.api(
+        `/api/rooms/${encodeURIComponent(ctx.roomName())}/messages?limit=200&beforeId=${encodeURIComponent(anchor)}`
+      );
+      if (!disposed) {
         const msgs = (data && data.messages) || [];
         const fresh = [];
+        let minId = Infinity;
         for (const m of msgs) {
+          const numId = Number(m.id);
+          if (Number.isFinite(numId) && numId < minId) minId = numId;
           const mid = String(m.id);
           if (byId.has(mid)) continue;
-          byId.set(mid, m);
           const el = ctx.buildStaged(m);
-          fresh.push({ id: mid, msg: m, el, staged: true, widthCss: el.offsetWidth, heightCss: el.offsetHeight });
+          const entry = { id: mid, msg: m, el, staged: true, widthCss: el.offsetWidth, heightCss: el.offsetHeight };
+          byId.set(mid, entry);
+          fresh.push(entry);
         }
         if (fresh.length) strip = fresh.concat(strip);
+        if (Number.isFinite(minId)) backfillAnchor = minId;
         backfillPages++;
         refreshTitle();
-        /* 服务器返回不足一页 → 已到最早 */
-        if (msgs.length < 200 || strip[0].msg.id === anchor) {
+        /* 服务器返回不足一页或游标不再前移 → 已到最早 */
+        if (msgs.length < 200 || !Number.isFinite(minId) || minId >= Number(anchor) || backfillPages >= 12) {
           historyEnd = true;
           statusEl.textContent = t("xrHistoryEnd");
-          break;
         }
-        await sleep(30);
       }
     } catch (err) {
       if (!disposed) statusEl.textContent = t("xrBackfillFail");
@@ -1305,6 +1342,8 @@ export async function createXR(ctx) {
     e.preventDefault();
     try {
       const wr = pointerRay(e);
+      /* 指着文档卷轴 = 滚动正文（优先于升降/推进，滚行条之外也能滚） */
+      if (files.scrollWorldBy(wr, e.deltaY)) return;
       if (files.liftByWheel(wr, e.deltaY)) return; /* 调整模型（移动模式）时指着它滚轮 = 升降 */
       if (files.hoverPanel(wr)) { files.scrollPanelContentBy(e.deltaY * 0.6); return; }
     } catch (err) {}
@@ -2103,8 +2142,9 @@ export async function createXR(ctx) {
         if (!byId.has(id)) {
           const el = ctx.logElement.querySelector(`[data-msg-id="${CSS.escape(id)}"]`);
           if (!el) return;
-          byId.set(id, m);
-          strip.push({ id, msg: m, el, staged: false, widthCss: el.offsetWidth, heightCss: el.offsetHeight });
+          const entry = { id, msg: m, el, staged: false, widthCss: el.offsetWidth, heightCss: el.offsetHeight };
+          byId.set(id, entry);
+          strip.push(entry);
         }
       } else if (type === "update") {
         const entry = byId.get(id);
@@ -2205,11 +2245,10 @@ export async function createXR(ctx) {
   }
   document.addEventListener("visibilitychange", onVis);
 
-  /* 初始：从 2D 已渲染的 #log 收集当前窗口消息，并按需后台回填全史 */
+  /* 初始：从 2D 已渲染的 #log 收集当前窗口消息，回填由 frame() 按视口与滚动位置按页触发 */
   rebuildFromLog();
-  if (strip.length && !historyEnd) backfill();
   /* 位姿同步起手：先报一次自己的，再拉一次全量（不必等第一个 0.5s 节拍） */
-  presenceSend();
+  presenceSend(true);
   presencePoll();
 
   /* 桌面调试句柄（验证/排查用；退出 3D 时移除） */
@@ -2241,7 +2280,7 @@ export async function createXR(ctx) {
     hoverLog: () => hoverLog,      /* 桌面：鼠标是否指着记录/滚行条 */
     /* 位姿同步（验证用：手动触发一次上报/拉取，或查看当前游标与自己的位姿） */
     presence: () => ({ off: presenceOff, cursor: presenceCursor, busy: presenceBusy, pose: localPosePayload() }),
-    presenceSend: () => presenceSend(),
+    presenceSend: () => presenceSend(true),
     presencePoll: () => presencePoll(),
     presenceLeave: () => presenceLeave(),
     /* 吸附转身（无头显时验证用：手动喂摇杆 X 值，同一套边缘触发逻辑） */

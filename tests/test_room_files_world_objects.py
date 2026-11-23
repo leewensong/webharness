@@ -70,7 +70,7 @@ class RoomFilesWorldObjectTests(unittest.TestCase):
         self.assertEqual(main._classify_file("notes.json", None, b"{}")[0], "text")
         self.assertEqual(main._classify_file("pic.png", None, PNG_1PX), ("image", "image/png"))
 
-    def test_image_video_audio_placeable_text_not(self):
+    def test_image_video_audio_doc_placeable_other_not(self):
         img = self.upload("pic.png", PNG_1PX, "image/png")
         r = self.place(img["id"])
         self.assertEqual(r.status_code, 200, r.text)
@@ -86,13 +86,39 @@ class RoomFilesWorldObjectTests(unittest.TestCase):
         self.assertEqual(hls["kind"], "video")
         self.assertEqual(self.place(hls["id"]).status_code, 200)
 
+        # 文本 / 富文本摆入后是文档卷轴（v2.36）
         txt = self.client.post(self.base, headers=self.h, json={"name": "a.md", "content": "# hi"}).json()["file"]
-        self.assertEqual(self.place(txt["id"]).status_code, 400)
+        self.assertEqual(txt["kind"], "markdown")
+        self.assertEqual(self.place(txt["id"]).status_code, 200)
+        plain = self.client.post(self.base, headers=self.h, json={"name": "b.txt", "content": "hi"}).json()["file"]
+        self.assertEqual(plain["kind"], "text")
+        self.assertEqual(self.place(plain["id"]).status_code, 200)
+
+        # other 仍不可摆入
+        other = self.upload("mystery.bin", b"\x00\x01\x02\x03", "application/octet-stream")
+        self.assertEqual(other["kind"], "other")
+        denied = self.place(other["id"])
+        self.assertEqual(denied.status_code, 400)
+        self.assertIn("文本/富文本", denied.json()["detail"])
 
         # visible:false 保留位姿
         hidden = self.place(img["id"], {"visible": False}).json()["file"]["world"]
         self.assertFalse(hidden["visible"])
         self.assertEqual(hidden["pose"]["position"], [0.0, 0.5, -1.0])
+
+    def test_doc_limit_is_separate_group(self):
+        docs = [
+            self.client.post(self.base, headers=self.h, json={"name": f"d{i}.md", "content": f"# {i}"}).json()["file"]
+            for i in range(9)
+        ]
+        for f in docs[:8]:
+            self.assertEqual(self.place(f["id"]).status_code, 200, f["name"])
+        over = self.place(docs[8]["id"])
+        self.assertEqual(over.status_code, 400)
+        self.assertIn("文档", over.json()["detail"])
+        # 文档满了不影响图片
+        img = self.upload("pic2.png", PNG_1PX, "image/png")
+        self.assertEqual(self.place(img["id"]).status_code, 200)
 
     def test_limits_are_per_group(self):
         media = [self.upload(f"v{i}.mp4", b"\x00\x00\x00\x18ftypmp42" + bytes(16), "video/mp4") for i in range(4)]

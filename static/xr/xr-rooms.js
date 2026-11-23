@@ -236,6 +236,7 @@ function disposeTree(root) {
 export function sceneKeyOf(desc) {
   if (!desc || !desc.kind) return null;
   if (desc.kind === "builtin") return `builtin:${desc.id}`;
+  if (desc.kind === "library") return `library:${desc.id || ""}:${desc.url || ""}`;
   if (desc.kind === "file" || desc.kind === "url") return `${desc.kind}:${desc.url || ""}`;
   return null;
 }
@@ -272,8 +273,8 @@ export function buildRoomScene(desc, opts = {}) {
       group.clear();
       return { group, seats: [], sceneId: null, ready, dispose };
     }
-  } else if (desc && (desc.kind === "file" || desc.kind === "url") && desc.url) {
-    ready = loadExternalScene(group, desc.url, token, () => disposed, disposeTree);
+  } else if (desc && (desc.kind === "file" || desc.kind === "url" || desc.kind === "library") && desc.url) {
+    ready = loadExternalScene(group, desc.url, token, opts.renderer, () => disposed, disposeTree);
   } else {
     if (desc && desc.kind === "builtin") {
       console.warn("[xr-rooms] 未知的内置场景 id，回退展厅:", desc.id);
@@ -286,7 +287,7 @@ export function buildRoomScene(desc, opts = {}) {
 
 /* 加载用户场景。isDisposed() 在加载期间可能变真（用户很快退出 3D）：那样就不能再挂进
    已释放的 group，直接把刚加载的模型释放掉，否则会漏到场景外。 */
-async function loadExternalScene(group, url, token, isDisposed, disposeFn) {
+async function loadExternalScene(group, url, token, renderer, isDisposed, disposeFn) {
   let objectUrl = null;
   let model = null;
   try {
@@ -298,7 +299,7 @@ async function loadExternalScene(group, url, token, isDisposed, disposeFn) {
       objectUrl = URL.createObjectURL(await resp.blob());
       src = objectUrl;
     }
-    const gltf = await (await createGLTFLoader(undefined, opts.renderer)).loadAsync(src);
+    const gltf = await (await createGLTFLoader(undefined, renderer)).loadAsync(src);
     model = gltf.scene || (gltf.scenes && gltf.scenes[0]);
     if (!model) throw new Error("empty scene");
     /* 源场景常自带灯光，会与既有的半球光/平行光叠加过曝 */

@@ -15,8 +15,9 @@ LIBRARY_DIR = DATA_DIR / "library"
 
 def _connect() -> sqlite3.Connection:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+    conn = sqlite3.connect(DB_PATH, timeout=5.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA busy_timeout = 5000")
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     return conn
@@ -476,6 +477,30 @@ def init_db() -> None:
                 hidden_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
                 PRIMARY KEY (room_id, user_id)
             );
+
+            -- 临时 Agent Token（v2.36）：房主在房间内签发一次性序列号，Agent 用它
+            -- 直接登录并自动加入房间。明文只在签发/刷新响应出现一次，库里只存
+            -- SHA-256 哈希与末 4 位提示。刷新 = 旧行立即到期、新行沿用同一
+            -- agent_user_id/name，因此身份与历史消息不变；主动删除写 revoked_at。
+            CREATE TABLE IF NOT EXISTS room_agent_tokens (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+                agent_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                created_by INTEGER NOT NULL REFERENCES users(id),
+                name TEXT NOT NULL,
+                token_hash TEXT NOT NULL UNIQUE,
+                token_hint TEXT NOT NULL,
+                ttl_minutes INTEGER NOT NULL,
+                expires_at TEXT NOT NULL,
+                revoked_at TEXT,
+                refreshed_at TEXT,
+                last_used_at TEXT,
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_room_agent_tokens_room
+                ON room_agent_tokens(room_id, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_room_agent_tokens_agent
+                ON room_agent_tokens(agent_user_id);
             """
         )
 
@@ -507,6 +532,11 @@ def init_db() -> None:
         _add_column_if_missing(conn, "users", "email", "TEXT")
         _add_column_if_missing(conn, "users", "email_verified_at", "TEXT")
         _add_column_if_missing(conn, "users", "token_epoch", "INTEGER NOT NULL DEFAULT 0")
+        # 临时 Agent Token（v2.36）：非空表示这是某个房间签发的临时 Agent，
+        # 不在主人的普通 Agent 列表里展示，只在该房间设置中管理。
+        _add_column_if_missing(
+            conn, "users", "ephemeral_room_id", "INTEGER REFERENCES rooms(id) ON DELETE SET NULL"
+        )
         # 唯一性：SQLite 的 ALTER TABLE 加不了 UNIQUE，改用部分唯一索引
         # （老库这些列全是 NULL，建索引不会冲突）。
         conn.execute(
@@ -791,6 +821,24 @@ def init_db() -> None:
             """
             CREATE INDEX IF NOT EXISTS idx_members_last_seen
                 ON room_members(room_id, last_seen_at)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_messages_room_type_updated
+                ON messages(room_id, msg_type, updated_at)
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_users_owner_id
+                ON users(owner_id) WHERE owner_id IS NOT NULL
+            """
+        )
+        conn.execute(
+            """
+            CREATE INDEX IF NOT EXISTS idx_verify_codes_day_key
+                ON verify_codes(day_key)
             """
         )
 

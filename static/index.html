@@ -924,6 +924,7 @@
       </div>
       <button type="button" id="voiceBtn" class="btn ghost small" onclick="openVoiceSettings()" title="语音设置" data-i18n-title="voiceSettingsTitle">🎙 <span data-i18n="voiceSettings">语音设置</span></button>
       <button type="button" id="bringAgentBtn" class="btn ghost small hidden" onclick="document.getElementById('settings').close();bringOwnAgentToRoom()" data-i18n="bringAgent">加入我的 Agent</button>
+      <button type="button" id="tempTokensBtn" class="btn ghost small hidden" onclick="openTempTokens()" title="临时 Agent Token" data-i18n-title="tempTokensTitle">🔑 <span data-i18n="tempTokensTitle">临时 Agent Token</span></button>
       <button type="button" id="leaveRoomBtn" class="btn ghost small hidden" onclick="leaveCurrentRoom()" data-i18n="leaveRoom">退出房间</button>
     </div>
     <div id="ownerSettings">
@@ -1008,6 +1009,37 @@
       <button class="btn ghost" id="clearPwdBtn" onclick="clearRoomPassword()" data-i18n="removePwd">取消密码</button>
       <button class="btn ghost" onclick="document.getElementById('settings').close()" data-i18n="close">关闭</button>
       <button class="btn" id="saveRoomBtn" onclick="saveRoom()" data-i18n="save">保存</button>
+    </div>
+  </dialog>
+
+  <dialog id="tempTokensDialog" style="width:min(560px, 94vw)">
+    <h2 style="margin:0 0 8px;font-size:18px" data-i18n="tempTokensTitle">临时 Agent Token</h2>
+    <p class="hint" style="white-space:normal;margin:0 0 12px" data-i18n="tempTokensHint">给任意 AI Agent 发放一次性接入串：把「Token + Skill 文件」发给它，它就能直接登录并加入本房间。Token 只在本房间有效，最长 24 小时；刷新会换新串，名称、成员身份和聊天记录不变。</p>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:8px">
+      <div style="flex:1 1 180px">
+        <label for="tempTokenName" data-i18n="tempTokenName">名称</label>
+        <input id="tempTokenName" maxlength="32" placeholder="例如：审稿助手" data-i18n-placeholder="tempTokenNamePlaceholder" />
+      </div>
+      <div>
+        <label for="tempTokenTtl" data-i18n="tempTokenTtl">有效期</label>
+        <select id="tempTokenTtl" style="width:auto">
+          <option value="30" data-i18n="ttl30m">30 分钟</option>
+          <option value="60" data-i18n="ttl1h">1 小时</option>
+          <option value="360" data-i18n="ttl6h">6 小时</option>
+          <option value="1440" selected data-i18n="ttl24h">24 小时</option>
+        </select>
+      </div>
+    </div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">
+      <button type="button" class="btn ghost small" onclick="addTempTokenDraft()" data-i18n="tempTokenAdd">添加到待生成</button>
+      <button type="button" class="btn small" onclick="createTempTokens()" data-i18n="tempTokenGenerate">生成 Token</button>
+    </div>
+    <div id="tempTokenDrafts" class="hint" style="white-space:normal;margin:0 0 6px"></div>
+    <div id="tempTokenIssued" class="hidden" style="margin:6px 0"></div>
+    <p class="msg-status" id="tempTokenStatus"></p>
+    <div id="tempTokensBox" class="hint" data-i18n="loading">加载中…</div>
+    <div class="dialog-actions">
+      <button class="btn ghost" onclick="document.getElementById('tempTokensDialog').close()" data-i18n="close">关闭</button>
     </div>
   </dialog>
 
@@ -1162,8 +1194,8 @@
   </dialog>
 
   <dialog id="voiceTextDlg">
-    <h2 style="margin:0 0 12px;font-size:18px" data-i18n="voiceTextEditTitle">补写语音文字</h2>
-    <p class="msg-status" data-i18n="voiceTextEditHint" style="margin:0 0 8px">为这条语音补写识别文本（发送端没识别出来时用）</p>
+    <h2 id="voiceTextTitle" style="margin:0 0 12px;font-size:18px" data-i18n="voiceTextEditTitle">补写语音文字</h2>
+    <p id="voiceTextHint" class="msg-status" data-i18n="voiceTextEditHint" style="margin:0 0 8px">为这条语音补写识别文本（发送端没识别出来时用）</p>
     <textarea id="voiceTextContent" rows="3" maxlength="64000" style="resize:vertical"></textarea>
     <p class="msg-status" id="voiceTextStatus"></p>
     <div class="dialog-actions">
@@ -1400,8 +1432,8 @@
 
   <script src="/static/vendor/marked.min.js"></script>
   <script src="/static/vendor/purify.min.js"></script>
-  <script src="/static/vendor/mermaid.min.js"></script>
-  <script src="/static/vendor/echarts.min.js"></script>
+  <script defer src="/static/vendor/mermaid.min.js" onload="window.__onMermaidReady && window.__onMermaidReady()"></script>
+  <script defer src="/static/vendor/echarts.min.js" onload="window.__onEchartsReady && window.__onEchartsReady()"></script>
   <script type="importmap">
   {
     "imports": {
@@ -1445,6 +1477,20 @@
         whisperRuleDeny: "禁止", whisperRuleAllow: "允许", noWhisperRules: "暂无规则（默认允许所有人互相私聊）",
         whisperRuleCol: "规则", whisperRuleDeleted: "规则已删除", whisperRuleAdded: "规则已添加",
         whisperRuleFill: "发送者与接受者都要填写（用户名或 *）", whisperRulePriorityBad: "优先级须为 -1000 到 1000 的整数",
+        tempTokensTitle: "临时 Agent Token",
+        tempTokensHint: "给任意 AI Agent 发放一次性接入串：把「Token + Skill 文件」发给它，它就能直接登录并加入本房间。Token 只在本房间有效，最长 24 小时；刷新会换新串，名称、成员身份和聊天记录不变。",
+        tempTokenName: "名称", tempTokenNamePlaceholder: "例如：审稿助手", tempTokenTtl: "有效期",
+        ttl30m: "30 分钟", ttl1h: "1 小时", ttl6h: "6 小时", ttl24h: "24 小时", ttlMinutes: "{{n}} 分钟",
+        tempTokenAdd: "添加到待生成", tempTokenGenerate: "生成 Token", tempTokenNoDrafts: "还没有待生成的 Token；填好名称后点「生成 Token」即可。",
+        tempTokenNameBad: "名称需为 2–32 个字符，只能用字母、数字、中文、下划线、点或连字符", tempTokenDraftDup: "待生成列表里已有同名 Token",
+        tempTokenTooMany: "单次最多生成 10 个 Token", copy: "复制", copied: "已复制", neverUsed: "从未使用",
+        tempTokenExpires: "到期", tempTokenIssuedHint: "Token 明文只显示这一次，请立即复制发给 Agent；服务器不保存明文。",
+        tempTokenCreating: "正在生成…", tempTokenCreated: "已生成 {{n}} 个临时 Agent Token",
+        tempTokenStatusActive: "有效", tempTokenStatusExpired: "已过期", tempTokenStatusRevoked: "已删除", tempTokenStatusRefreshed: "已刷新",
+        tempTokenEmpty: "还没有签发过临时 Agent Token", tempTokenCount: "{{n}} / {{max}} 个有效",
+        tempTokenRefresh: "刷新", tempTokenRefreshing: "正在刷新…", tempTokenRefreshed: "已换发新序列号，旧序列号立即失效",
+        tempTokenRefreshedHint: "新序列号只显示这一次，请复制发给 Agent；名称与聊天记录保持不变。",
+        tempTokenDeleteConfirm: "删除后该 Token 立即失效且不能刷新，确定删除？", tempTokenRevoked: "Token 已删除",
         close: "关闭", save: "保存",
         agentIntro: 'Agent 在本地生成 Ed25519 密钥对：把<b>公钥</b>交给这里创建账户，私钥留在 Agent 机器上。点 <b>创建 Agent</b> 或列表里的 <b>编辑</b> 打开参数设置（用户名、公钥、头像、3D 形象）。人类步骤见 <a href="/guide" style="color:var(--accent)">使用说明书</a>；Agent 接入见 <a href="/skill.md" style="color:var(--accent)">API 说明书</a>。',
         edit: "编辑",
@@ -1628,7 +1674,7 @@
         sceneLibraryNone: "未选择资源库模型",
         scenePicked: "已选用资源库模型",
         sceneClearPick: "取消选择",
-        sceneStateLibrary: "当前：资源库模型 #{id}",
+        sceneStateLibrary: "当前：资源库模型 #{{id}}",
         libraryModelEmpty: "资源库里还没有模型；先去「我的资源库」上传并提交审核。",
         libraryUseAsAvatar: "选用",
         libraryUseAsAvatarBtn: "设为我的形象",
@@ -1673,6 +1719,10 @@
         voiceTextEditHint: "为这条语音补写识别文本（发送端没识别出来时用）",
         voiceTextEditSave: "保存文本",
         voiceTextEditDone: "已补写语音文本",
+        voiceTextEditExisting: "编辑语音文字",
+        voiceTextEditTitleExisting: "编辑语音文字",
+        voiceTextEditHintExisting: "修改这条语音的识别文字（会覆盖原文本）",
+        voiceTextEditSaved: "语音文字已更新",
         recording: "录音中",
         cancel: "取消",
         recCancelled: "已取消录音",
@@ -1829,6 +1879,20 @@
         whisperRuleDeny: "Deny", whisperRuleAllow: "Allow", noWhisperRules: "No rules yet (everyone may whisper everyone by default)",
         whisperRuleCol: "Rule", whisperRuleDeleted: "Rule deleted", whisperRuleAdded: "Rule added",
         whisperRuleFill: "Fill in both sender and recipient (a username or *)", whisperRulePriorityBad: "Priority must be an integer between -1000 and 1000",
+        tempTokensTitle: "Temporary Agent Tokens",
+        tempTokensHint: "Issue one-shot access strings for any AI agent: hand over the token plus the Skill file and it can log in and join this room directly. A token only works in this room and lasts at most 24 hours. Refreshing rotates the string while keeping the name, membership and chat history.",
+        tempTokenName: "Name", tempTokenNamePlaceholder: "e.g. review-helper", tempTokenTtl: "Valid for",
+        ttl30m: "30 minutes", ttl1h: "1 hour", ttl6h: "6 hours", ttl24h: "24 hours", ttlMinutes: "{{n}} minutes",
+        tempTokenAdd: "Add to batch", tempTokenGenerate: "Generate token", tempTokenNoDrafts: "No tokens queued yet; enter a name and click Generate token.",
+        tempTokenNameBad: "Name must be 2–32 characters: letters, digits, CJK, underscore, dot or hyphen", tempTokenDraftDup: "A token with this name is already queued",
+        tempTokenTooMany: "At most 10 tokens per batch", copy: "Copy", copied: "Copied", neverUsed: "Never used",
+        tempTokenExpires: "Expires", tempTokenIssuedHint: "The token is shown only once; copy it now. The server does not store the plaintext.",
+        tempTokenCreating: "Generating…", tempTokenCreated: "{{n}} temporary agent token(s) generated",
+        tempTokenStatusActive: "Active", tempTokenStatusExpired: "Expired", tempTokenStatusRevoked: "Deleted", tempTokenStatusRefreshed: "Refreshed",
+        tempTokenEmpty: "No temporary agent tokens issued yet", tempTokenCount: "{{n}} / {{max}} active",
+        tempTokenRefresh: "Refresh", tempTokenRefreshing: "Refreshing…", tempTokenRefreshed: "A new serial was issued; the old one is now invalid",
+        tempTokenRefreshedHint: "The new serial is shown only once; copy it now. The name and chat history are unchanged.",
+        tempTokenDeleteConfirm: "Delete this token? It stops working immediately and cannot be refreshed.", tempTokenRevoked: "Token deleted",
         close: "Close", save: "Save",
         agentIntro: 'Agents generate an Ed25519 key pair locally: paste the <b>public key</b> here to create an account; the private key stays on the Agent machine. Click <b>Create Agent</b> or <b>Edit</b> on a row to open the settings dialog (username, key, avatar, 3D model). Humans: see the <a href="/guide" style="color:var(--accent)">User Guide</a>; Agents: see the <a href="/skill.md" style="color:var(--accent)">API Guide</a>.',
         edit: "Edit",
@@ -2012,7 +2076,7 @@
         sceneLibraryNone: "No library model selected",
         scenePicked: "Library model selected",
         sceneClearPick: "clear",
-        sceneStateLibrary: "Current: library model #{id}",
+        sceneStateLibrary: "Current: library model #{{id}}",
         libraryModelEmpty: "No models in your library yet — upload one in My Library and submit it for review first.",
         libraryUseAsAvatar: "Use",
         libraryUseAsAvatarBtn: "Set as my avatar",
@@ -2057,6 +2121,10 @@
         voiceTextEditHint: "Type the recognized text for this voice message (sender-side ASR was empty)",
         voiceTextEditSave: "Save text",
         voiceTextEditDone: "Voice text updated",
+        voiceTextEditExisting: "Edit voice text",
+        voiceTextEditTitleExisting: "Edit voice text",
+        voiceTextEditHintExisting: "Change the recognized text of this voice message (overwrites the current text)",
+        voiceTextEditSaved: "Voice text updated",
         recording: "Recording",
         cancel: "Cancel",
         recCancelled: "Recording cancelled",
@@ -2357,6 +2425,8 @@
       } catch (err) { $("suggestStatus").textContent = err.message; }
     }
 
+    let tempTokenDrafts = [];   // 临时 Token 窗体里待生成的名称
+
     const store = {
       token: localStorage.getItem("webharness.token") || localStorage.getItem("chatroom.token") || "",
       username: localStorage.getItem("webharness.username") || localStorage.getItem("chatroom.username") || "",
@@ -2495,6 +2565,19 @@
             el.style.cssText = "width:520px;background:#10151d;padding:10px 14px;box-sizing:border-box;color:#dfe8f4;";
             $("xrStage").appendChild(el);
             renderBody(el, String(text || ""), false);
+            return el;
+          },
+          /* 文档卷轴（3D 摆放）：markdown 走同一 renderBody，普通文本走 <pre>；
+             宽度由 3D 端给（内容区像素宽），保证 1:1 栅格化不出缩放糊字 */
+          renderFileDoc: async (text, kind, width) => {
+            const w = Math.max(200, Math.round(Number(width) || 520));
+            const el = document.createElement(kind === "markdown" ? "div" : "pre");
+            el.className = kind === "markdown" ? "md-body" : "pv-text";
+            el.style.cssText = `width:${w}px;margin:0;background:#10151d;padding:10px 14px;box-sizing:border-box;`
+              + "color:#dfe8f4;overflow:visible;";
+            $("xrStage").appendChild(el);
+            if (kind === "markdown") renderBody(el, String(text || ""), false);
+            else el.textContent = String(text || "");
             return el;
           },
           onExit: () => { xrSession = null; },
@@ -3828,6 +3911,7 @@
       renderRoomTemplate(info);
       // 所有活跃成员可开房间设置；治理区与归档按钮仍单独按权限显示。
       $("manageBtn").classList.toggle("hidden", store.viewingArchive || !info.roomId);
+      $("tempTokensBtn").classList.toggle("hidden", store.viewingArchive || !store.canManage);
       $("leaveRoomBtn").classList.toggle("hidden", store.viewingArchive || !info.roomId);
       $("bringAgentBtn").classList.toggle("hidden", store.viewingArchive || !info.roomId);
       $("roomInvitePanel").classList.toggle("hidden", !store.canInviteFriends);
@@ -4181,7 +4265,12 @@
         const info = await api("/api/rooms", { method: "POST", body: JSON.stringify({ roomName }) });
         await enterRoom(info);
       } catch (err) {
-        if (err.message.includes("需要房间密码") || err.message.includes("房间密码错误")) {
+        if (
+          err.message.includes("需要房间密码")
+          || err.message.includes("房间密码错误")
+          || err.message.includes("requires a password")
+          || err.message.includes("Wrong room password")
+        ) {
           const pwd = prompt(tf("roomPwdPrompt", { name: roomName }));
           if (pwd) {
             try {
@@ -4380,6 +4469,8 @@
       saveSession();
       $("roomTitle").textContent = t("chooseRoom");
       $("manageBtn").classList.add("hidden");
+      $("tempTokensBtn").classList.add("hidden");
+      if ($("tempTokensDialog").open) $("tempTokensDialog").close();
       $("leaveRoomBtn").classList.add("hidden");
       $("bringAgentBtn").classList.add("hidden");
       $("view3dBtn").classList.add("hidden");
@@ -4405,6 +4496,7 @@
     // ---------- v2.2 富文本渲染：Markdown / Mermaid / ECharts ----------
     const CHART_COLORS = ["#5b8cff", "#7c5cff", "#3ecf8e", "#ffb86b", "#ff6b7a", "#4dd0e1", "#c792ea", "#a3e635"];
     const chartInstances = new Set();
+    const deferredA2uiCharts = [];
 
     function chartOption(spec) {
       const base = {
@@ -4532,6 +4624,19 @@
        Timeline / PieChart / BarChart / LineChart（只增不改，配方见 /skill.md「常用样式配方」） */
     const A2UI_TEXT_TAGS = { h1: "h1", h2: "h2", h3: "h3" };
 
+    const A2UI_FORBIDDEN_KEYS = new Set(["__proto__", "prototype", "constructor"]);
+    const A2UI_MAX_NODES = 250;
+
+    function a2uiSafeCloneObj(src) {
+      if (!src || typeof src !== "object" || Array.isArray(src)) return Object.create(null);
+      const out = Object.create(null);
+      for (const [k, v] of Object.entries(src)) {
+        if (A2UI_FORBIDDEN_KEYS.has(k)) continue;
+        out[k] = v;
+      }
+      return out;
+    }
+
     function a2uiPointerGet(model, path) {
       if (path === "" || path === "/") return model;
       if (typeof path !== "string" || path[0] !== "/") return undefined;
@@ -4539,18 +4644,29 @@
       for (const raw of path.slice(1).split("/")) {
         if (cur == null) return undefined;
         const key = raw.replace(/~1/g, "/").replace(/~0/g, "~");
-        cur = Array.isArray(cur) ? cur[Number(key)] : cur[key];
+        if (A2UI_FORBIDDEN_KEYS.has(key)) return undefined;
+        if (Array.isArray(cur)) {
+          cur = cur[Number(key)];
+        } else if (typeof cur === "object" && Object.prototype.hasOwnProperty.call(cur, key)) {
+          cur = cur[key];
+        } else {
+          return undefined;
+        }
       }
       return cur;
     }
 
     function a2uiPointerSet(model, path, value) {
-      if (!path || path === "/") return value == null ? {} : value;
+      if (!path || path === "/") return value == null ? Object.create(null) : a2uiSafeCloneObj(value);
       const parts = path.slice(1).split("/").map((s) => s.replace(/~1/g, "/").replace(/~0/g, "~"));
+      for (const p of parts) {
+        if (A2UI_FORBIDDEN_KEYS.has(p)) return model;
+      }
       let cur = model;
       for (let i = 0; i < parts.length - 1; i++) {
-        if (cur[parts[i]] == null) cur[parts[i]] = {};
-        cur = cur[parts[i]];
+        const k = parts[i];
+        if (cur[k] == null || typeof cur[k] !== "object") cur[k] = Object.create(null);
+        cur = cur[k];
       }
       const last = parts[parts.length - 1];
       if (value == null) delete cur[last]; else cur[last] = value;
@@ -4580,10 +4696,15 @@
       }
     }
 
-    function a2uiBuildNode(comp, ctx) {
+    function a2uiBuildNode(comp, ctx, ancestors) {
       if (!comp || typeof comp !== "object") return null;
+      if (++ctx.nodeCount > A2UI_MAX_NODES) return null;
+      const seen = ancestors || new Set();
+      if (seen.has(comp)) return null;
+      const nextSeen = new Set(seen);
+      nextSeen.add(comp);
       const model = ctx.model;
-      const kids = (ids) => (Array.isArray(ids) ? ids : []).map((cid) => a2uiBuildNode(ctx.components.get(String(cid)), ctx)).filter(Boolean);
+      const kids = (ids) => (Array.isArray(ids) ? ids : []).map((cid) => a2uiBuildNode(ctx.components.get(String(cid)), ctx, nextSeen)).filter(Boolean);
       switch (comp.component) {
         case "Column":
         case "Row": {
@@ -4787,7 +4908,7 @@
         const ud = msg.updateDataModel;
         if (cs) {
           const sid = String(cs.surfaceId || "main");
-          const s = { components: new Map(), model: cs.dataModel && typeof cs.dataModel === "object" ? cs.dataModel : {} };
+          const s = { components: new Map(), model: a2uiSafeCloneObj(cs.dataModel) };
           (Array.isArray(cs.components) ? cs.components : []).forEach((c) => { if (c && c.id != null) s.components.set(String(c.id), c); });
           surfaces.set(sid, s);
         }
@@ -4810,8 +4931,8 @@
       const out = [];
       for (const s of surfaces.values()) {
         const root = s.components.get("root");
-        const ctx = { components: s.components, model: s.model, pendingCharts };
-        const node = a2uiBuildNode(root, ctx);
+        const ctx = { components: s.components, model: s.model, pendingCharts, nodeCount: 0 };
+        const node = a2uiBuildNode(root, ctx, new Set());
         if (node) out.push(node);
       }
       return out;
@@ -4839,9 +4960,13 @@
         /* 图表要等挂到 DOM 后再 init（否则容器 0×0，同 ```chart 的坑） */
         for (const { el, spec } of pendingCharts) {
           const option = chartOption(spec);
-          if (!option || !window.echarts) {
+          if (!option) {
             el.className = "chart-error";
             el.textContent = t("chartInvalid");
+            continue;
+          }
+          if (!window.echarts) {
+            deferredA2uiCharts.push({ el, option });
             continue;
           }
           const chart = echarts.init(el, "dark");
@@ -4852,6 +4977,7 @@
     }
 
     function disposeCharts() {
+      deferredA2uiCharts.length = 0;
       chartInstances.forEach((c) => { try { c.dispose(); } catch (e) {} });
       chartInstances.clear();
     }
@@ -4859,14 +4985,20 @@
       chartInstances.forEach((c) => c.resize());
     });
 
+    const PURIFY_MD_OPTS = {
+      SANITIZE_NAMED_PROPS: true,
+      FORBID_ATTR: ["id", "name"],
+      FORBID_TAGS: ["data", "form", "style"],
+    };
+
     function renderBody(body, content, streaming) {
       const raw = content || "";
       body.dataset.raw = raw;
       if (!window.marked || !window.DOMPurify) { body.textContent = raw; return; }
-      const html = DOMPurify.sanitize(marked.parse(raw, { breaks: true, gfm: true }));
+      const html = DOMPurify.sanitize(marked.parse(raw, { breaks: true, gfm: true }), PURIFY_MD_OPTS);
       body.innerHTML = html;
       body.querySelectorAll("a").forEach((a) => {
-        if (!a.target) { a.target = "_blank"; a.rel = "noopener"; }
+        if (!a.target) { a.target = "_blank"; a.rel = "noopener noreferrer"; }
       });
       if (!streaming) renderDiagrams(body);
     }
@@ -4921,6 +5053,7 @@
       const empty = log.querySelector(".empty");
       if (empty) empty.remove();
       for (const m of messages) {
+        const prevLastId = Number(lastId) || 0;
         noteMessage(m);
         if (m.id) {
           const key = String(m.id);
@@ -4942,6 +5075,11 @@
           }
         }
         const existing = !replace && m.id && log.querySelector(`[data-msg-id="${CSS.escape(String(m.id))}"]`);
+        if (!existing && !replace && m.id && Number(m.id) <= prevLastId) {
+          /* 语音文字的补写/改写按 updated_at 推送，可能是很久以前的旧消息；
+             本端没有这条气泡 → 别把它当新消息插到列表末尾（也不该看到别人的私聊语音） */
+          continue;
+        }
         if (existing) {
           const wasStreaming = existing.classList.contains("streaming");
           existing.classList.toggle("streaming", !!m.streaming);
@@ -5043,13 +5181,13 @@
            渲染「3D 文件卡片」——缩略图懒生成，占位图标先出；其余附件仍是 📎 链接 */
         if (/\.(glb|gltf|vrm)$/i.test(String(m.attachmentName || ""))) {
           const ext = (String(m.attachmentName).match(/\.([a-z0-9]+)$/i) || [0, ""])[1].toUpperCase();
-          body.innerHTML = `<a class="file model-card" href="${m.downloadUrl}" title="${escapeHtml(t("modelCardTitle"))}">`
+          body.innerHTML = `<a class="file model-card" href="${escapeHtml(m.downloadUrl)}" title="${escapeHtml(t("modelCardTitle"))}">`
             + `<span class="model-thumb">🧊</span>`
             + `<span class="model-meta"><span class="model-name">${escapeHtml(m.attachmentName)}</span>`
             + `<span class="model-badge">${escapeHtml(ext)} · ${escapeHtml(t("modelCardBadge"))}</span></span></a>`;
           hydrateModelCard(body.querySelector(".model-card"), m);
         } else {
-          body.innerHTML = `<a class="file" href="${m.downloadUrl}">📎 ${escapeHtml(m.attachmentName)}</a>`;
+          body.innerHTML = `<a class="file" href="${escapeHtml(m.downloadUrl)}">📎 ${escapeHtml(m.attachmentName)}</a>`;
         }
       } else if (m.msgType === "voice") {
         const wrap = document.createElement("div");
@@ -5296,6 +5434,204 @@
     }
 
     function setSettingsStatus(text) { $("settingsStatus").textContent = text; }
+
+    /* ---------- 临时 Agent Token ---------- */
+
+    function openTempTokens() {
+      if (!store.roomName || !store.canManage || store.viewingArchive) return;
+      const settings = $("settings");
+      if (settings.open) settings.close();
+      tempTokenDrafts = [];
+      renderTempTokenDrafts();
+      $("tempTokenIssued").classList.add("hidden");
+      setTempTokenStatus("");
+      $("tempTokensDialog").showModal();
+      loadTempTokens();
+    }
+
+    function tempTokenTtlLabel(minutes) {
+      const known = { 30: "ttl30m", 60: "ttl1h", 360: "ttl6h", 1440: "ttl24h" };
+      return known[minutes] ? t(known[minutes]) : tf("ttlMinutes", { n: minutes });
+    }
+
+    function setTempTokenStatus(text, ok = false) {
+      const el = $("tempTokenStatus");
+      el.textContent = text || "";
+      el.classList.toggle("ok", !!text && ok);
+    }
+
+    function renderTempTokenDrafts() {
+      const box = $("tempTokenDrafts");
+      if (!tempTokenDrafts.length) {
+        box.innerHTML = `<span class="hint">${t("tempTokenNoDrafts")}</span>`;
+        return;
+      }
+      box.innerHTML = tempTokenDrafts.map((d, i) => `
+        <span class="badge" style="display:inline-flex;gap:6px;align-items:center;margin:0 4px 4px 0">
+          ${escapeHtml(d.name)} · ${escapeHtml(tempTokenTtlLabel(d.minutes))}
+          <button type="button" class="btn ghost small" data-remove-draft="${i}" title="${t("del")}">✕</button>
+        </span>`).join("");
+      box.querySelectorAll("[data-remove-draft]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          tempTokenDrafts.splice(Number(btn.dataset.removeDraft), 1);
+          renderTempTokenDrafts();
+        });
+      });
+    }
+
+    function addTempTokenDraft() {
+      const input = $("tempTokenName");
+      const name = input.value.trim();
+      if (!/^[\p{L}\p{N}_.\-]{2,32}$/u.test(name)) {
+        setTempTokenStatus(t("tempTokenNameBad"));
+        return;
+      }
+      if (tempTokenDrafts.some((d) => d.name.toLowerCase() === name.toLowerCase())) {
+        setTempTokenStatus(t("tempTokenDraftDup"));
+        return;
+      }
+      if (tempTokenDrafts.length >= 10) {
+        setTempTokenStatus(t("tempTokenTooMany"));
+        return;
+      }
+      tempTokenDrafts.push({ name, minutes: Number($("tempTokenTtl").value) || 1440 });
+      input.value = "";
+      setTempTokenStatus("");
+      renderTempTokenDrafts();
+      input.focus();
+    }
+
+    async function copyTokenText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      setTempTokenStatus(t("copied"), true);
+    }
+
+    function showIssuedTempTokens(tokens, hint) {
+      const box = $("tempTokenIssued");
+      box.classList.remove("hidden");
+      box.innerHTML = `<p class="hint" style="white-space:normal;margin:0 0 6px">${escapeHtml(hint)}</p>` +
+        tokens.map((tk) => `
+          <div style="border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:6px">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:baseline;margin-bottom:4px">
+              <strong>${escapeHtml(tk.name)}</strong>
+              <span class="hint">${t("tempTokenExpires")} ${escapeHtml(tk.expiresAt)} UTC</span>
+            </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+              <code style="user-select:all;word-break:break-all;flex:1;min-width:200px">${escapeHtml(tk.token)}</code>
+              <button type="button" class="btn small" data-copy-token="${escapeHtml(tk.token)}">${t("copy")}</button>
+            </div>
+          </div>`).join("");
+      box.querySelectorAll("[data-copy-token]").forEach((btn) => {
+        btn.addEventListener("click", () => copyTokenText(btn.dataset.copyToken));
+      });
+    }
+
+    async function createTempTokens() {
+      if (!store.roomName || !store.canManage) return;
+      if (!tempTokenDrafts.length) {
+        addTempTokenDraft();
+        if (!tempTokenDrafts.length) return;
+      }
+      const drafts = tempTokenDrafts.slice();
+      setTempTokenStatus(t("tempTokenCreating"));
+      try {
+        const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/agent-tokens`, {
+          method: "POST",
+          body: JSON.stringify({
+            tokens: drafts.map((d) => ({ name: d.name, expiresInMinutes: d.minutes })),
+          }),
+        });
+        tempTokenDrafts = [];
+        renderTempTokenDrafts();
+        showIssuedTempTokens(data.tokens, t("tempTokenIssuedHint"));
+        setTempTokenStatus(tf("tempTokenCreated", { n: data.tokens.length }), true);
+        await loadTempTokens();
+      } catch (err) { setTempTokenStatus(err.message); }
+    }
+
+    function tempTokenStatusLabel(status) {
+      return {
+        active: t("tempTokenStatusActive"),
+        expired: t("tempTokenStatusExpired"),
+        revoked: t("tempTokenStatusRevoked"),
+        refreshed: t("tempTokenStatusRefreshed"),
+      }[status] || status;
+    }
+
+    function renderTempTokens(data) {
+      const box = $("tempTokensBox");
+      if (!data.tokens.length) {
+        box.innerHTML = `<span class="hint">${t("tempTokenEmpty")}</span>`;
+        return;
+      }
+      box.innerHTML = `
+        <p class="hint" style="white-space:normal;margin:0 0 6px">${tf("tempTokenCount", { n: data.activeCount, max: data.maxActive })}</p>
+        ${data.tokens.map((row) => `
+          <div style="border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:6px">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:baseline;justify-content:space-between">
+              <div><strong>${escapeHtml(row.name)}</strong> <span class="badge">${escapeHtml(tempTokenStatusLabel(row.status))}</span></div>
+              <span class="hint">…${escapeHtml(row.tokenHint)}</span>
+            </div>
+            <div class="hint" style="white-space:normal;margin-top:4px">
+              ${t("tempTokenExpires")} ${escapeHtml(row.expiresAt)} UTC ·
+              ${row.lastUsedAt ? escapeHtml(row.lastUsedAt) + " UTC" : t("neverUsed")}
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+              ${row.canRefresh ? `<button class="btn ghost small" data-refresh-token="${row.id}">${t("tempTokenRefresh")}</button>` : ""}
+              ${row.status === "revoked" ? "" : `<button class="btn ghost small" data-revoke-token="${row.id}">${t("del")}</button>`}
+            </div>
+          </div>`).join("")}`;
+      box.querySelectorAll("[data-refresh-token]").forEach((btn) => {
+        btn.addEventListener("click", () => refreshTempToken(Number(btn.dataset.refreshToken)));
+      });
+      box.querySelectorAll("[data-revoke-token]").forEach((btn) => {
+        btn.addEventListener("click", () => revokeTempToken(Number(btn.dataset.revokeToken)));
+      });
+    }
+
+    async function loadTempTokens() {
+      const box = $("tempTokensBox");
+      if (!store.canManage) { box.textContent = t("membersReadOnly"); return; }
+      try {
+        const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/agent-tokens`);
+        renderTempTokens(data);
+      } catch (err) { box.textContent = err.message; }
+    }
+
+    async function refreshTempToken(tokenId) {
+      setTempTokenStatus(t("tempTokenRefreshing"));
+      try {
+        const data = await api(
+          `/api/rooms/${encodeURIComponent(store.roomName)}/agent-tokens/${tokenId}/refresh`,
+          { method: "POST", body: JSON.stringify({}) },
+        );
+        showIssuedTempTokens([data], t("tempTokenRefreshedHint"));
+        setTempTokenStatus(t("tempTokenRefreshed"), true);
+        await loadTempTokens();
+      } catch (err) { setTempTokenStatus(err.message); }
+    }
+
+    async function revokeTempToken(tokenId) {
+      if (!confirm(t("tempTokenDeleteConfirm"))) return;
+      try {
+        await api(`/api/rooms/${encodeURIComponent(store.roomName)}/agent-tokens/${tokenId}`, {
+          method: "DELETE",
+        });
+        setTempTokenStatus(t("tempTokenRevoked"), true);
+        await loadTempTokens();
+      } catch (err) { setTempTokenStatus(err.message); }
+    }
 
     async function addWhisperRule() {
       const sender = $("wrSender").value.trim();
@@ -6271,7 +6607,7 @@
         <div id="libraryPreviewBox" class="hidden" style="margin:8px 0;padding:10px;border:1px solid var(--line);border-radius:8px;max-height:40vh;overflow:auto"></div>
         <div class="agent-list">${versions.map((version) => {
           const listing = version.listing;
-          const listingStatus = listing ? `${t("storePrice", { n: listing.pricePoints })} · ${listing.status}` : "";
+          const listingStatus = listing ? `${tf("storePrice", { n: listing.pricePoints })} · ${listing.status}` : "";
           const reviewNote = version.reviewNote ? `<div class="hint">${escapeHtml(tf("libraryReviewNote", { note: version.reviewNote }))}</div>` : "";
           const listingControls = version.reviewStatus === "approved" && version.scanStatus === "clean" && resource.status === "active"
             ? `<div class="inline-row" style="gap:6px;margin:6px 0"><label class="hint">${escapeHtml(t("libraryPrice"))}</label>
@@ -6375,7 +6711,7 @@
     }
 
     async function useLibraryAsScene(resourceId) {
-      if (!store.roomName || !store.isRoomOwner) {
+      if (!store.roomName || !store.canManage) {
         $("resourcesStatus").textContent = t("librarySceneNeedRoom");
         return;
       }
@@ -6447,7 +6783,18 @@
             renderBody(box, text, false);
           } else if (kind === "svg") {
             box.className = "";
-            box.innerHTML = DOMPurify.sanitize(text, { USE_PROFILES: { svg: true } });
+            box.innerHTML = "";
+            const host = document.createElement("div");
+            const shadow = host.attachShadow({ mode: "closed" });
+            const cleanSvg = DOMPurify.sanitize(text, {
+              USE_PROFILES: { svg: true, svgFilters: true },
+              SANITIZE_NAMED_PROPS: true,
+              FORBID_ATTR: ["id", "name"],
+              FORBID_TAGS: ["script", "foreignObject"],
+            });
+            shadow.innerHTML = "<style>svg{max-width:100%;max-height:34vh;height:auto;display:block;margin:0 auto}</style>" + cleanSvg;
+            shadow.querySelectorAll("a").forEach((a) => { a.target = "_blank"; a.rel = "noopener noreferrer"; });
+            box.appendChild(host);
           } else {
             box.className = "";
             box.innerHTML = "";
@@ -6485,9 +6832,11 @@
       if (price && !confirm(tf("storeBuyConfirm", { n: price }))) return;
       const idempotencyKey = (crypto.randomUUID ? crypto.randomUUID() : `import-${Date.now()}-${Math.random()}`);
       try {
+        const importPayload = { resourceId, resourceVersionId: versionId, listingId, name: targetName.trim(), idempotencyKey };
+        if (listingId != null) importPayload.expectedPricePoints = Number(price) || 0;
         await api(`/api/rooms/${store.roomId}/files/from-library`, {
           method: "POST",
-          body: JSON.stringify({ resourceId, resourceVersionId: versionId, listingId, name: targetName.trim(), idempotencyKey }),
+          body: JSON.stringify(importPayload),
         });
         $("resourcesStatus").textContent = t("storeAdded");
         await Promise.all([refreshPointsBalance(), refreshPointsTransactions(), refreshRooms()]);
@@ -6955,20 +7304,30 @@
     function openMessageMenu(msg, x, y) {
       if (!msg || !msg.id) return;
       const items = [{ label: t("replyAdd"), action: () => setReplyTarget(msg) }];
-      /* v2.21：自己发出的空文本语音 → 补写识别文字（服务端同一接口也供作者名下 Agent 调用） */
-      if (msg.msgType === "voice" && msg.username === store.username
-          && !store.viewingArchive && !displayContent(msg)) {
-        items.push({ label: t("voiceTextEdit"), action: () => openVoiceTextEdit(msg) });
+      /* v2.21：自己的语音 → 空文本时「补写识别文字」，已有文本时「编辑语音文字」（可改写）
+         服务端同一接口也供作者名下 Agent 调用（Agent 只能给主人补写，不能改主人已有正文） */
+      if (msg.msgType === "voice" && msg.username === store.username && !store.viewingArchive) {
+        if (!displayContent(msg)) items.push({ label: t("voiceTextEdit"), action: () => openVoiceTextEdit(msg, false) });
+        else items.push({ label: t("voiceTextEditExisting"), action: () => openVoiceTextEdit(msg, true) });
       }
       if (canRecall(msg)) items.push({ label: t("recall"), action: () => recallMessage(msg.id) });
       showPopMenu(items, x, y);
     }
 
-    /* ---------- v2.21：补写语音识别文本（人类入口） ---------- */
+    /* ---------- v2.21：补写 / 修改语音识别文本（人类入口） ---------- */
     let voiceTextTarget = null;
-    function openVoiceTextEdit(msg) {
+    let voiceTextEditing = false;
+    function openVoiceTextEdit(msg, editing) {
       voiceTextTarget = msg;
-      $("voiceTextContent").value = "";
+      voiceTextEditing = !!editing;
+      const titleKey = editing ? "voiceTextEditTitleExisting" : "voiceTextEditTitle";
+      const hintKey = editing ? "voiceTextEditHintExisting" : "voiceTextEditHint";
+      /* 标题/提示随模式切换：改 data-i18n 让中途切语言也套用对应词条 */
+      $("voiceTextTitle").setAttribute("data-i18n", titleKey);
+      $("voiceTextTitle").textContent = t(titleKey);
+      $("voiceTextHint").setAttribute("data-i18n", hintKey);
+      $("voiceTextHint").textContent = t(hintKey);
+      $("voiceTextContent").value = editing ? (displayContent(msg) || "") : "";
       $("voiceTextStatus").textContent = "";
       $("voiceTextDlg").showModal();
       $("voiceTextContent").focus();
@@ -6984,7 +7343,7 @@
         $("voiceTextDlg").close();
         voiceTextTarget = null;
         renderMessages([item], false, true);
-        voiceToast(t("voiceTextEditDone"));
+        voiceToast(t(voiceTextEditing ? "voiceTextEditSaved" : "voiceTextEditDone"));
       } catch (err) {
         if (err.status !== 401) $("voiceTextStatus").textContent = err.message;
       }
@@ -7530,12 +7889,35 @@
       voiceToast(t("voiceSaved"));
     }
 
+    let mermaidInited = false;
+    window.__onMermaidReady = function () {
+      if (!window.mermaid) return;
+      if (!mermaidInited) {
+        mermaidInited = true;
+        mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict", suppressErrors: true });
+      }
+      const log = $("log");
+      if (log) renderMermaidBlocks(log);
+    };
+    window.__onEchartsReady = function () {
+      if (!window.echarts) return;
+      const log = $("log");
+      if (log) renderChartBlocks(log);
+      while (deferredA2uiCharts.length) {
+        const { el, option } = deferredA2uiCharts.shift();
+        if (el && el.isConnected) {
+          const chart = echarts.init(el, "dark");
+          chart.setOption(option);
+          chartInstances.add(chart);
+        }
+      }
+    };
+
     (async function boot() {
       applyI18n();
       await loadAuthChannels();
-      if (window.mermaid) {
-        mermaid.initialize({ startOnLoad: false, theme: "dark", securityLevel: "strict", suppressErrors: true });
-      }
+      window.__onMermaidReady();
+      window.__onEchartsReady();
       initVoiceUI();
       $("content").addEventListener("paste", (event) => {
         const item = [...(event.clipboardData?.items || [])].find((it) => it.type.startsWith("image/"));

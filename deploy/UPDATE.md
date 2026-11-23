@@ -24,12 +24,17 @@ cd /Users/apple/Documents/Newproj/2026/Chatroom
 # 查看当前分支和工作区，确认没有误把临时文件发布出去
 git status --short --branch
 
-# Python 回归测试
+# Python 回归测试与短信/验证码单测
 .venv/bin/python -m unittest discover -s tests -v
+.venv/bin/python scripts/unit_sms.py
 
-# XR 浏览器回归测试（Playwright 使用系统已安装模块）
+# 前端与 XR 浏览器回归测试（Playwright 使用系统已安装模块）
+node --test scripts/unit_navigation.mjs
+node --test scripts/unit_timezone.mjs
 PLAYWRIGHT_MODULE="$(npm root -g)/playwright/index.mjs" \
   node --test scripts/unit_xr_files.mjs
+PLAYWRIGHT_MODULE="$(npm root -g)/playwright/index.mjs" \
+  node --test scripts/unit_xr_animation.mjs
 
 # 生产 Python 3.11 的注解前向引用守卫
 .venv/bin/python deploy/check_annotations.py app
@@ -288,8 +293,10 @@ ssh -i ~/.ssh/copytome -o StrictHostKeyChecking=no root@webharness.chat \
   "set -euo pipefail
    systemctl stop webharness
    cp -a /opt/webharness/data/webharness.db /opt/webharness/data/webharness.db.before-rollback
+   rm -f /opt/webharness/data/webharness.db-wal /opt/webharness/data/webharness.db-shm
    cp -a '$BACKUP/webharness.db' /opt/webharness/data/webharness.db
    cp -a '$BACKUP/secret.key' /opt/webharness/data/secret.key
+   chown webharness:webharness /opt/webharness/data/webharness.db /opt/webharness/data/secret.key
    systemctl start webharness
    systemctl is-active webharness"
 ```

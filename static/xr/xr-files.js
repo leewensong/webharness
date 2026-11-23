@@ -8,11 +8,15 @@
 import * as THREE from "three";
 import { modelFormatOf, parseModel } from "../model-loaders.js";
 import { buildPicture, createMediaPlayer } from "./xr-world-objects.js";
+import { buildDocScrollbox } from "./xr-file-doc.js";
 
 const EDITABLE_KINDS = new Set(["markdown", "text", "svg"]);
-/* 可摆入房间的 kind（需求 13，与服务端 PLACEABLE_KIND_GROUP 一致） */
-const PLACEABLE_KINDS = new Set(["model", "image", "svg", "video", "audio"]);
+/* 可摆入房间的 kind（需求 13，与服务端 PLACEABLE_KIND_GROUP 一致）。
+   文本/富文本摆入后是「文档卷轴」：渲染结果 + 右侧滚行条，和模型一样可拖放调整。 */
+const PLACEABLE_KINDS = new Set(["model", "image", "svg", "video", "audio", "markdown", "text"]);
+const DOC_KINDS = new Set(["markdown", "text"]);
 const isPlaceable = (f) => !!f && PLACEABLE_KINDS.has(f.kind);
+const isDoc = (f) => !!f && DOC_KINDS.has(f.kind);
 /* 临时预览走聊天 3D 附件管线，只接 glTF 家族 */
 const canTempPreview = (f) => !!f && f.kind === "model" && modelFormatOf(f.name, f.mime) === "gltf";
 const POLL_MS = 2500;
@@ -42,6 +46,7 @@ export function createXRFiles(opts) {
   const canEdit = opts.canEdit || (() => false);
   const rasterizeDom = opts.rasterizeDom || null;
   const renderFileMarkdown = opts.renderFileMarkdown || null;
+  const renderFileDoc = opts.renderFileDoc || opts.renderFileMarkdown || null;
   const placeChatModel = opts.placeChatModel || null;
   const removeChatModel = opts.removeChatModel || null;
   const statusEl = opts.statusEl;
@@ -155,7 +160,13 @@ export function createXRFiles(opts) {
     let w = wWorld, h = w * (vh / vw);
     if (h > hWorldMax) { h = hWorldMax; w = h * (vw / vh); }
     videoMesh.scale.set(w, h, 1);
-    videoMesh.position.set(uiMesh.position.x, uiMesh.position.y + (r.y + r.h / 2 - cssH() / 2) * pxPerM, uiMesh.position.z + 0.012);
+    const offX = Math.sin(uiMesh.rotation.y) * 0.012;
+    const offZ = Math.cos(uiMesh.rotation.y) * 0.012;
+    videoMesh.position.set(
+      uiMesh.position.x + offX,
+      uiMesh.position.y + (r.y + r.h / 2 - cssH() / 2) * pxPerM,
+      uiMesh.position.z + offZ,
+    );
     videoMesh.rotation.y = uiMesh.rotation.y;
     videoMesh.visible = true;
   }
@@ -286,27 +297,27 @@ export function createXRFiles(opts) {
       g2.fillStyle = "#eef3f9";
       g2.font = "14px system-ui, sans-serif";
       let name = f.name || "";
-      const isModel = isPlaceable(f);
-      while (g2.measureText(name).width > wCss - (isModel ? 160 : 130) && name.length > 2) name = name.slice(0, -2);
+      const placeable = isPlaceable(f);
+      while (g2.measureText(name).width > wCss - (placeable ? 160 : 130) && name.length > 2) name = name.slice(0, -2);
       g2.fillText(name, 46, y + 18);
       g2.fillStyle = "#7c90aa";
       g2.font = "11px system-ui, sans-serif";
-      g2.fillText(`${f.updatedBy || ""} · ${relTime(f.updatedAt)} · ${fmtKB(f.size)}`, 46, y + 38, wCss - (isModel ? 164 : 62));
-      if (isModel && canEdit()) {
+      g2.fillText(`${f.updatedBy || ""} · ${relTime(f.updatedAt)} · ${fmtKB(f.size)}`, 46, y + 38, wCss - (placeable ? 164 : 62));
+      if (placeable && canEdit()) {
         const pending = placementPending(f.id);
         const r = { x: wCss - 110, y: y + 4, w: 94, h: 28 };
-        drawButton(g2, r, pending ? t("xrFileLoading") : t(f.world && f.world.visible ? "xrFileHideModel" : "xrFileShowModel"), false, pending);
+        drawButton(g2, r, pending ? t("xrFileLoading") : t(f.world && f.world.visible ? "xrFileUnplace" : "xrFilePlace"), false, pending);
         /* 必须排在整行热点前：点开关不能同时进入预览。 */
         const top = Math.max(r.y, LIST_HEAD), bottom = Math.min(r.y + r.h, hCss - LIST_PAD);
         if (bottom > top) hotspots.push({ ...r, y: top, h: bottom - top, act: "togglePlace", fileId: f.id, dim: pending });
       }
-      if (isModel && f.world && f.world.visible) {
+      if (placeable && f.world && f.world.visible) {
         g2.fillStyle = "rgba(120,180,255,0.9)";
         g2.font = "11px system-ui, sans-serif";
         g2.textAlign = "right";
-        g2.fillText("🧊 " + t("filePlaced"), wCss - 16, y + 43);
+        g2.fillText(`${KIND_ICON[f.kind] || "📎"} ${t("filePlaced")}`, wCss - 16, y + 43);
         g2.textAlign = "left";
-      } else if (isModel && f.world && f.world.pose) {
+      } else if (placeable && f.world && f.world.pose) {
         /* 摆过但已收起：标出来，便于知道哪些能在动作菜单里「再显示」 */
         g2.fillStyle = "#7c90aa";
         g2.font = "11px system-ui, sans-serif";
@@ -338,6 +349,9 @@ export function createXRFiles(opts) {
   function previewButtons() {
     const btns = [];
     const editable = curFile && EDITABLE_KINDS.has(curFile.kind) && canEdit();
+    if (pv && pv.type === "texture") {
+      btns.push({ act: "play", label: pv.playing ? "⏸" : "▶" });
+    }
     if (isPlaceable(curFile)) {
       if (canEdit()) btns.push({ act: "togglePlace", label: placementPending(curFile.id) ? t("xrFileLoading") : curFile.world && curFile.world.visible ? t("xrFileUnplace") : t("xrFilePlace"), dim: placementPending(curFile.id) });
       if (canTempPreview(curFile) && (!curFile.world || !curFile.world.visible)) btns.push({ act: "temp", label: t(tempFileId === curFile.id ? "xrFileHideModel" : "xrFileTemp") });
@@ -583,6 +597,11 @@ export function createXRFiles(opts) {
     if (pv && pv.video) {
       try { pv.video.pause(); pv.video.removeAttribute("src"); pv.video.load(); } catch (e) {}
     }
+    if (videoMesh.material.map) {
+      videoMesh.material.map = null;
+      videoMesh.material.color.set(0x0b0f17);
+      videoMesh.material.needsUpdate = true;
+    }
     if (pv && pv.videoTex) { pv.videoTex.dispose(); }
     if (pv && pv.objUrl) { URL.revokeObjectURL(pv.objUrl); }
     clearTempPreview();
@@ -677,6 +696,9 @@ export function createXRFiles(opts) {
         video.playsInline = true;
         const vtex = new THREE.VideoTexture(video);
         vtex.colorSpace = THREE.SRGBColorSpace;
+        videoMesh.material.map = vtex;
+        videoMesh.material.color.set(0xffffff);
+        videoMesh.material.needsUpdate = true;
         pv = { state: "ok", type: "texture", video, videoTex: vtex, objUrl, playing: false, contentH: 480 };
         syncVideoMesh();
         video.addEventListener("loadeddata", () => { if (!disposed && pv && pv.video === video) { pv.videoTex.needsUpdate = true; syncVideoMesh(); } });
@@ -696,6 +718,7 @@ export function createXRFiles(opts) {
     if (!pv || pv.type !== "texture") return;
     if (pv.playing) { try { pv.video.pause(); } catch (e) {} pv.playing = false; }
     else { try { pv.video.play(); } catch (e) {} pv.playing = true; }
+    drawPanel();
   }
 
   /* ---------- 编辑（任务 17）：HUD DOM textarea（dom-overlay/系统键盘） ---------- */
@@ -833,6 +856,10 @@ export function createXRFiles(opts) {
   function removeWorld(id) {
     const rec = worldRecs.get(id);
     if (!rec) return;
+    if (rec.doc) {
+      try { rec.doc.dispose(); } catch (e) {}
+      rec.doc = null;
+    }
     if (rec.mixer) {
       rec.mixer.stopAllAction();
       rec.mixer.uncacheRoot(rec.mixer.getRoot());
@@ -912,6 +939,17 @@ export function createXRFiles(opts) {
           rec.media = media;
           model = media.object;
           box = media.box.clone();
+        } else if (isDoc(rec.file)) {
+          /* 文本 / 富文本 → 文档卷轴（渲染结果 + 滚行条），和模型一样可拖放调整 */
+          const doc = await buildDocScrollbox({
+            file: rec.file,
+            fetchText, renderFileDoc, rasterizeDom, t,
+            meta: `${rec.file.updatedBy || ""} · ${relTime(rec.file.updatedAt)} · ${fmtKB(rec.file.size)}`,
+          });
+          if (!currentWorldRec(rec)) { doc.dispose(); return; }
+          rec.doc = doc;
+          model = doc.object;
+          box = doc.box.clone();
         } else {
           const blob = await fetchBlob(rec.file.contentUrl);
           if (!currentWorldRec(rec)) return;
@@ -1508,11 +1546,21 @@ export function createXRFiles(opts) {
       let o = h.object;
       while (o && o.parent !== worldGroup) o = o.parent;
       if (o && o.userData.fileId != null) {
-        const part = h.object.userData.mediaPart || null;
+        const part = h.object.userData.mediaPart || h.object.userData.docPart || null;
         return { fileId: o.userData.fileId, part, uv: h.uv };
       }
     }
     return null;
+  }
+
+  /* 射线命中文档卷轴 → { rec, doc, uv }；其余世界对象或射线先命中文件面板时返回 null */
+  function docAtRay(ray) {
+    if (uiHit(ray)) return null; /* 面板浮在物体前面：不能隔着面板拖动卷轴 */
+    const w = worldPick(ray);
+    if (!w || !w.uv) return null;
+    const rec = worldRecs.get(w.fileId);
+    if (!rec || !rec.doc) return null;
+    return { rec, doc: rec.doc, uv: w.uv };
   }
 
   /* 返回 true = 已消费（点击落在文件 UI 或世界模型上） */
@@ -1575,6 +1623,9 @@ export function createXRFiles(opts) {
       const rec = worldRecs.get(mp.fileId);
       if (rec && rec.media && mp.uv) { rec.media.pickControls(mp.uv); return true; }
     }
+    /* 文档卷轴滚行条：点击 = 跳转，不进入摆放调整（点正文仍可选中拖动） */
+    const docHit = docAtRay(ray);
+    if (docHit && docHit.doc.clickAt(docHit.uv)) return true;
     if (adjBarMesh.visible) return false; /* 调整中：点模型外的空白仍留给消息墙，但不再选新模型 */
     const w = worldPick(ray);
     if (w) {
@@ -1585,9 +1636,15 @@ export function createXRFiles(opts) {
     return false;
   }
 
-  /* 按下 → 可能成为拖拽（模型移动 / 面板滚动）；返回拖拽对象或 null */
+  /* 按下 → 可能成为拖拽（模型移动 / 面板滚动 / 文档滚行条）；返回拖拽对象或 null */
   function beginDrag(ray) {
     if (disposed) return null;
+    /* 文档卷轴的滚行条优先于摆放调整：按在拇指/轨道上 = 滚动，不是移动物体 */
+    const docHit = docAtRay(ray);
+    if (docHit) {
+      const grab = docHit.doc.pickScrollbar(docHit.uv);
+      if (grab) return { kind: "xrfile-doc", fileId: docHit.rec.file.id, grab: grab.grab };
+    }
     if (adjust) {
       const w = worldPick(ray);
       if (w && w.fileId === adjust.fileId && w.part !== "controls") {
@@ -1676,6 +1733,14 @@ export function createXRFiles(opts) {
         const maxLines = Math.floor((r.h - 8) / 22);
         pv.scrollLine = Math.min(Math.max(0, Math.round(drag.pvLine0 - dy / 22)), Math.max(0, pv.lines.length - maxLines));
         drawPanel();
+      }
+      return;
+    }
+    if (drag.kind === "xrfile-doc") {
+      const rec = worldRecs.get(drag.fileId);
+      if (rec && rec.doc) {
+        drag.moved = Math.max(drag.moved || 0, 1);
+        rec.doc.dragRay(ray, drag.grab);
       }
       return;
     }
@@ -1802,6 +1867,14 @@ export function createXRFiles(opts) {
     return !!uiHit(ray);
   }
 
+  /* 滚轮指着世界里的文档卷轴 = 滚动正文（优先于摄像机推进/升降）；返回 true 表示已消费 */
+  function scrollWorldBy(ray, deltaY) {
+    if (disposed) return false;
+    const docHit = docAtRay(ray);
+    if (!docHit) return false;
+    return docHit.doc.scrollBy(deltaY * 0.55);
+  }
+
   /* Esc 分级退出：编辑 → 调整 → 动作菜单 → 面板；都没命中返回 false（交给 3D 全局逻辑） */
   function escStack() {
     if (edit) { endEdit(); return true; }
@@ -1880,7 +1953,7 @@ export function createXRFiles(opts) {
   return {
     group, openPanel, closePanel, isOpen,
     handlePick, beginDrag, dragMove, dragEnd, xrJoystick,
-    scrollPanelContentBy, hoverPanel, adjusting, exitAdjust, escStack, liftByWheel,
+    scrollPanelContentBy, hoverPanel, scrollWorldBy, adjusting, exitAdjust, escStack, liftByWheel,
     tick, dispose,
     /* __xrDebug 验证面：构造射线 / 读内部状态（不进正式交互路径） */
     _dbg: {
@@ -1900,6 +1973,25 @@ export function createXRFiles(opts) {
       },
       rayAt: (px, py) => dbgRayAt(px, py),
       click: (px, py) => handlePick(dbgRayAt(px, py)),
+      /* 文档卷轴验证面：读滚动状态 / 从文档 CSS 坐标构造射线（走真实拾取与拖拽路径） */
+      docState: (id) => {
+        const r = worldRecs.get(Number(id) || id);
+        return r && r.doc ? r.doc.state() : null;
+      },
+      docRay: (id, px, py) => {
+        const r = worldRecs.get(Number(id) || id);
+        if (!r || !r.doc) return null;
+        const s = r.doc.state();
+        const size = r.box.getSize(new THREE.Vector3());
+        const local = new THREE.Vector3(
+          (px / s.w - 0.5) * size.x,
+          (0.5 - py / s.h) * size.y,
+          0.02
+        );
+        const target = r.doc.object.localToWorld(local);
+        const origin = camera.getWorldPosition(new THREE.Vector3());
+        return new THREE.Raycaster(origin, target.sub(origin).normalize());
+      },
       /* 撤销 / 动作菜单 / 闪讯（本轮新增功能的验证面） */
       undoState: () => ({
         n: undoStack.length,

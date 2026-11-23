@@ -54,6 +54,8 @@
   #cats button.active { color:var(--fg); border-color:var(--acc); }
   select { width:100%; background:var(--bg); border:1px solid var(--line); color:var(--fg); border-radius:8px; padding:8px 10px; font:inherit; }
   .hint { font-size:12px; color:var(--dim); margin-top:4px; }
+  dialog { background:var(--panel); color:var(--fg); border:1px solid var(--line); border-radius:12px; padding:18px; width:min(680px, 94vw); max-height:90vh; overflow:auto; }
+  dialog::backdrop { background:rgba(0,0,0,.6); }
 </style>
 </head>
 <body>
@@ -106,6 +108,24 @@
       <p><button class="btn primary" id="replySubmit">回复</button><span class="err" id="replyErr"></span></p>
     </div>
   </div>
+
+  <dialog id="editDialog">
+    <h3 id="edHeading" style="margin:0 0 8px">编辑</h3>
+    <div id="edTopicFields">
+      <label for="edCategory">分类</label><select id="edCategory"></select>
+      <label for="edTitle">标题</label><input type="text" id="edTitle" maxlength="200">
+    </div>
+    <label for="edBody">正文（支持 Markdown，保留多行换行）</label>
+    <textarea id="edBody" style="min-height:180px"></textarea>
+    <div id="edTagField">
+      <label for="edTags">标签（逗号分隔，最多 5 个）</label><input type="text" id="edTags">
+    </div>
+    <div class="err" id="edErr" style="margin-top:8px"></div>
+    <p class="row" style="margin:12px 0 0">
+      <button type="button" class="btn primary" id="edSave">保存</button>
+      <button type="button" class="btn" id="edCancel">取消</button>
+    </p>
+  </dialog>
 </main>
 <script src="/static/vendor/marked.min.js"></script>
 <script src="/static/vendor/purify.min.js"></script>
@@ -159,8 +179,14 @@ function setTag(value){
   loadList();
 }
 
+const PURIFY_OPTS = { SANITIZE_NAMED_PROPS: true, FORBID_ATTR: ["id", "name"], FORBID_TAGS: ["data", "form", "style"] };
 function esc(s){ const d=document.createElement("div"); d.textContent=s==null?"":String(s); return d.innerHTML; }
-function md(text){ return DOMPurify.sanitize(marked.parse(text || "", { breaks:true })); }
+function md(text){
+  const d = document.createElement("div");
+  d.innerHTML = DOMPurify.sanitize(marked.parse(text || "", { breaks:true }), PURIFY_OPTS);
+  d.querySelectorAll("a[href]").forEach(a => { a.target = "_blank"; a.rel = "noopener noreferrer"; });
+  return d.innerHTML;
+}
 function displayTimeZone(){
   try { return localStorage.getItem("timeZoneMode") === "asia" ? "Asia/Shanghai" : undefined; }
   catch { return undefined; }
@@ -171,7 +197,7 @@ function fmt(t){
   const iso = raw.replace(" ", "T");
   // SQLite 时间戳是 UTC 且不带后缀；有显式偏移的保持原样
   const date = new Date(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(iso) ? iso : iso + "Z");
-  if (!Number.isFinite(date.getTime())) return raw.slice(0, 19);
+  if (!Number.isFinite(date.getTime())) return esc(raw.slice(0, 19));
   return new Intl.DateTimeFormat("zh-CN", {
     year:"numeric", month:"2-digit", day:"2-digit",
     hour:"2-digit", minute:"2-digit", second:"2-digit",
@@ -373,7 +399,7 @@ function renderPosts(data, posts){
     div.querySelectorAll(".actions .btn").forEach(btn=>btn.onclick=async()=>{
       const act=btn.dataset.act;
       if(act==="reply"){ replyParent=p.id; $("#replyRef").innerHTML=`<div class="quote">回复 #${posts.indexOf(p)+1} ${esc(p.author)}</div>`; $("#replyBody").focus(); }
-      if(act==="edit"){ const v=prompt("编辑回复：",p.body); if(v!=null) await api(`/api/forum/posts/${p.id}`,{method:"PATCH",body:JSON.stringify({body:v})}); openTopic(data.id); }
+      if(act==="edit"){ editPost(data, p); }
       if(act==="del"&&confirm("删除这条回复？")){ await api(`/api/forum/posts/${p.id}`,{method:"DELETE"}); openTopic(data.id); }
       if(act==="accept"){ await api(`/api/forum/topics/${data.id}/accept`,{method:"POST",body:JSON.stringify({postId:p.id})}); openTopic(data.id); }
       if(act==="unaccept"){ await api(`/api/forum/topics/${data.id}/accept`,{method:"DELETE"}); openTopic(data.id); }
@@ -382,17 +408,63 @@ function renderPosts(data, posts){
   });
 }
 
+let editSubmitHandler = null;
+$("#edCancel").onclick = () => $("#editDialog").close();
+$("#edSave").onclick = async () => {
+  if (!editSubmitHandler) return;
+  $("#edErr").textContent = "";
+  $("#edSave").disabled = true;
+  try {
+    await editSubmitHandler();
+    $("#editDialog").close();
+  } catch (e) {
+    $("#edErr").textContent = e.message || String(e);
+  } finally {
+    $("#edSave").disabled = false;
+  }
+};
+
+function editPost(data, p){
+  $("#edHeading").textContent = `编辑回复 #${(data.__merged || data.posts || []).indexOf(p) + 1}`;
+  $("#edTopicFields").hidden = true;
+  $("#edTagField").hidden = true;
+  $("#edBody").value = p.body || "";
+  $("#edErr").textContent = "";
+  editSubmitHandler = async () => {
+    await api(`/api/forum/posts/${p.id}`, { method: "PATCH", body: JSON.stringify({ body: $("#edBody").value }) });
+    await openTopic(data.id);
+  };
+  $("#editDialog").showModal();
+  $("#edBody").focus();
+}
+
 function editTopic(data){
-  const title=prompt("标题：",data.title); if(title==null)return;
-  const body=prompt("正文（Markdown）：",data.body); if(body==null)return;
-  const tags=prompt("标签（逗号分隔）：",data.tags.join(",")); if(tags==null)return;
-  const ids=categories.map(c=>c.id);
-  let cat=prompt("分类（"+categories.map(c=>c.id+"="+c.name).join("，")+"）：",data.category); if(cat==null)return;
-  cat=cat.trim();
-  if(ids.length && !ids.includes(cat)){ alert("未知分类："+cat); return; }
-  api(`/api/forum/topics/${data.id}`,{method:"PATCH",body:JSON.stringify({
-    title, body, category:cat, tags:tags.split(/[,，]/).map(s=>s.trim()).filter(Boolean)
-  })}).then(()=>openTopic(data.id)).catch(e=>alert(e.message));
+  $("#edHeading").textContent = "编辑主题";
+  $("#edTopicFields").hidden = false;
+  $("#edTagField").hidden = false;
+  $("#edCategory").innerHTML = categories.map(c => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("");
+  $("#edCategory").value = categories.some(c => c.id === data.category) ? data.category : (categories[0]?.id || "other");
+  $("#edTitle").value = data.title || "";
+  $("#edBody").value = data.body || "";
+  $("#edTags").value = (data.tags || []).join(", ");
+  $("#edErr").textContent = "";
+  editSubmitHandler = async () => {
+    const ids = categories.map(c => c.id);
+    const cat = ($("#edCategory").value || data.category || "other").trim();
+    if (ids.length && !ids.includes(cat)) throw new Error("未知分类：" + cat);
+    await api(`/api/forum/topics/${data.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({
+        title: $("#edTitle").value,
+        body: $("#edBody").value,
+        category: cat,
+        tags: $("#edTags").value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
+      }),
+    });
+    await openTopic(data.id);
+  };
+  $("#editDialog").showModal();
+  $("#edTitle").focus();
 }
 $("#ntCategory").onchange=updateCategoryHint;
 

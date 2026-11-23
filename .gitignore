@@ -4,6 +4,8 @@ __pycache__/
 .DS_Store
 data/*.db
 data/*.db-journal
+data/*.db-wal
+data/*.db-shm
 data/secret.key
 data/uploads/
 .env

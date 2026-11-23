@@ -177,6 +177,7 @@ export function createAvatarSystem(opts) {
 
   function disposeRec(rec) {
     rec.disposed = true;
+    removeAppliedModel(rec);
     group.remove(rec.root);
     for (const m of rec.handMeshes || []) {
       group.remove(m);          /* 手部标记挂在 group 下（世界坐标），不在 rec.root 里 */
@@ -334,7 +335,7 @@ export function createAvatarSystem(opts) {
     rec.animationBoneNames.clear();
     rec.animationFaceNames.clear();
     rec.agentBones.clear();
-    rec.plate.position.y = CAP_H + 0.32;
+    if (rec.plate) rec.plate.position.y = CAP_H + 0.32;
   }
 
   async function loadOne(job) {
@@ -357,10 +358,12 @@ export function createAvatarSystem(opts) {
         src = objUrl;
       }
       const gltf = await (await getGltfLoader()).loadAsync(src);
-      if (rec.disposed) return;
-      if (rec.modelUrl !== job.url) return; /* 加载期间又换了形象：这份过期，丢弃 */
       const vrm = gltf.userData && gltf.userData.vrm;
       const model = (vrm && vrm.scene) || gltf.scene || (gltf.scenes && gltf.scenes[0]);
+      if (rec.disposed || rec.modelUrl !== job.url) {
+        if (model && vrm && VRMUtils.deepDispose) VRMUtils.deepDispose(model);
+        return;
+      }
       if (!model) throw new Error("empty scene");
       if (vrm) VRMUtils.rotateVRM0(vrm); /* VRM0 面向 +Z，转到 three.js -Z 约定 */
       normalizeModel(model);

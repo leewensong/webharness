@@ -2,6 +2,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import time
 from pathlib import Path
@@ -19,9 +20,17 @@ SECRET_PATH = Path(__file__).resolve().parent.parent / "data" / "secret.key"
 def _load_secret() -> bytes:
     SECRET_PATH.parent.mkdir(parents=True, exist_ok=True)
     if SECRET_PATH.exists():
+        try:
+            os.chmod(SECRET_PATH, 0o600)
+        except OSError:
+            pass
         return SECRET_PATH.read_bytes()
     secret = secrets.token_bytes(32)
-    SECRET_PATH.write_bytes(secret)
+    fd = os.open(str(SECRET_PATH), os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    try:
+        os.write(fd, secret)
+    finally:
+        os.close(fd)
     return secret
 
 
@@ -64,14 +73,24 @@ def _b64decode(text: str) -> bytes:
     return base64.urlsafe_b64decode(text + padding)
 
 
-def create_token(user_id: int, username: str, kind: str = "human", token_epoch: int = 0) -> str:
+def create_token(
+    user_id: int,
+    username: str,
+    kind: str = "human",
+    token_epoch: int = 0,
+    *,
+    ttl_seconds: int | None = None,
+    extra: dict | None = None,
+) -> str:
     payload = {
         "uid": user_id,
         "username": username,
         "kind": kind,
         "epoch": int(token_epoch),
-        "exp": int(time.time()) + TOKEN_TTL_SECONDS,
+        "exp": int(time.time()) + (TOKEN_TTL_SECONDS if ttl_seconds is None else int(ttl_seconds)),
     }
+    if extra:
+        payload.update(extra)
     body = _b64encode(json.dumps(payload, separators=(",", ":")).encode("utf-8"))
     signature = _b64encode(hmac.new(SECRET, body.encode("ascii"), hashlib.sha256).digest())
     return f"{body}.{signature}"
@@ -93,12 +112,19 @@ def parse_token(token: str) -> dict | None:
         return None
     if "uid" not in payload or "username" not in payload:
         return None
-    return {
+    result = {
         "id": int(payload["uid"]),
         "username": str(payload["username"]),
         "kind": payload.get("kind", "human"),
         "epoch": int(payload.get("epoch", 0)),
+        "exp": int(payload.get("exp", 0)),
     }
+    # 临时 Agent Token 会话：绑定到签发它的 room_agent_tokens 行与房间。
+    if payload.get("tempTokenId") is not None:
+        result["tempTokenId"] = int(payload["tempTokenId"])
+    if payload.get("tempRoomId") is not None:
+        result["tempRoomId"] = int(payload["tempRoomId"])
+    return result
 
 
 def normalize_agent_public_key(text: str) -> str:

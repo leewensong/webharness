@@ -350,6 +350,16 @@ export function createPanelSystem(opts) {
     if (next) next();
   }
 
+  function clearPanelTextures(id) {
+    const prefix = id + ":";
+    for (const [key, hit] of texCache) {
+      if (key.startsWith(prefix)) {
+        hit.tex.dispose();
+        texCache.delete(key);
+      }
+    }
+  }
+
   async function kickRaster(rec) {
     if (rec.rasterState !== "idle" || disposed) return;
     rec.rasterState = "pending";
@@ -364,6 +374,7 @@ export function createPanelSystem(opts) {
         buildTextFallback(rec);
         rec.rasterState = "done";
         rec.seg = 0;
+        clearPanelTextures(rec.id);
         applySegment(rec);
         return;
       }
@@ -371,6 +382,7 @@ export function createPanelSystem(opts) {
       rec.segments = out.segments; rec.bg = out.bg; rec.fallbackCanvas = null;
       rec.seg = 0;
       rec.rasterState = "done";
+      clearPanelTextures(rec.id);
       applySegment(rec);
     } catch (err) {
       if (!disposed) {
@@ -378,6 +390,7 @@ export function createPanelSystem(opts) {
         buildTextFallback(rec);
         rec.rasterState = "done";
         rec.seg = 0;
+        clearPanelTextures(rec.id);
         applySegment(rec);
       }
     } finally {
@@ -412,9 +425,7 @@ export function createPanelSystem(opts) {
     if (rec.invalidateTimer) clearTimeout(rec.invalidateTimer);
     if (rec.mesh) { group.remove(rec.mesh); rec.mesh.material = null; }
     if (rec.material) { rec.material.dispose(); }
-    for (const [key, hit] of texCache) {
-      if (key.startsWith(rec.id + ":")) { hit.tex.dispose(); texCache.delete(key); }
-    }
+    clearPanelTextures(rec.id);
   }
 
   /* 点击翻段：同一节点换裁剪，不重栅格化 */

@@ -348,11 +348,12 @@ function buildProgress(comp, ctx) {
   const trackW = Math.max(0.9, head.w);
   const track = new THREE.Mesh(new THREE.BoxGeometry(trackW, 0.05, 0.03), new THREE.MeshStandardMaterial({ color: 0x202b3a, roughness: 0.8 }));
   track.position.set(0, 0.025, 0);
-  const fill = new THREE.Mesh(new THREE.BoxGeometry(Math.max(trackW * pct / 100, 0.02), 0.058, 0.038), new THREE.MeshStandardMaterial({ color: A2UI_TONE[tone], roughness: 0.5 }));
-  fill.position.set(-trackW / 2 + (trackW * pct) / 100, 0.025, 0.004);
+  const fw = Math.max((trackW * pct) / 100, 0.02);
+  const fill = new THREE.Mesh(new THREE.BoxGeometry(fw, 0.058, 0.038), new THREE.MeshStandardMaterial({ color: A2UI_TONE[tone], roughness: 0.5 }));
+  fill.position.set(-trackW / 2 + fw / 2, 0.025, 0.004);
   const g = new THREE.Group();
   head.obj.position.set(0, 0.09, 0);
-  g.add(head.obj, track);
+  g.add(head.obj, track, fill);
   return { obj: g, w: Math.max(trackW, head.w), h: head.h + 0.09 };
 }
 
@@ -425,14 +426,20 @@ function buildPlaceholder(comp) {
   return leaf("[a2ui: " + String(comp.component || "?") + "]", { px: 34, color: "#8b9bb0", bg: "rgba(27,36,51,0.85)" });
 }
 
-function buildA2uiNode(comp, ctx) {
+const A2UI_MAX_NODES = 250;
+
+function buildA2uiNode(comp, ctx, ancestors = new Set()) {
   if (!comp || typeof comp !== "object") return null;
+  if (ancestors.has(comp) || ctx.nodeCount >= A2UI_MAX_NODES) return null;
+  ctx.nodeCount++;
+  const nextAncestors = new Set(ancestors);
+  nextAncestors.add(comp);
   if (!A2UI_V1_NATIVE.has(comp.component)) return buildPlaceholder(comp);
   switch (comp.component) {
-    case "Column": return layoutCol(kidsOf(comp, ctx));
-    case "Row": return layoutRow(kidsOf(comp, ctx));
+    case "Column": return layoutCol(kidsOf(comp, ctx, nextAncestors));
+    case "Row": return layoutRow(kidsOf(comp, ctx, nextAncestors));
     case "Card": {
-      const kids = kidsOf(comp, ctx);
+      const kids = kidsOf(comp, ctx, nextAncestors);
       if (comp.title != null) {
         const ti = String(ctx.value(comp.title, ctx.model) ?? "");
         if (ti) kids.unshift(leaf(ti, { px: 40, weight: 700 }));
@@ -457,13 +464,13 @@ function buildA2uiNode(comp, ctx) {
   }
 }
 
-function kidsOf(comp, ctx) {
+function kidsOf(comp, ctx, ancestors) {
   const ids = Array.isArray(comp.children) ? comp.children : (comp.child ? [comp.child] : []);
   const out = [];
   for (const cid of ids) {
     const c = ctx.components.get(String(cid));
     if (!c) continue;
-    const k = buildA2uiNode(c, ctx);
+    const k = buildA2uiNode(c, ctx, ancestors);
     if (k) out.push(k);
   }
   return out;
@@ -489,7 +496,7 @@ function buildA2uiObject(blocks, bridge) {
       for (const s of bridge.apply(bridge.parse(block)).values()) {
         const rootComp = s.components.get("root");
         if (!rootComp || hasFallbackComp(rootComp, s.components, new Set())) continue;
-        const node = buildA2uiNode(rootComp, { components: s.components, model: s.model, value: bridge.value });
+        const node = buildA2uiNode(rootComp, { components: s.components, model: s.model, value: bridge.value, nodeCount: 0 }, new Set());
         if (node) roots.push(node);
       }
     }
@@ -599,15 +606,23 @@ export function createNativeSystem(opts) {
     if (!enabled) { for (const [, rec] of charts) rec.obj.visible = false; hideTip(); return; }
     const seen = new Set();
     for (const e of entries) {
-      const content = e.msg && e.msg.content;
-      const spec = extractChartSpec(content);
-      const blocks = spec ? null : extractA2uiBlocks(content);
       const m = e.msg;
-      const isImg = m && (m.msgType === "image" || isImageFilename(m.attachmentName)) && m.downloadUrl;
+      const content = m && m.content;
+      const dl = (m && m.downloadUrl) || "";
+      let parsed = e._nativeParsed;
+      if (!parsed || parsed.raw !== content || parsed.dl !== dl) {
+        const spec = extractChartSpec(content);
+        const blocks = spec ? null : extractA2uiBlocks(content);
+        const isImg = !!(m && (m.msgType === "image" || isImageFilename(m.attachmentName)) && dl);
+        const specKey = (spec || blocks || isImg)
+          ? (spec ? "c" : blocks ? "a" : "i") + JSON.stringify(spec || blocks || dl)
+          : "";
+        parsed = e._nativeParsed = { raw: content, dl, spec, blocks, isImg, specKey };
+      }
+      const { spec, blocks, isImg, specKey } = parsed;
       if (!spec && !blocks && !isImg) continue;
       seen.add(e.id);
       let rec = charts.get(e.id);
-      const specKey = (spec ? "c" : blocks ? "a" : "i") + JSON.stringify(spec || blocks || m.downloadUrl);
       if (rec && rec.specKey !== specKey) { remove(e.id); rec = null; } /* 流式/更新后重建 */
       if (!rec && failedA2ui.get(e.id) === specKey) continue; /* a2ui 回退面板：不重复构建 */
       if (!rec) {

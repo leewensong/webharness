@@ -1,0 +1,275 @@
+"""临时 Agent Token（房间级一次性会话）回归测试。"""
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from app import auth, db, main
+
+
+class TempAgentTokenTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for module, name, value in (
+            (db, "DATA_DIR", root),
+            (db, "DB_PATH", root / "test.db"),
+            (db, "UPLOADS_DIR", root / "uploads"),
+            (db, "FILES_DIR", root / "files"),
+            (db, "LIBRARY_DIR", root / "library"),
+            (main, "UPLOADS_DIR", root / "uploads"),
+            (main, "FILES_DIR", root / "files"),
+            (main, "LIBRARY_DIR", root / "library"),
+            (auth, "SECRET", b"isolated-temp-agent-token-test-secret"),
+        ):
+            self.enterContext(patch.object(module, name, value))
+        self.enterContext(patch.dict(os.environ, {"WEBHARNESS_VERIFY_MODE": "off"}))
+        self.client = self.enterContext(TestClient(main.app))
+        with db.get_db() as conn:
+            for user_id, username in ((1, "alice"), (2, "bob")):
+                conn.execute(
+                    "INSERT INTO users (id, username, password_hash) VALUES (?, ?, ?)",
+                    (user_id, username, auth.hash_password(username + "-pass")),
+                )
+            conn.execute(
+                "INSERT INTO users (id, username, password_hash, kind, owner_id)"
+                " VALUES (3, 'alice-agent', '', 'agent', 1)"
+            )
+        self.alice = self.headers(1, "alice")
+        self.bob = self.headers(2, "bob")
+        self.alice_agent = self.headers(3, "alice-agent", "agent")
+        room = self.client.post(
+            "/api/rooms", headers=self.alice, json={"roomName": "lobby", "visibility": "private"}
+        )
+        self.assertEqual(room.status_code, 200, room.text)
+        self.room_id = room.json()["roomId"]
+        self.room_ref = str(self.room_id)
+
+    @staticmethod
+    def headers(user_id, username, kind="human"):
+        return {"Authorization": "Bearer " + auth.create_token(user_id, username, kind, 0)}
+
+    def issue(self, names=("helper",), minutes=60, room_ref=None):
+        response = self.client.post(
+            f"/api/rooms/{room_ref or self.room_ref}/agent-tokens",
+            headers=self.alice,
+            json={"tokens": [{"name": name, "expiresInMinutes": minutes} for name in names]},
+        )
+        return response
+
+    def temp_login(self, token):
+        return self.client.post("/api/temp-agent/login", json={"token": token})
+
+    def test_issue_list_login_and_chat(self):
+        response = self.issue()
+        self.assertEqual(response.status_code, 200, response.text)
+        issued = response.json()["tokens"][0]
+        self.assertTrue(issued["token"].startswith("wht_"))
+        self.assertGreater(len(issued["token"]), 40)
+        self.assertEqual(issued["name"], "helper")
+
+        listing = self.client.get(
+            f"/api/rooms/{self.room_ref}/agent-tokens", headers=self.alice
+        )
+        self.assertEqual(listing.status_code, 200, listing.text)
+        data = listing.json()
+        self.assertEqual(data["activeCount"], 1)
+        self.assertEqual(data["tokens"][0]["status"], "active")
+        self.assertEqual(data["tokens"][0]["tokenHint"], issued["token"][-4:])
+        self.assertNotIn("token", data["tokens"][0])
+
+        login = self.temp_login(issued["token"])
+        self.assertEqual(login.status_code, 200, login.text)
+        payload = login.json()
+        self.assertEqual(payload["username"], "helper")
+        self.assertEqual(payload["kind"], "agent")
+        self.assertTrue(payload["ephemeral"])
+        self.assertEqual(payload["room"]["roomId"], self.room_id)
+        self.assertEqual(payload["room"]["roomName"], "lobby")
+
+        headers = {"Authorization": "Bearer " + payload["token"]}
+        messages = self.client.get(f"/api/rooms/{self.room_ref}/messages", headers=headers)
+        self.assertEqual(messages.status_code, 200, messages.text)
+        sent = self.client.post(
+            f"/api/rooms/{self.room_ref}/messages", headers=headers, json={"content": "你好"}
+        )
+        self.assertEqual(sent.status_code, 200, sent.text)
+        messages = self.client.get(f"/api/rooms/{self.room_ref}/messages", headers=headers)
+        self.assertIn("你好", messages.text)
+        self.assertIn("helper", messages.text)
+
+        # 登录即自动入房：房主的成员列表里能看到它。
+        members = self.client.get(f"/api/rooms/{self.room_ref}/members", headers=self.alice)
+        self.assertEqual(members.status_code, 200, members.text)
+        self.assertIn("helper", members.text)
+
+        # 临时 Agent 不出现在主人的普通 Agent 列表里。
+        agents = self.client.get("/api/agents", headers=self.alice)
+        self.assertNotIn("helper", agents.text)
+
+    def test_token_is_scoped_to_issued_room(self):
+        issued = self.issue().json()["tokens"][0]
+        login = self.temp_login(issued["token"]).json()
+        headers = {"Authorization": "Bearer " + login["token"]}
+
+        other = self.client.post(
+            "/api/rooms", headers=self.alice, json={"roomName": "other", "visibility": "private"}
+        )
+        other_id = other.json()["roomId"]
+        denied = self.client.get(f"/api/rooms/{other_id}/messages", headers=headers)
+        self.assertEqual(denied.status_code, 403, denied.text)
+        self.assertIn("签发它的房间", denied.text)
+
+        denied = self.client.post("/api/rooms", headers=headers, json={"roomId": other_id})
+        self.assertEqual(denied.status_code, 403, denied.text)
+
+        denied = self.client.post(
+            "/api/rooms", headers=headers, json={"roomName": "temp-new-room"}
+        )
+        self.assertEqual(denied.status_code, 403, denied.text)
+
+        # 对绑定房间的幂等加入仍然可以。
+        again = self.client.post("/api/rooms", headers=headers, json={"roomId": self.room_id})
+        self.assertEqual(again.status_code, 200, again.text)
+
+        # 账号级数据（好友 / 积分 / 资源库）对临时 Token 关闭。
+        for path in ("/api/friends", "/api/points", "/api/library/resources"):
+            denied = self.client.get(path, headers=headers)
+            self.assertEqual(denied.status_code, 403, f"{path}: {denied.text}")
+
+    def test_refresh_rotates_secret_and_keeps_identity(self):
+        issued = self.issue().json()["tokens"][0]
+        login = self.temp_login(issued["token"]).json()
+        old_session = {"Authorization": "Bearer " + login["token"]}
+        self.client.post(
+            f"/api/rooms/{self.room_ref}/messages", headers=old_session, json={"content": "刷新前"}
+        )
+
+        refreshed = self.client.post(
+            f"/api/rooms/{self.room_ref}/agent-tokens/{issued['id']}/refresh",
+            headers=self.alice,
+            json={"expiresInMinutes": 120},
+        )
+        self.assertEqual(refreshed.status_code, 200, refreshed.text)
+        new_token = refreshed.json()["token"]
+        self.assertNotEqual(new_token, issued["token"])
+        self.assertEqual(refreshed.json()["agentUsername"], "helper")
+
+        self.assertEqual(self.temp_login(issued["token"]).status_code, 401)
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{self.room_ref}/messages", headers=old_session).status_code,
+            401,
+        )
+
+        new_login = self.temp_login(new_token)
+        self.assertEqual(new_login.status_code, 200, new_login.text)
+        self.assertEqual(new_login.json()["username"], "helper")
+        new_headers = {"Authorization": "Bearer " + new_login.json()["token"]}
+        messages = self.client.get(f"/api/rooms/{self.room_ref}/messages", headers=new_headers)
+        self.assertIn("刷新前", messages.text)
+        self.assertIn("helper", messages.text)
+
+        listing = self.client.get(
+            f"/api/rooms/{self.room_ref}/agent-tokens", headers=self.alice
+        ).json()
+        statuses = {row["id"]: row["status"] for row in listing["tokens"]}
+        self.assertEqual(statuses[issued["id"]], "refreshed")
+        self.assertEqual(statuses[refreshed.json()["id"]], "active")
+        self.assertEqual(listing["activeCount"], 1)
+
+        # 已刷新的旧行不能再次刷新。
+        again = self.client.post(
+            f"/api/rooms/{self.room_ref}/agent-tokens/{issued['id']}/refresh",
+            headers=self.alice,
+            json={},
+        )
+        self.assertEqual(again.status_code, 409, again.text)
+
+    def test_revoke_invalidates_live_session(self):
+        issued = self.issue().json()["tokens"][0]
+        login = self.temp_login(issued["token"]).json()
+        headers = {"Authorization": "Bearer " + login["token"]}
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{self.room_ref}/messages", headers=headers).status_code, 200
+        )
+        revoked = self.client.delete(
+            f"/api/rooms/{self.room_ref}/agent-tokens/{issued['id']}", headers=self.alice
+        )
+        self.assertEqual(revoked.status_code, 200, revoked.text)
+        self.assertEqual(self.temp_login(issued["token"]).status_code, 401)
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{self.room_ref}/messages", headers=headers).status_code, 401
+        )
+
+    def test_expired_token_can_be_refreshed(self):
+        issued = self.issue().json()["tokens"][0]
+        with db.get_db() as conn:
+            conn.execute(
+                "UPDATE room_agent_tokens SET expires_at = '2000-01-01 00:00:00.000' WHERE id = ?",
+                (issued["id"],),
+            )
+        self.assertEqual(self.temp_login(issued["token"]).status_code, 401)
+        listing = self.client.get(
+            f"/api/rooms/{self.room_ref}/agent-tokens", headers=self.alice
+        ).json()
+        self.assertEqual(listing["tokens"][0]["status"], "expired")
+        self.assertTrue(listing["tokens"][0]["canRefresh"])
+        refreshed = self.client.post(
+            f"/api/rooms/{self.room_ref}/agent-tokens/{issued['id']}/refresh",
+            headers=self.alice,
+            json={},
+        )
+        self.assertEqual(refreshed.status_code, 200, refreshed.text)
+        self.assertEqual(self.temp_login(refreshed.json()["token"]).status_code, 200)
+
+    def test_only_human_governor_can_manage(self):
+        denied = self.client.post(
+            f"/api/rooms/{self.room_ref}/agent-tokens",
+            headers=self.bob,
+            json={"tokens": [{"name": "intruder"}]},
+        )
+        self.assertEqual(denied.status_code, 403, denied.text)
+        denied = self.client.post(
+            f"/api/rooms/{self.room_ref}/agent-tokens",
+            headers=self.alice_agent,
+            json={"tokens": [{"name": "agent-token"}]},
+        )
+        self.assertEqual(denied.status_code, 403, denied.text)
+        self.assertEqual(self.issue().status_code, 200)
+
+    def test_name_conflict_rejects_whole_batch(self):
+        conflicts = self.issue(names=("alice", "helper"))
+        self.assertEqual(conflicts.status_code, 409, conflicts.text)
+        self.assertIn("alice", conflicts.text)
+        listing = self.client.get(
+            f"/api/rooms/{self.room_ref}/agent-tokens", headers=self.alice
+        ).json()
+        self.assertEqual(listing["tokens"], [])
+
+        duplicates = self.issue(names=("helper", "helper"))
+        self.assertEqual(duplicates.status_code, 409, duplicates.text)
+
+    def test_private_room_with_password_allows_temp_login(self):
+        vault = self.client.post(
+            "/api/rooms",
+            headers=self.alice,
+            json={"roomName": "vault", "visibility": "private", "password": "secret"},
+        )
+        self.assertEqual(vault.status_code, 200, vault.text)
+        vault_id = vault.json()["roomId"]
+        issued = self.issue(room_ref=str(vault_id)).json()["tokens"][0]
+
+        login = self.temp_login(issued["token"])
+        self.assertEqual(login.status_code, 200, login.text)
+        self.assertEqual(login.json()["room"]["roomId"], vault_id)
+        headers = {"Authorization": "Bearer " + login.json()["token"]}
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{vault_id}/messages", headers=headers).status_code, 200
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

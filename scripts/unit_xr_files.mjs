@@ -25,6 +25,7 @@ const file = (id, visible = false) => ({ id, name: 'model-' + id + '.gltf', kind
   contentUrl: '/api/models/' + id, updatedAt: '2026-10-03 00:00:00', updatedBy: 'test',
   world: { visible, pose: visible ? structuredClone(pose) : null } });
 const state = { files: [file(1), file(2)], revision: 0, calls: [], pending: [], delayed: new Set(),
+  docs: new Map(),
   parsed: [], parseDelayed: new Set(), fail: new Set(), loads: new Map(), temps: new Set(),
   removedTemps: [], editable: true, disposals: 0, lang: 'zh', delayGets: false, pendingGets: [],
   delayWrites: new Set(), pendingWrites: [], rejectWrites: new Set(), sentTexts: [], exited: false };
@@ -72,6 +73,10 @@ GLTFLoader.prototype.parse = function(data, path, onLoad, onError) {
 };
 window.fetch = async (url, init) => {
   const pathname = new URL(typeof url === 'string' ? url : url.url, location.href).pathname;
+  if (pathname.startsWith('/doc/')) {
+    const text = state.docs.get(pathname.slice(5));
+    return new Response(text == null ? '' : text, { status: text == null ? 404 : 200, headers: { 'Content-Type': 'text/plain' } });
+  }
   if (!pathname.startsWith('/api/models/')) return originalFetch(url, init);
   const id = Number(pathname.split('/').pop());
   state.loads.set(id, (state.loads.get(id) || 0) + 1);
@@ -498,7 +503,7 @@ test('placed models play their first built-in animation and expose pause via the
   assert.ok(await page.evaluate(() => __test.files._dbg.anim(1).time > 0), 'tick advances the mixer');
   await page.evaluate(() => { __test.files._dbg.openById(1); __test.click('menu'); });
   const acts = await page.evaluate(() => __test.files._dbg.menuItems().map(i => i.act));
-  assert.deepEqual(acts, ['menuReshow', 'menuAnimToggle', 'menuAnimNext', 'menuUndo', 'menuClose'], 'animation items lead the action menu');
+  assert.deepEqual(acts, ['menuReshow', 'menuBring', 'menuAnimToggle', 'menuAnimNext', 'menuUndo', 'menuClose'], 'animation items lead the action menu');
   await menuAct('menuAnimToggle');
   assert.equal(await page.evaluate(() => __test.files._dbg.anim(1).paused), true, 'toggle pauses');
   const pausedAt = await page.evaluate(() => __test.files._dbg.anim(1).time);
@@ -532,5 +537,72 @@ test('replaced model content rebuilds the world model and its mixer', () => with
 test('unanimated or unplaced models expose no animation entries', () => withPage(async page => {
   await page.evaluate(() => { __test.files._dbg.openById(1); __test.click('menu'); });
   const items = await page.evaluate(() => __test.files._dbg.menuItems());
-  assert.deepEqual(items.map(i => i.act), ['menuReshow', 'menuTemp', 'menuUndo', 'menuClose'], 'no animation items without a loaded rec');
+  assert.deepEqual(items.map(i => i.act), ['menuReshow', 'menuTemp', 'menuBring', 'menuUndo', 'menuClose'], 'no animation items without a loaded rec');
+}));
+
+async function readyDoc(page, id) {
+  await page.waitForFunction(id => {
+    const s = __test.files._dbg.docState(id);
+    return !!s && s.srcH > 0;
+  }, id);
+}
+
+test('text/markdown files place as a scrollable document scrollbox', () => withPage(async page => {
+  const lines = Array.from({ length: 200 }, (_, i) => `line ${i} 中文内容`).join('\n');
+  await page.evaluate(({ lines }) => {
+    __test.state.files.push({ id: 9, name: 'long.txt', kind: 'text', size: lines.length,
+      contentUrl: '/doc/9', updatedAt: '2026-10-26 00:00:00', updatedBy: 'test',
+      world: { visible: false, pose: null } });
+    __test.state.docs.set('9', lines);
+    __test.poll();
+  }, { lines });
+  await page.waitForFunction(() => __test.files._dbg.files().length === 3);
+
+  await page.evaluate(() => __test.open());
+  assert.equal(await page.evaluate(() => __test.click('togglePlace', 9)), true, 'text file has a place button');
+  await readyDoc(page, 9);
+  await page.waitForFunction(() => __test.files._dbg.files().find(f => f.id === 9)?.visible);
+  await page.evaluate(() => __test.files.closePanel()); /* 面板浮在物体前面会挡住射线；收起后再操作卷轴 */
+
+  const st0 = await page.evaluate(() => __test.files._dbg.docState(9));
+  assert.ok(st0.maxScroll > 0, 'long text is scrollable');
+  assert.equal(st0.scroll, 0, 'starts at the top');
+  assert.equal(await page.evaluate(() => __test.files._dbg.state().world), 1, 'doc lives in the 3D world');
+
+  // 滚轮指着正文 = 滚动（返回 true，摄像机推进被吃掉）
+  assert.equal(await page.evaluate(() =>
+    __test.files.scrollWorldBy(__test.files._dbg.docRay(9, 300, 400), 300)), true);
+  const st1 = await page.evaluate(() => __test.files._dbg.docState(9));
+  assert.ok(st1.scroll > 0, 'wheel scrolls the document');
+
+  // 拖右侧滚行条到底
+  const dragged = await page.evaluate(() => {
+    const ray = __test.files._dbg.docRay(9, 622, __test.files._dbg.docState(9).thumbY + 4);
+    const drag = __test.files.beginDrag(ray);
+    if (!drag || drag.kind !== 'xrfile-doc') return { ok: false };
+    const s = __test.files._dbg.docState(9);
+    __test.files.dragMove(drag, __test.files._dbg.docRay(9, 622, s.h - 20));
+    __test.files.dragEnd(drag);
+    return { ok: true, st: __test.files._dbg.docState(9) };
+  });
+  assert.equal(dragged.ok, true, 'scrollbar press starts a doc drag');
+  assert.ok(Math.abs(dragged.st.scroll - dragged.st.maxScroll) < 2, 'thumb drag reaches the end');
+
+  // 点正文选中 → 和模型一样进入移动调整；点滚行条不进入调整
+  const picked = await page.evaluate(() => {
+    __test.files.closePanel(); /* 面板在物体前面，会先吃掉射线；真实使用也是先收起面板再操作物体 */
+    __test.files.handlePick(__test.files._dbg.docRay(9, 300, 300));
+    const adjust = __test.files._dbg.state().adjust;
+    __test.files.exitAdjust();
+    const s = __test.files._dbg.docState(9);
+    __test.files.handlePick(__test.files._dbg.docRay(9, s.w - 18, s.thumbY + 4));
+    return { adjust, afterBar: __test.files._dbg.state().adjust, visible: __test.files._dbg.files().find(f => f.id === 9).visible };
+  });
+  assert.equal(picked.adjust, 'move', 'clicking the body selects it for dragging like a model');
+  assert.equal(picked.afterBar, null, 'scrollbar clicks do not enter placement adjustment');
+  assert.equal(picked.visible, true);
+
+  // 收起后对象从世界移除
+  await page.evaluate(() => __test.files._dbg.unplaceById(9));
+  await page.waitForFunction(() => __test.files._dbg.docState(9) === null);
 }));

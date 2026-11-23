@@ -62,6 +62,7 @@ def send(channel: str, target: str, purpose: str) -> dict:
     now = _now()
     today = day_key(now)
     with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         latest = conn.execute(
             "SELECT sent_at FROM verify_codes WHERE channel = ? AND target = ?"
             " ORDER BY id DESC LIMIT 1",
@@ -135,46 +136,66 @@ def consume(channel: str, target: str, purpose: str, code: str) -> str:
 
     now = _now()
     debug = config.sms_debug_code()
-    failure: VerifyError | None = None
     with get_db() as conn:
         row = conn.execute(
             "SELECT id, code_hash, expires_at, verified_at, attempts FROM verify_codes"
             " WHERE channel = ? AND target = ? AND purpose = ? ORDER BY id DESC LIMIT 1",
             (channel, normalized, purpose),
         ).fetchone()
+    if (
+        row is None
+        or row["verified_at"]
+        or _parse(row["expires_at"]) <= now
+        or row["attempts"] >= config.MAX_VERIFY_ATTEMPTS
+    ):
+        raise VerifyError(400, "验证码不存在或已失效，请重新获取")
+
+    # 耗时哈希与外部短信核验放在 SQLite 事务外，避免长网络 I/O 占用连接
+    if debug and hmac.compare_digest(submitted.encode(), debug.encode()):
+        ok = True
+    elif channel == "phone":
+        try:
+            ok = sms.check_code(normalized, submitted)
+        except sms.SmsError as exc:
+            # 无法判定（网络/配置问题）：不计尝试次数，也不消费
+            raise VerifyError(400, str(exc)) from exc
+    else:
+        ok = auth.verify_password(submitted, row["code_hash"] or "")
+
+    failure: VerifyError | None = None
+    with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        current = conn.execute(
+            "SELECT id, expires_at, verified_at, attempts FROM verify_codes WHERE id = ?",
+            (row["id"],),
+        ).fetchone()
         if (
-            row is None
-            or row["verified_at"]
-            or _parse(row["expires_at"]) <= now
-            or row["attempts"] >= config.MAX_VERIFY_ATTEMPTS
+            current is None
+            or current["verified_at"]
+            or _parse(current["expires_at"]) <= now
+            or current["attempts"] >= config.MAX_VERIFY_ATTEMPTS
         ):
             raise VerifyError(400, "验证码不存在或已失效，请重新获取")
-
-        if debug and hmac.compare_digest(submitted.encode(), debug.encode()):
-            ok = True
-        elif channel == "phone":
-            try:
-                ok = sms.check_code(normalized, submitted)
-            except sms.SmsError as exc:
-                # 无法判定（网络/配置问题）：不计尝试次数，也不消费
-                raise VerifyError(400, str(exc)) from exc
-        else:
-            ok = auth.verify_password(submitted, row["code_hash"] or "")
-
         if not ok:
-            used = row["attempts"] + 1
-            conn.execute("UPDATE verify_codes SET attempts = ? WHERE id = ?", (used, row["id"]))
+            conn.execute(
+                "UPDATE verify_codes SET attempts = attempts + 1 WHERE id = ?",
+                (row["id"],),
+            )
+            used = int(current["attempts"]) + 1
             left = config.MAX_VERIFY_ATTEMPTS - used
             failure = VerifyError(
                 400,
                 "验证码错误次数过多，请重新获取" if left <= 0 else f"验证码不正确，还可尝试 {left} 次",
             )
         else:
-            # 消费式防重放：核验通过即标记，同一个码不能用第二次
-            conn.execute(
-                "UPDATE verify_codes SET verified_at = ? WHERE id = ? AND verified_at IS NULL",
-                (_fmt(now), row["id"]),
+            # 消费式防重放：原子更新并校验 rowcount == 1，彻底阻断并发二次消费
+            cur = conn.execute(
+                "UPDATE verify_codes SET verified_at = ?"
+                " WHERE id = ? AND verified_at IS NULL AND attempts < ?",
+                (_fmt(now), row["id"], config.MAX_VERIFY_ATTEMPTS),
             )
+            if cur.rowcount != 1:
+                raise VerifyError(400, "验证码不存在或已失效，请重新获取")
     if failure:
         raise failure
     return normalized
