@@ -124,6 +124,8 @@ def parse_token(token: str) -> dict | None:
         result["tempTokenId"] = int(payload["tempTokenId"])
     if payload.get("tempRoomId") is not None:
         result["tempRoomId"] = int(payload["tempRoomId"])
+    if payload.get("tempSessionId") is not None:
+        result["tempSessionId"] = str(payload["tempSessionId"])
     return result
 
 

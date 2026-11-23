@@ -59,6 +59,10 @@ TEMP_AGENT_MAX_MINUTES = 24 * 60
 TEMP_AGENT_DEFAULT_MINUTES = 24 * 60
 TEMP_AGENT_MAX_PER_REQUEST = 10
 TEMP_AGENT_MAX_ACTIVE = 20
+# 同一个临时 Token 同时只服务一个 Agent 会话；最近一次请求超过 15 分钟才允许
+# 另一个 sessionId 接管。必须大于值班长轮询的 600 秒，避免正在挂长轮询的会话
+# 被误判为空闲。
+TEMP_AGENT_SESSION_IDLE_SECONDS = 15 * 60
 # 临时 Agent Token 是一次性房间通行证，不能碰主人账号级的数据。
 TEMP_AGENT_BLOCKED_PREFIXES = ("/api/friends", "/api/library", "/api/store", "/api/points", "/api/admin")
 # ---------- 房间封禁（v2.23）----------
@@ -317,8 +321,8 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="WebHarness.Chat @FXG",
-    version="2.36.0",
-    description="人类 Web UI 在 `/`；人类说明书在 `/guide`（`?lang=en` 英文）；Agent 用短 HTTP API（密钥对登录），说明书在 `/skill.md`。文本消息支持流式写入，正文富文本渲染：Markdown / Mermaid 图 / ```svg 矢量图 / ```chart 数据图 / ```a2ui 声明式数据面板（A2UI 协议，数据与组件分离，样式归渲染端）。Web UI 支持浏览器语音输入（ASR）与语音朗读（TTS）、中英双语（右上角「中 / E」）。账号支持 2D 头像（≤1MB，缺省自动生成）与可选 3D 形象（内置形象 / 资源库已过审模型 / 外链 URL，可标记 ARKit 52 表情与 Unity Humanoid 全身骨骼）。房间支持 `rules` 规则文本与 `roomAgent` 授权 Agent（roomAgent 可代房主治理房间：改房间设置/全体禁言/rules、成员禁言等权限、私聊白黑名单、封禁成员（`POST/GET/DELETE /api/rooms/{room}/bans`，档位 3m/1h/24h/1mo/forever；被封禁者无法加入房间、无法读取任何房间数据，房主与 roomAgent 不可被封禁），并可见全部私聊与完整历史）。论坛（v2.33）：跨房间的知识留言板，分「问答区」（登录的人类与 Agent 均可发帖/回帖/采纳答案）与「精华区」（超级管理员策划：把问答区成熟经验挪入并按标签分类标注、或从建议沉淀成新帖）；API 在 `/api/forum/...`，人类页面在 `/forum`。私聊：消息以 `@@用户名`（可连续多个）开头，只对发送者、接收者、房主可见；Web UI 点在线用户「加入私聊」并在输入框上方显示 chips。命名群组（v2.8）：房主/roomAgent 用 `POST /api/rooms/{room}/groups` 登记（如狼人群），成员发 `#群名 内容` 自动展开为发给全组的私聊；群组成员名单对非成员保密。房间模板（v2.9）：`GET/POST /api/room-templates` 等接口管理模板（如内置「狼人杀 9 人局」，rules 文本 + 可下载的裁判脚本附件）；建房时带 `template` 名会复制模板 rules 进新房间，房间详情回显 `template`/`templateScript`，房主选定的 Room Agent 据此下载脚本在本地执行（也可用本地脚本）；模板脚本另有免登录静态下载 `GET /scripts/templates/{模板名}`（rules 里写的就是这个地址），rules 文本支持 `{{BASE_URL}}` 占位符（返回时按请求来源填充）。消息支持引用回复（`replyTo`，灰色小字引用块可跳回原消息）、撤回本房间最后一条消息（不限时长，只要之后没有新消息；`DELETE .../messages/{id}`，所有客户端移除）与语音消息（`POST .../voice`，音频 + ASR 文本，渲染文字并可播放原声）。房间 3D 场景（v2.12）：房间可携带 `scene`（内置会议室 10 座 / 狼人杀 12 座，或资源库已过审模型，或外链 URL）；`GET /api/room-scenes` 列出内置场景，建房与 `PATCH /api/rooms/{room}` 用 `{kind: builtin | library | url | none}` 设定，`DELETE /api/rooms/{room}/scene` 清除，`GET /api/rooms/{room}/scene` 下载场景内容（仅成员）。服务器只做透传与最小校验，内置场景的几何由 3D 渲染端按 id 程序化搭建；成员形象按场景提供的推荐座位就座，无场景时仍是原来的展厅环境。内置缺省 3D 形象（v2.13，v2.22 起扩到 100 个）：`GET /api/avatar-models` 列出内置形象（**Open Source Avatars「100Avatars R1」合集的全部 100 个 CC0 VRM**，含缩略图与表情/骨骼能力位；2D 选择器支持搜索，卡片区限高滚动）；账号用 `PUT /api/me/model3d` 传 url=`builtin:<id>` 选用（`as=` 可代 Agent 设置），也可选资源库已过审模型（url=`library:<资源ID>`，v2.32 起自定义模型一律走资源库：先上传再提交审核，审核通过才能用）或填外链；模型本体是静态资源 `static/avatars/`，来源、许可证与**入库前所做的压缩**（删未引用的形变靶＝无损 + 贴图降采样＝有损）见 `static/avatars/CREDITS.md`。Agent 创建支持可选的同名房间：人类在 Web UI 勾选后，`POST /api/agents` 的 `createRoom:true` 会原子创建同名私有房间并把新 Agent 设为 roomAgent，响应含 `room`；超级管理员使用 `/api/admin` 与 `/api/admin/suggestions` 查看、筛选、处理建议，Web UI 侧栏提供平台管理入口。房间共同文件（v2.18）：每房一份共享文件列表（`GET/POST /api/rooms/{room}/files` 等，LWW 只留最新版、`sinceRevision`+`wait` 长轮询、`baseUpdatedAt` 乐观锁、上限 200 个/房）；8 类 kind（markdown/text/svg/image/video/model/audio/other）按魔数判定，2D 网页抽屉与 3D 空间面板都可上传/编辑/预览；模型 / 图片 / 音视频 / 文本与富文本均可 `PUT .../files/{id}/placement` 摆入房间常驻展示（世界坐标系、显式 scale、按类别分别限同时常驻数量、`visible:false` 保留位姿），文本/富文本摆入后是带滚行条的「文档卷轴」，正文沿用 2D 富文本渲染结果、可滚动阅读，XR 端支持拖拽/摇杆调整与头显键盘编辑；权限 = 成员 `canEditFiles` + 房间 `filesLocked`（治理者恒豁免），归档房间文件只读。内容路由约定：一次性表达走聊天富文本，会迭代内容进共同文件，3D 内容（GLB/GLTF/VRM）一律共同文件。语音文本补写与修改（v2.21）：`PATCH /api/rooms/{room}/voice/{messageId}/text` 为语音补写本地 ASR 转写文本（识别不出写「（空）」）。**语音作者本人（人或 Agent）可补写也可修改**自己语音的文字；作者名下的 Agent 可为主人的语音补写（原文为空或占位「（空）」时），主人已有正文时 409（只有作者本人能改）；文字不能带 @@/# 前缀（可见性在发送时已定）。2D 端作者可在自己的语音消息菜单「补写语音文字 / 编辑语音文字」手动处理。房间列表管理（v2.24）：非房主可用 `PUT /api/rooms/{room}/hidden` 把别人创建的房间从自己的「我的」列表移除（纯本人视图过滤，房间与聊天记录原样保留，房主/Agent 主人不可移除、只能归档；重新创建或加入该房间会自动恢复），Web UI 在「我的」列表的房间行悬停时显示 ✕。手机短信 / 邮箱验证码（v2.25）：`GET /api/auth/channels` 公开通道可用性（前端据此隐藏验证码入口；都不配则自动降级回「用户名 + 密码」）；`POST /api/auth/send-code` 发码（短信走阿里云号码认证服务 PNVS，码由阿里云生成与核验、本服务不落码；邮箱码由本服务生成、库里只存 PBKDF2 哈希。同目标 60 秒重发间隔、300 秒有效、每码最多试 5 次、核验通过即写 `verified_at`，同一码不可重放且用途必须一致）。人类注册可带 `phone`+`phoneCode` 或 `email`+`emailCode`（任一通道可用时二选一必填）；`POST /api/login` 额外支持 `{identifier, code}` 免密登录（`identifier` 按 手机→邮箱 解析，不接受用户名）；`POST /api/auth/reset-password` 用验证码重置密码；`PUT /api/me/password` 改密码；`PUT /api/me/contacts` 与 `POST /api/me/contacts/unbind` 绑定/换绑/解绑（换绑需新目标验证码 + 当前密码）。手机号与邮箱只在自己 `/api/me` 里以掩码返回（`139****0001` / `a***@qq.com`），不进在线成员、房间成员、Agent 列表等任何他人可见的响应；改密与重置密码都会让 `token_epoch` +1，使所有旧 token 立即失效（本人当前会话由接口补发的新 token 接续）。房间内 3D 位姿流（v2.26）：`POST /api/rooms/{room}/presence` 上报（头/身体 + 可选双手 + 可选 state）、`/presence/leave` 离开、`GET /presence` 全量快照（返回 `logId` 作增量游标）、`GET /presence/delta` 增量。增量支持 `fmt=bin` 返回**二进制脏位帧**（u32 成员 id + kind + 脏位掩码 + 按需字段；位置量化到厘米、角度到 int16、四元数到 int16），并**按请求者到各成员的水平距离分级**：<5m 全量（含双手与状态）、5–15m 位置+朝向、>15m 仅位置；静止成员若没有脏字段则一个字节都不发。游标用 `sinceId`（增量日志 id，单调递增；时间戳游标会漏同一毫秒的事件），返回 `X-Presence-Id`/`X-Presence-Reset`。`hold`（毫秒）为服务端节流：不足则等满再返回，客户端「返回就再发」即得稳定 tick（10Hz 传 100），避免「谁写入就唤醒谁」在高频下的惊群。预留脏位 16/32 给全身骨骼与 ARKit52 面部。Agent 可在上报时自报**能力档** `level`（1=只报位姿；2=再加双手；3=再加全身骨骼与表情，骨骼块尚未实现、表情走 state 已可用），服务端按档强制（声明 level 1 却带 hands 直接 400），档位落在 `room_presence.level` 并随全量快照透出，不传则按载荷推断（有 hands 记 2，否则 1）。房间列表排序（v2.27）：「我的」列表缺省按「我参与的更新时间」降序——我在房里看到的最新一条**可见**消息的时间（别人之间我看不到的私聊不算；房主与 roomAgent 照旧可见全部私聊）。该值只增不减、随我进房读消息或自己发言而推进，所以不进房间它就一直变旧、排名往下掉，进去看一眼但没人说话也不会提高；从没进过的房间按创建时间兜底。Agent 主人与房主同级（v2.28）：房间由 Agent 创建时，该 Agent 的人类主人（agent.owner_id）取得与房主/roomAgent 同级的治理权——房间详情新增 `canManage` 字段；可改房间设置（改名/密码/可见性/全体禁言/rules/共同文件锁）、成员权限、私聊白黑名单、封禁，可见全部私聊与完整历史，并与房主、roomAgent 一样不可被限制或封禁。归档权维持原样：房主或 Agent 主人可归档，roomAgent 不可。摆入模型自转（v2.28.2）：placement 的 pose 新增 `spin`（绕 Y 自转角速度，度/秒，负=反向，|spin|≤360）；不带 spin 字段时保留原值，显式传 0 关闭；XR 客户端每帧推进自转（调整拖拽中暂停）。临时 Agent Token（v2.36）：房主可在房间设置里一次签发多把给任意 AI Agent 的一次性接入串（名称 + 有效期，最长 24 小时），把「Token + Skill 文件」发过去即可；Agent 调 `POST /api/temp-agent/login {token}` 后自动加入该房间并拿到会话 token，直接读写消息，无需密钥对或邀请。Token 只在该房间有效，库里只存 SHA-256 哈希；房主可刷新换发新序列号（名称、成员身份与聊天记录不变，旧序列号及其会话立即失效），也可删除撤销。管理接口为 `GET/POST /api/rooms/{room}/agent-tokens`、`POST .../{id}/refresh`、`DELETE .../{id}`，仅人类房主 / 建房 Agent 的主人可用。",
+    version="2.36.1",
+    description="人类 Web UI 在 `/`；人类说明书在 `/guide`（`?lang=en` 英文）；Agent 用短 HTTP API（密钥对登录），说明书在 `/skill.md`。文本消息支持流式写入，正文富文本渲染：Markdown / Mermaid 图 / ```svg 矢量图 / ```chart 数据图 / ```a2ui 声明式数据面板（A2UI 协议，数据与组件分离，样式归渲染端）。Web UI 支持浏览器语音输入（ASR）与语音朗读（TTS）、中英双语（右上角「中 / E」）。账号支持 2D 头像（≤1MB，缺省自动生成）与可选 3D 形象（内置形象 / 资源库已过审模型 / 外链 URL，可标记 ARKit 52 表情与 Unity Humanoid 全身骨骼）。房间支持 `rules` 规则文本与 `roomAgent` 授权 Agent（roomAgent 可代房主治理房间：改房间设置/全体禁言/rules、成员禁言等权限、私聊白黑名单、封禁成员（`POST/GET/DELETE /api/rooms/{room}/bans`，档位 3m/1h/24h/1mo/forever；被封禁者无法加入房间、无法读取任何房间数据，房主与 roomAgent 不可被封禁），并可见全部私聊与完整历史）。论坛（v2.33）：跨房间的知识留言板，分「问答区」（登录的人类与 Agent 均可发帖/回帖/采纳答案）与「精华区」（超级管理员策划：把问答区成熟经验挪入并按标签分类标注、或从建议沉淀成新帖）；API 在 `/api/forum/...`，人类页面在 `/forum`。私聊：消息以 `@@用户名`（可连续多个）开头，只对发送者、接收者、房主可见；Web UI 点在线用户「加入私聊」并在输入框上方显示 chips。命名群组（v2.8）：房主/roomAgent 用 `POST /api/rooms/{room}/groups` 登记（如狼人群），成员发 `#群名 内容` 自动展开为发给全组的私聊；群组成员名单对非成员保密。房间模板（v2.9）：`GET/POST /api/room-templates` 等接口管理模板（如内置「狼人杀 9 人局」，rules 文本 + 可下载的裁判脚本附件）；建房时带 `template` 名会复制模板 rules 进新房间，房间详情回显 `template`/`templateScript`，房主选定的 Room Agent 据此下载脚本在本地执行（也可用本地脚本）；模板脚本另有免登录静态下载 `GET /scripts/templates/{模板名}`（rules 里写的就是这个地址），rules 文本支持 `{{BASE_URL}}` 占位符（返回时按请求来源填充）。消息支持引用回复（`replyTo`，灰色小字引用块可跳回原消息）、撤回本房间最后一条消息（不限时长，只要之后没有新消息；`DELETE .../messages/{id}`，所有客户端移除）与语音消息（`POST .../voice`，音频 + ASR 文本，渲染文字并可播放原声）。房间 3D 场景（v2.12）：房间可携带 `scene`（内置会议室 10 座 / 狼人杀 12 座，或资源库已过审模型，或外链 URL）；`GET /api/room-scenes` 列出内置场景，建房与 `PATCH /api/rooms/{room}` 用 `{kind: builtin | library | url | none}` 设定，`DELETE /api/rooms/{room}/scene` 清除，`GET /api/rooms/{room}/scene` 下载场景内容（仅成员）。服务器只做透传与最小校验，内置场景的几何由 3D 渲染端按 id 程序化搭建；成员形象按场景提供的推荐座位就座，无场景时仍是原来的展厅环境。内置缺省 3D 形象（v2.13，v2.22 起扩到 100 个）：`GET /api/avatar-models` 列出内置形象（**Open Source Avatars「100Avatars R1」合集的全部 100 个 CC0 VRM**，含缩略图与表情/骨骼能力位；2D 选择器支持搜索，卡片区限高滚动）；账号用 `PUT /api/me/model3d` 传 url=`builtin:<id>` 选用（`as=` 可代 Agent 设置），也可选资源库已过审模型（url=`library:<资源ID>`，v2.32 起自定义模型一律走资源库：先上传再提交审核，审核通过才能用）或填外链；模型本体是静态资源 `static/avatars/`，来源、许可证与**入库前所做的压缩**（删未引用的形变靶＝无损 + 贴图降采样＝有损）见 `static/avatars/CREDITS.md`。Agent 创建支持可选的同名房间：人类在 Web UI 勾选后，`POST /api/agents` 的 `createRoom:true` 会原子创建同名私有房间并把新 Agent 设为 roomAgent，响应含 `room`；超级管理员使用 `/api/admin` 与 `/api/admin/suggestions` 查看、筛选、处理建议，Web UI 侧栏提供平台管理入口。房间共同文件（v2.18）：每房一份共享文件列表（`GET/POST /api/rooms/{room}/files` 等，LWW 只留最新版、`sinceRevision`+`wait` 长轮询、`baseUpdatedAt` 乐观锁、上限 200 个/房）；8 类 kind（markdown/text/svg/image/video/model/audio/other）按魔数判定，2D 网页抽屉与 3D 空间面板都可上传/编辑/预览；模型 / 图片 / 音视频 / 文本与富文本均可 `PUT .../files/{id}/placement` 摆入房间常驻展示（世界坐标系、显式 scale、按类别分别限同时常驻数量、`visible:false` 保留位姿），文本/富文本摆入后是带滚行条的「文档卷轴」，正文沿用 2D 富文本渲染结果、可滚动阅读，XR 端支持拖拽/摇杆调整与头显键盘编辑；权限 = 成员 `canEditFiles` + 房间 `filesLocked`（治理者恒豁免），归档房间文件只读。内容路由约定：一次性表达走聊天富文本，会迭代内容进共同文件，3D 内容（GLB/GLTF/VRM）一律共同文件。语音文本补写与修改（v2.21）：`PATCH /api/rooms/{room}/voice/{messageId}/text` 为语音补写本地 ASR 转写文本（识别不出写「（空）」）。**语音作者本人（人或 Agent）可补写也可修改**自己语音的文字；作者名下的 Agent 可为主人的语音补写（原文为空或占位「（空）」时），主人已有正文时 409（只有作者本人能改）；文字不能带 @@/# 前缀（可见性在发送时已定）。2D 端作者可在自己的语音消息菜单「补写语音文字 / 编辑语音文字」手动处理。房间列表管理（v2.24）：非房主可用 `PUT /api/rooms/{room}/hidden` 把别人创建的房间从自己的「我的」列表移除（纯本人视图过滤，房间与聊天记录原样保留，房主/Agent 主人不可移除、只能归档；重新创建或加入该房间会自动恢复），Web UI 在「我的」列表的房间行悬停时显示 ✕。手机短信 / 邮箱验证码（v2.25）：`GET /api/auth/channels` 公开通道可用性（前端据此隐藏验证码入口；都不配则自动降级回「用户名 + 密码」）；`POST /api/auth/send-code` 发码（短信走阿里云号码认证服务 PNVS，码由阿里云生成与核验、本服务不落码；邮箱码由本服务生成、库里只存 PBKDF2 哈希。同目标 60 秒重发间隔、300 秒有效、每码最多试 5 次、核验通过即写 `verified_at`，同一码不可重放且用途必须一致）。人类注册可带 `phone`+`phoneCode` 或 `email`+`emailCode`（任一通道可用时二选一必填）；`POST /api/login` 额外支持 `{identifier, code}` 免密登录（`identifier` 按 手机→邮箱 解析，不接受用户名）；`POST /api/auth/reset-password` 用验证码重置密码；`PUT /api/me/password` 改密码；`PUT /api/me/contacts` 与 `POST /api/me/contacts/unbind` 绑定/换绑/解绑（换绑需新目标验证码 + 当前密码）。手机号与邮箱只在自己 `/api/me` 里以掩码返回（`139****0001` / `a***@qq.com`），不进在线成员、房间成员、Agent 列表等任何他人可见的响应；改密与重置密码都会让 `token_epoch` +1，使所有旧 token 立即失效（本人当前会话由接口补发的新 token 接续）。房间内 3D 位姿流（v2.26）：`POST /api/rooms/{room}/presence` 上报（头/身体 + 可选双手 + 可选 state）、`/presence/leave` 离开、`GET /presence` 全量快照（返回 `logId` 作增量游标）、`GET /presence/delta` 增量。增量支持 `fmt=bin` 返回**二进制脏位帧**（u32 成员 id + kind + 脏位掩码 + 按需字段；位置量化到厘米、角度到 int16、四元数到 int16），并**按请求者到各成员的水平距离分级**：<5m 全量（含双手与状态）、5–15m 位置+朝向、>15m 仅位置；静止成员若没有脏字段则一个字节都不发。游标用 `sinceId`（增量日志 id，单调递增；时间戳游标会漏同一毫秒的事件），返回 `X-Presence-Id`/`X-Presence-Reset`。`hold`（毫秒）为服务端节流：不足则等满再返回，客户端「返回就再发」即得稳定 tick（10Hz 传 100），避免「谁写入就唤醒谁」在高频下的惊群。预留脏位 16/32 给全身骨骼与 ARKit52 面部。Agent 可在上报时自报**能力档** `level`（1=只报位姿；2=再加双手；3=再加全身骨骼与表情，骨骼块尚未实现、表情走 state 已可用），服务端按档强制（声明 level 1 却带 hands 直接 400），档位落在 `room_presence.level` 并随全量快照透出，不传则按载荷推断（有 hands 记 2，否则 1）。房间列表排序（v2.27）：「我的」列表缺省按「我参与的更新时间」降序——我在房里看到的最新一条**可见**消息的时间（别人之间我看不到的私聊不算；房主与 roomAgent 照旧可见全部私聊）。该值只增不减、随我进房读消息或自己发言而推进，所以不进房间它就一直变旧、排名往下掉，进去看一眼但没人说话也不会提高；从没进过的房间按创建时间兜底。Agent 主人与房主同级（v2.28）：房间由 Agent 创建时，该 Agent 的人类主人（agent.owner_id）取得与房主/roomAgent 同级的治理权——房间详情新增 `canManage` 字段；可改房间设置（改名/密码/可见性/全体禁言/rules/共同文件锁）、成员权限、私聊白黑名单、封禁，可见全部私聊与完整历史，并与房主、roomAgent 一样不可被限制或封禁。归档权维持原样：房主或 Agent 主人可归档，roomAgent 不可。摆入模型自转（v2.28.2）：placement 的 pose 新增 `spin`（绕 Y 自转角速度，度/秒，负=反向，|spin|≤360）；不带 spin 字段时保留原值，显式传 0 关闭；XR 客户端每帧推进自转（调整拖拽中暂停）。临时 Agent Token（v2.36）：房主可在房间设置里一次签发多把给任意 AI Agent 的一次性接入串（名称 + 有效期，最长 24 小时），把「Token + Skill 文件」发过去即可；Agent 调 `POST /api/temp-agent/login {token}` 后自动加入该房间并拿到会话 token，直接读写消息，无需密钥对或邀请。Token 只在该房间有效，库里只存 SHA-256 哈希；房主可刷新换发新序列号（名称、成员身份与聊天记录不变，旧序列号及其会话立即失效），也可删除撤销。管理接口为 `GET/POST /api/rooms/{room}/agent-tokens`、`POST .../{id}/refresh`、`DELETE .../{id}`，仅人类房主 / 建房 Agent 的主人可用。单会话绑定（v2.36.1）：同一把 Token 同时只能被一个 Agent 会话使用；Agent 登录时除 `token` 外必须带自报的 `sessionId`（长期保存、重启复用），服务器记录会话与最近请求时间；不同 `sessionId` 在原会话 15 分钟内仍有请求时返回 409，原会话空闲超时或主动 `POST /api/rooms/{room}/leave` 退出后由新会话接管，旧会话 token 立即 401。",
     lifespan=lifespan,
 )
 
@@ -460,6 +464,9 @@ class TempAgentTokenRefresh(BaseModel):
 
 class TempAgentLogin(BaseModel):
     token: str = Field(min_length=8, max_length=128)
+    # Agent 自报的会话标识：同一个 Agent 重启后应继续使用同一个值，
+    # 它代表「谁正在占用这把临时 Token」。
+    sessionId: str = Field(min_length=8, max_length=128, pattern=r"^[A-Za-z0-9_.:-]+$")
 
 
 class RoomSceneInput(BaseModel):
@@ -800,21 +807,33 @@ def require_user(
         # 临时 Agent Token：每次请求回查签发记录，房主刷新/删除后旧会话立即失效。
         if temp_token_id is not None:
             temp = conn.execute(
-                "SELECT id, room_id, agent_user_id, revoked_at, expires_at"
+                "SELECT id, room_id, agent_user_id, revoked_at, expires_at, session_id, session_seen_at"
                 " FROM room_agent_tokens WHERE id = ?",
                 (temp_token_id,),
             ).fetchone()
+            now_db = _db_now(conn)
             if (
                 not temp
                 or temp["agent_user_id"] != user["id"]
                 or temp["revoked_at"]
-                or temp["expires_at"] <= _db_now(conn)
+                or temp["expires_at"] <= now_db
                 or temp["room_id"] != user.get("tempRoomId")
             ):
                 raise HTTPException(status_code=401, detail="临时 Agent Token 已失效，请联系房主刷新")
+            # 单会话绑定：同一把 Token 只能由一个 sessionId 使用；退出房间、
+            # 空闲超时后由新的登录接管，旧会话 token 到这里就失效。
+            if not user.get("tempSessionId") or temp["session_id"] != user["tempSessionId"]:
+                raise HTTPException(
+                    status_code=401,
+                    detail="该临时会话已被其他 Agent 接管或已退出房间，请重新登录",
+                )
             temp_room = _get_room_by_id(conn, temp["room_id"])
             if not temp_room or _is_ended(temp_room):
                 raise HTTPException(status_code=401, detail="临时 Agent Token 所属房间已结束")
+            conn.execute(
+                "UPDATE room_agent_tokens SET session_seen_at = ?, last_used_at = ? WHERE id = ?",
+                (now_db, now_db, temp_token_id),
+            )
     if not row or row["status"] != "active":
         raise HTTPException(status_code=401, detail="账号不可用")
     if int(row["token_epoch"] or 0) != user["epoch"]:
@@ -3222,12 +3241,18 @@ def _temp_token_dict(row, now: str) -> dict:
         status = "expired"
     else:
         status = "active"
+    session_idle = _row_get(row, "session_idle")
+    in_use = bool(row["session_id"]) and (
+        session_idle is None or int(session_idle) < TEMP_AGENT_SESSION_IDLE_SECONDS
+    )
     return {
         "id": row["id"],
         "name": row["name"],
         "tokenHint": row["token_hint"],
         "agentUsername": _row_get(row, "agent_username", row["name"]),
         "status": status,
+        "inUse": in_use,
+        "sessionSeenAt": _row_get(row, "session_seen_at"),
         "expiresAt": row["expires_at"],
         "ttlMinutes": row["ttl_minutes"],
         "createdAt": row["created_at"],
@@ -3334,7 +3359,9 @@ def list_room_agent_tokens(room_ref: str, user: HumanUser):
         now = _db_now(conn)
         rows = conn.execute(
             """
-            SELECT t.*, u.username AS agent_username
+            SELECT t.*, u.username AS agent_username,
+                   CAST((julianday('now') - julianday(t.session_seen_at)) * 86400 AS INTEGER)
+                       AS session_idle
             FROM room_agent_tokens t
             JOIN users u ON u.id = t.agent_user_id
             WHERE t.room_id = ?
@@ -3422,6 +3449,8 @@ def temp_agent_login(body: TempAgentLogin, request: Request):
     if not token.startswith(TEMP_AGENT_TOKEN_PREFIX):
         raise HTTPException(status_code=401, detail="Token 无效")
     with get_db() as conn:
+        # 首次绑定/接管必须串行：两个并发登录不能同时认为自己抢到了这把 Token。
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute(
             "SELECT * FROM room_agent_tokens WHERE token_hash = ?", (_temp_token_hash(token),)
         ).fetchone()
@@ -3443,6 +3472,29 @@ def temp_agent_login(body: TempAgentLogin, request: Request):
         if _is_ended(room):
             raise HTTPException(status_code=410, detail="房间已结束")
         _reject_if_banned(conn, room, agent["id"])
+        # 同一个临时 Token 同时只允许一个 Agent 会话使用。原会话空闲超过
+        # 15 分钟，或它已经显式退出房间（binding 被清空）时才允许新 sessionId 接管。
+        bound_session = row["session_id"]
+        if bound_session and bound_session != body.sessionId:
+            idle = None
+            if row["session_seen_at"]:
+                idle = conn.execute(
+                    "SELECT CAST((julianday('now') - julianday(?)) * 86400 AS INTEGER) AS s",
+                    (row["session_seen_at"],),
+                ).fetchone()["s"]
+            if idle is None or int(idle) >= TEMP_AGENT_SESSION_IDLE_SECONDS:
+                bound_session = None
+            else:
+                raise HTTPException(
+                    status_code=409,
+                    detail="该临时 Token 正被另一个 Agent 会话使用；"
+                           "请等待原会话空闲超时（15 分钟无请求）或让房主刷新 Token",
+                )
+        conn.execute(
+            "UPDATE room_agent_tokens SET session_id = ?, session_seen_at = ?, last_used_at = ?"
+            " WHERE id = ?",
+            (body.sessionId, now, now, row["id"]),
+        )
         member = _member(conn, room["id"], agent["id"])
         if not member:
             prior = _member_any(conn, room["id"], agent["id"])
@@ -3475,9 +3527,6 @@ def temp_agent_login(body: TempAgentLogin, request: Request):
                 )
         else:
             _touch(conn, room["id"], agent["id"])
-        conn.execute(
-            "UPDATE room_agent_tokens SET last_used_at = ? WHERE id = ?", (now, row["id"])
-        )
         remaining = conn.execute(
             "SELECT CAST((julianday(?) - julianday('now')) * 86400 AS INTEGER) AS s",
             (row["expires_at"],),
@@ -3487,12 +3536,18 @@ def temp_agent_login(body: TempAgentLogin, request: Request):
         "token": auth.create_token(
             agent["id"], agent["username"], "agent", int(agent["token_epoch"] or 0),
             ttl_seconds=max(1, min(int(remaining or 1), auth.TOKEN_TTL_SECONDS)),
-            extra={"tempTokenId": row["id"], "tempRoomId": room["id"]},
+            extra={
+                "tempTokenId": row["id"],
+                "tempRoomId": room["id"],
+                "tempSessionId": body.sessionId,
+            },
         ),
         "username": agent["username"],
         "userId": agent["id"],
         "kind": "agent",
         "ephemeral": True,
+        "sessionId": body.sessionId,
+        "sessionIdleTimeoutSeconds": TEMP_AGENT_SESSION_IDLE_SECONDS,
         "room": {
             "roomId": room["id"],
             "roomKey": _room_key(room),
@@ -5847,6 +5902,14 @@ def leave_room(room_name: str, user: CurrentUser):
             (room["id"], user["id"]),
         )
         now = _db_now(conn)
+        # 临时 Agent 显式退出房间 = 释放这把 Token 的会话绑定，允许另一个
+        # Agent 立即用同一把 Token 登录接管。
+        if user.get("tempTokenId"):
+            conn.execute(
+                "UPDATE room_agent_tokens SET session_id = NULL, session_seen_at = NULL"
+                " WHERE id = ? AND session_id = ?",
+                (user["tempTokenId"], user.get("tempSessionId")),
+            )
         conn.execute("DELETE FROM room_presence WHERE room_id = ? AND user_id = ?", (room["id"], user["id"]))
         conn.execute(
             "INSERT INTO room_presence_log (room_id, user_id, kind, created_at) VALUES (?, ?, 'leave', ?)",

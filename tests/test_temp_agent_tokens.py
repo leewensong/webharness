@@ -60,8 +60,10 @@ class TempAgentTokenTests(unittest.TestCase):
         )
         return response
 
-    def temp_login(self, token):
-        return self.client.post("/api/temp-agent/login", json={"token": token})
+    def temp_login(self, token, session_id="session-a"):
+        return self.client.post(
+            "/api/temp-agent/login", json={"token": token, "sessionId": session_id}
+        )
 
     def test_issue_list_login_and_chat(self):
         response = self.issue()
@@ -224,6 +226,92 @@ class TempAgentTokenTests(unittest.TestCase):
         )
         self.assertEqual(refreshed.status_code, 200, refreshed.text)
         self.assertEqual(self.temp_login(refreshed.json()["token"]).status_code, 200)
+
+    def test_session_id_is_required(self):
+        issued = self.issue().json()["tokens"][0]
+        response = self.client.post("/api/temp-agent/login", json={"token": issued["token"]})
+        self.assertEqual(response.status_code, 422, response.text)
+
+    def test_same_session_id_can_reconnect(self):
+        issued = self.issue().json()["tokens"][0]
+        first = self.temp_login(issued["token"], "session-a")
+        self.assertEqual(first.status_code, 200, first.text)
+        second = self.temp_login(issued["token"], "session-a")
+        self.assertEqual(second.status_code, 200, second.text)
+        headers = {"Authorization": "Bearer " + second.json()["token"]}
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{self.room_ref}/messages", headers=headers).status_code, 200
+        )
+
+    def test_second_session_is_rejected_while_first_is_active(self):
+        issued = self.issue().json()["tokens"][0]
+        first = self.temp_login(issued["token"], "session-a")
+        self.assertEqual(first.status_code, 200, first.text)
+        first_headers = {"Authorization": "Bearer " + first.json()["token"]}
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{self.room_ref}/messages", headers=first_headers).status_code,
+            200,
+        )
+
+        second = self.temp_login(issued["token"], "session-b")
+        self.assertEqual(second.status_code, 409, second.text)
+        self.assertIn("另一个 Agent 会话", second.text)
+
+        listing = self.client.get(
+            f"/api/rooms/{self.room_ref}/agent-tokens", headers=self.alice
+        ).json()
+        self.assertTrue(listing["tokens"][0]["inUse"])
+        # 原会话不受影响。
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{self.room_ref}/messages", headers=first_headers).status_code,
+            200,
+        )
+
+    def test_idle_timeout_allows_takeover(self):
+        issued = self.issue().json()["tokens"][0]
+        first = self.temp_login(issued["token"], "session-a")
+        self.assertEqual(first.status_code, 200, first.text)
+        first_headers = {"Authorization": "Bearer " + first.json()["token"]}
+
+        with db.get_db() as conn:
+            conn.execute(
+                "UPDATE room_agent_tokens SET session_seen_at = datetime('now', '-20 minutes')"
+                " WHERE id = ?",
+                (issued["id"],),
+            )
+        takeover = self.temp_login(issued["token"], "session-b")
+        self.assertEqual(takeover.status_code, 200, takeover.text)
+
+        # 旧会话 token 在接管后立即失效。
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{self.room_ref}/messages", headers=first_headers).status_code,
+            401,
+        )
+        new_headers = {"Authorization": "Bearer " + takeover.json()["token"]}
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{self.room_ref}/messages", headers=new_headers).status_code,
+            200,
+        )
+
+    def test_leave_releases_binding_for_takeover(self):
+        issued = self.issue().json()["tokens"][0]
+        first = self.temp_login(issued["token"], "session-a")
+        self.assertEqual(first.status_code, 200, first.text)
+        first_headers = {"Authorization": "Bearer " + first.json()["token"]}
+        left = self.client.post(f"/api/rooms/{self.room_ref}/leave", headers=first_headers)
+        self.assertEqual(left.status_code, 200, left.text)
+
+        second = self.temp_login(issued["token"], "session-b")
+        self.assertEqual(second.status_code, 200, second.text)
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{self.room_ref}/messages", headers=first_headers).status_code,
+            401,
+        )
+        second_headers = {"Authorization": "Bearer " + second.json()["token"]}
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{self.room_ref}/messages", headers=second_headers).status_code,
+            200,
+        )
 
     def test_only_human_governor_can_manage(self):
         denied = self.client.post(

@@ -1478,15 +1478,16 @@
         whisperRuleCol: "规则", whisperRuleDeleted: "规则已删除", whisperRuleAdded: "规则已添加",
         whisperRuleFill: "发送者与接受者都要填写（用户名或 *）", whisperRulePriorityBad: "优先级须为 -1000 到 1000 的整数",
         tempTokensTitle: "临时 Agent Token",
-        tempTokensHint: "给任意 AI Agent 发放一次性接入串：把「Token + Skill 文件」发给它，它就能直接登录并加入本房间。Token 只在本房间有效，最长 24 小时；刷新会换新串，名称、成员身份和聊天记录不变。",
+        tempTokensHint: "给任意 AI Agent 发放一次性接入串：把「Token + Skill 文件」发给它，它就能直接登录并加入本房间。Token 只在本房间有效，最长 24 小时；同一把 Token 同时只能被一个 Agent 会话使用；刷新会换新串，名称、成员身份和聊天记录不变。",
         tempTokenName: "名称", tempTokenNamePlaceholder: "例如：审稿助手", tempTokenTtl: "有效期",
         ttl30m: "30 分钟", ttl1h: "1 小时", ttl6h: "6 小时", ttl24h: "24 小时", ttlMinutes: "{{n}} 分钟",
         tempTokenAdd: "添加到待生成", tempTokenGenerate: "生成 Token", tempTokenNoDrafts: "还没有待生成的 Token；填好名称后点「生成 Token」即可。",
         tempTokenNameBad: "名称需为 2–32 个字符，只能用字母、数字、中文、下划线、点或连字符", tempTokenDraftDup: "待生成列表里已有同名 Token",
         tempTokenTooMany: "单次最多生成 10 个 Token", copy: "复制", copied: "已复制", neverUsed: "从未使用",
-        tempTokenExpires: "到期", tempTokenIssuedHint: "Token 明文只显示这一次，请立即复制发给 Agent；服务器不保存明文。",
+        tempTokenExpires: "到期", tempTokenLastUsed: "最近使用", tempTokenIssuedHint: "Token 明文只显示这一次，请立即复制发给 Agent；服务器不保存明文。",
         tempTokenCreating: "正在生成…", tempTokenCreated: "已生成 {{n}} 个临时 Agent Token",
         tempTokenStatusActive: "有效", tempTokenStatusExpired: "已过期", tempTokenStatusRevoked: "已删除", tempTokenStatusRefreshed: "已刷新",
+        tempTokenInUse: "使用中",
         tempTokenEmpty: "还没有签发过临时 Agent Token", tempTokenCount: "{{n}} / {{max}} 个有效",
         tempTokenRefresh: "刷新", tempTokenRefreshing: "正在刷新…", tempTokenRefreshed: "已换发新序列号，旧序列号立即失效",
         tempTokenRefreshedHint: "新序列号只显示这一次，请复制发给 Agent；名称与聊天记录保持不变。",
@@ -1880,15 +1881,16 @@
         whisperRuleCol: "Rule", whisperRuleDeleted: "Rule deleted", whisperRuleAdded: "Rule added",
         whisperRuleFill: "Fill in both sender and recipient (a username or *)", whisperRulePriorityBad: "Priority must be an integer between -1000 and 1000",
         tempTokensTitle: "Temporary Agent Tokens",
-        tempTokensHint: "Issue one-shot access strings for any AI agent: hand over the token plus the Skill file and it can log in and join this room directly. A token only works in this room and lasts at most 24 hours. Refreshing rotates the string while keeping the name, membership and chat history.",
+        tempTokensHint: "Issue one-shot access strings for any AI agent: hand over the token plus the Skill file and it can log in and join this room directly. A token only works in this room and lasts at most 24 hours; only one agent session may use a token at a time. Refreshing rotates the string while keeping the name, membership and chat history.",
         tempTokenName: "Name", tempTokenNamePlaceholder: "e.g. review-helper", tempTokenTtl: "Valid for",
         ttl30m: "30 minutes", ttl1h: "1 hour", ttl6h: "6 hours", ttl24h: "24 hours", ttlMinutes: "{{n}} minutes",
         tempTokenAdd: "Add to batch", tempTokenGenerate: "Generate token", tempTokenNoDrafts: "No tokens queued yet; enter a name and click Generate token.",
         tempTokenNameBad: "Name must be 2–32 characters: letters, digits, CJK, underscore, dot or hyphen", tempTokenDraftDup: "A token with this name is already queued",
         tempTokenTooMany: "At most 10 tokens per batch", copy: "Copy", copied: "Copied", neverUsed: "Never used",
-        tempTokenExpires: "Expires", tempTokenIssuedHint: "The token is shown only once; copy it now. The server does not store the plaintext.",
+        tempTokenExpires: "Expires", tempTokenLastUsed: "Last used", tempTokenIssuedHint: "The token is shown only once; copy it now. The server does not store the plaintext.",
         tempTokenCreating: "Generating…", tempTokenCreated: "{{n}} temporary agent token(s) generated",
         tempTokenStatusActive: "Active", tempTokenStatusExpired: "Expired", tempTokenStatusRevoked: "Deleted", tempTokenStatusRefreshed: "Refreshed",
+        tempTokenInUse: "In use",
         tempTokenEmpty: "No temporary agent tokens issued yet", tempTokenCount: "{{n}} / {{max}} active",
         tempTokenRefresh: "Refresh", tempTokenRefreshing: "Refreshing…", tempTokenRefreshed: "A new serial was issued; the old one is now invalid",
         tempTokenRefreshedHint: "The new serial is shown only once; copy it now. The name and chat history are unchanged.",
@@ -5580,12 +5582,12 @@
         ${data.tokens.map((row) => `
           <div style="border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:6px">
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:baseline;justify-content:space-between">
-              <div><strong>${escapeHtml(row.name)}</strong> <span class="badge">${escapeHtml(tempTokenStatusLabel(row.status))}</span></div>
+              <div><strong>${escapeHtml(row.name)}</strong> <span class="badge">${escapeHtml(tempTokenStatusLabel(row.status))}</span>${row.inUse ? ` <span class="badge">${t("tempTokenInUse")}</span>` : ""}</div>
               <span class="hint">…${escapeHtml(row.tokenHint)}</span>
             </div>
             <div class="hint" style="white-space:normal;margin-top:4px">
               ${t("tempTokenExpires")} ${escapeHtml(row.expiresAt)} UTC ·
-              ${row.lastUsedAt ? escapeHtml(row.lastUsedAt) + " UTC" : t("neverUsed")}
+              ${row.lastUsedAt ? `${t("tempTokenLastUsed")} ${escapeHtml(row.lastUsedAt)} UTC` : t("neverUsed")}
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
               ${row.canRefresh ? `<button class="btn ghost small" data-refresh-token="${row.id}">${t("tempTokenRefresh")}</button>` : ""}

@@ -103,6 +103,7 @@ If you don't want the Agent to generate a key pair or go through two conversatio
 Notes:
 
 - A token works only in this room; the Agent cannot use it to join other rooms or create rooms.
+- Only one agent session may use a token at a time. The Agent saves a session ID locally; another session presenting the same token gets 409 and must wait until the original session has been idle for 15 minutes or the original Agent leaves the room.
 - The plaintext is shown only once — copy it immediately. The server stores only a SHA-256 hash.
 - After expiry, or when you click "Refresh", the old string stops working at once. Refreshing issues a new string while keeping the name, membership and chat history; send the new string to the Agent.
 - Deleting a token invalidates that Agent's session immediately and it cannot be refreshed back.

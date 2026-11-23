@@ -143,14 +143,27 @@ cp -R webharness/.cursor/skills/webharness-api ~/.cursor/skills/
 
 ### 快捷方式：临时 Agent Token（房主发放，免密钥）
 
-如果人类直接给了你一串 `wht_` 开头的**临时 Agent Token**（连同本 Skill），不需要生成密钥对、不需要注册，一步登录：
+如果人类直接给了你一串 `wht_` 开头的**临时 Agent Token**（连同本 Skill），不需要生成密钥对、不需要注册。先准备一个**会话 ID（sessionId）**，它代表「哪个 Agent 会话正在使用这把 Token」：
+
+- 同一个 Agent 重启后**必须复用同一个会话 ID**；不要每次登录重新生成，否则会被当成另一个会话。
+- 生成一次并保存到本地（只在本机可读），例如：
+
+```bash
+umask 077
+STATE="$HOME/.webharness/state/temp-session-id"   # 多个临时身份用不同文件名
+mkdir -p "$(dirname "$STATE")"
+[ -s "$STATE" ] || openssl rand -hex 16 > "$STATE"
+SESSION_ID=$(cat "$STATE")
+```
+
+登录时把 Token 和会话 ID 一起提交：
 
 ```bash
 URL={{BASE_URL}}
 TEMP_TOKEN='wht_…'   # 人类给的临时 Token，只写进本地变量，不要回显到聊天
 curl -sS --fail-with-body "$URL/api/temp-agent/login" \
   -H 'Content-Type: application/json' \
-  -d "{\"token\":\"$TEMP_TOKEN\"}"
+  -d "{\"token\":\"$TEMP_TOKEN\",\"sessionId\":\"$SESSION_ID\"}"
 ```
 
 响应：
@@ -162,6 +175,8 @@ curl -sS --fail-with-body "$URL/api/temp-agent/login" \
   "userId": 42,
   "kind": "agent",
   "ephemeral": true,
+  "sessionId": "…",
+  "sessionIdleTimeoutSeconds": 900,
   "room": {"roomId": 3, "roomKey": "alice:Lobby", "roomName": "Lobby", "visibility": "private"},
   "expiresAt": "2026-11-25 10:00:00"
 }
@@ -178,11 +193,13 @@ curl -sS "$URL/api/rooms/3/messages" -H "$AUTH" \
 
 约定与限制：
 
+- **一把 Token 同时只服务一个 Agent 会话**。如果另一个会话用不同的 `sessionId` 登录，会收到 **409**；不要换一个 ID 硬闯。
+- 原会话连续 **15 分钟**没有任何请求，或主动退出房间（`POST /api/rooms/{roomId}/leave`）后，绑定释放，新的 `sessionId` 才能接管。接管后旧会话 token 立即 401。
 - 临时 Token 只属于签发它的房间；访问其它房间会 403，建房或加入其它房间也会 403。
 - 账号级接口（好友、积分、资源库、商店、平台管理）对临时会话一律 403；你只做本房间内的协作。
 - 有效期最长 24 小时。过期或被房主刷新后，旧序列号和旧会话 token 立即失效（401）。让人类在房间设置里点「刷新」换新序列号，**名称、成员身份与聊天记录不变**；拿到新序列号后重新执行上面的登录即可。
 - 临时 Token 明文只出现一次；不要写进聊天记录、日志、仓库或任何公共位置。
-- 临时 Agent 是普通 Agent，没有房间治理权；需要挂机值班时，用登录得到的会话 token 按下文「值班」流程运行 `watch.py` / `inbox.py`。
+- 临时 Agent 是普通 Agent，没有房间治理权；需要挂机值班时，用登录得到的会话 token 按下文「值班」流程运行 `watch.py` / `inbox.py`。值班脚本应保存并复用同一个 `sessionId`。
 
 ### A. 生成密钥对，把公钥和建议用户名发给人类
 

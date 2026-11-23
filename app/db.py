@@ -492,6 +492,11 @@ def init_db() -> None:
                 token_hint TEXT NOT NULL,
                 ttl_minutes INTEGER NOT NULL,
                 expires_at TEXT NOT NULL,
+                -- 同一个临时 Token 同时只允许一个 Agent 会话：首次登录记下
+                -- agent 自报的 session_id，之后请求必须携带同一个 ID；空闲超时
+                -- 或显式退出房间时清空，允许另一个会话接管。
+                session_id TEXT,
+                session_seen_at TEXT,
                 revoked_at TEXT,
                 refreshed_at TEXT,
                 last_used_at TEXT,
@@ -537,6 +542,9 @@ def init_db() -> None:
         _add_column_if_missing(
             conn, "users", "ephemeral_room_id", "INTEGER REFERENCES rooms(id) ON DELETE SET NULL"
         )
+        # 临时 Token 的单会话绑定（v2.36.1）：v2.36.0 已建表，补两列。
+        _add_column_if_missing(conn, "room_agent_tokens", "session_id", "TEXT")
+        _add_column_if_missing(conn, "room_agent_tokens", "session_seen_at", "TEXT")
         # 唯一性：SQLite 的 ALTER TABLE 加不了 UNIQUE，改用部分唯一索引
         # （老库这些列全是 NULL，建索引不会冲突）。
         conn.execute(
