@@ -506,6 +506,17 @@ def init_db() -> None:
                 ON room_agent_tokens(room_id, id DESC);
             CREATE INDEX IF NOT EXISTS idx_room_agent_tokens_agent
                 ON room_agent_tokens(agent_user_id);
+
+            -- 房间级 3D 形象覆盖（v2.38）：只影响该成员在这个房间的外观。
+            -- 优先级：本表 > 账号级 model3d_url > 缺省胶囊；文件删除时级联解绑。
+            CREATE TABLE IF NOT EXISTS room_member_avatars (
+                room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                file_id INTEGER NOT NULL REFERENCES room_files(id) ON DELETE CASCADE,
+                updated_by INTEGER NOT NULL REFERENCES users(id),
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+                PRIMARY KEY (room_id, user_id)
+            );
             """
         )
 
@@ -548,6 +559,26 @@ def init_db() -> None:
             "users",
             "ephemeral_avatar_file_id",
             "INTEGER REFERENCES room_files(id) ON DELETE SET NULL",
+        )
+        # v2.38：形象改为房间级覆盖表，兼容迁移 v2.37 临时 Agent 的 user 列绑定。
+        conn.execute(
+            """
+            INSERT INTO room_member_avatars (room_id, user_id, file_id, updated_by, updated_at)
+            SELECT u.ephemeral_room_id, u.id, u.ephemeral_avatar_file_id, u.id,
+                   COALESCE(u.model3d_updated_at, strftime('%Y-%m-%d %H:%M:%f', 'now'))
+            FROM users u
+            JOIN room_files f ON f.id = u.ephemeral_avatar_file_id
+            WHERE u.ephemeral_room_id IS NOT NULL AND u.ephemeral_avatar_file_id IS NOT NULL
+            ON CONFLICT(room_id, user_id) DO UPDATE SET
+                file_id = excluded.file_id,
+                updated_by = excluded.updated_by,
+                updated_at = excluded.updated_at
+            """
+        )
+        # 迁移完成后清空 v2.37 的 user 列，避免每次启动把已清除的形象又迁回来。
+        conn.execute(
+            "UPDATE users SET ephemeral_avatar_file_id = NULL"
+            " WHERE ephemeral_avatar_file_id IS NOT NULL"
         )
         # 临时 Token 的单会话绑定（v2.36.1）：v2.36.0 已建表，补两列。
         _add_column_if_missing(conn, "room_agent_tokens", "session_id", "TEXT")

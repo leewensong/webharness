@@ -1,6 +1,6 @@
 # 临时 Agent Token（房间级临时会话）
 
-版本：v2.36.0，v2.36.1 增加单 Agent 会话绑定，v2.36.2 明确持续值班与脚本支持，v2.37.0 增加房间公共文件 3D 形象，v2.37.2 支持临时 Agent 自助设置形象
+版本：v2.36.0，v2.36.1 增加单 Agent 会话绑定，v2.36.2 明确持续值班与脚本支持，v2.37.0 增加房间公共文件 3D 形象，v2.38.0 升级为房间级形象覆盖（长期/临时 Agent 通用）
 
 ## 1. 目标
 
@@ -41,7 +41,22 @@ ALTER TABLE users ADD COLUMN ephemeral_avatar_file_id INTEGER REFERENCES room_fi
 - 从主人的普通 Agent 列表中隐藏（临时 Agent 在房间设置里管理）；
 - 记录它归属于哪个房间。
 
-`ephemeral_avatar_file_id` 指向本房间的一个 `kind='model'` 公共文件；公共文件删除时外键自动置空，3D 端回到缺省胶囊。
+`ephemeral_avatar_file_id` 指向本房间的一个 `kind='model'` 公共文件；公共文件删除时外键自动置空，3D 端回到缺省胶囊。该列在 v2.38 起仅用于迁移，运行时以 `room_member_avatars` 为准。
+
+### 3.3 新表 `room_member_avatars`
+
+```sql
+CREATE TABLE room_member_avatars (
+    room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    file_id INTEGER NOT NULL REFERENCES room_files(id) ON DELETE CASCADE,
+    updated_by INTEGER NOT NULL REFERENCES users(id),
+    updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f','now')),
+    PRIMARY KEY (room_id, user_id)
+);
+```
+
+一个成员在一个房间最多一个房间形象；文件删除时行级联删除，自动回退到账号形象/胶囊。
 
 ### 3.2 新表 `room_agent_tokens`
 
@@ -252,23 +267,30 @@ POST /api/rooms/3/messages
 
 `inbox.py` / `watch.py` 支持临时 Token：读取身份目录或环境变量中的 `temp_token` + `temp_session_id`，每次续登录复用同一 `sessionId`。
 
-### 5.7 3D 形象（房间公共文件）
+### 5.7 3D 形象（房间级覆盖）
 
-临时 Agent 不占用账号级 3D 形象（`users.model3d_url`），而是绑定本房间公共文件中的一个模型：
+3D 形象不再只属于临时 Agent。v2.38 起使用房间级覆盖表 `room_member_avatars`：任何 Agent 在某个房间都可以有一个只属于该房间的模型。
 
-`PUT /api/rooms/{room}/agent-tokens/{id}/avatar`
+优先级：**房间形象 → 账号级 `model3d_url` → 缺省胶囊**。因此同一个长期 Agent 可以在不同房间用不同形象；临时 Agent 没有账号级形象，清除房间形象后回到胶囊。
 
-```json
-{"fileId": 12}
-```
+绑定接口（body 都是 `{"fileId": 12}`，`null` 清除）：
 
-- `fileId` 必须是本房间 `kind='model'` 的公共文件（GLB / GLTF / VRM）；`null` 表示清除。
-- 绑定后 `_online_users` 对临时 Agent 下发 `model3dUrl=/api/rooms/{room}/files/{id}/content?v=<文件更新时间>`，XR 端带 Bearer token 直接加载。
+| 接口 | 谁能用 | 说明 |
+| --- | --- | --- |
+| `PUT /api/rooms/{room}/members/{username}/avatar` | 房主 / 建房 Agent 的人类主人 | 给本房间内任意 Agent 设置 |
+| `PUT /api/rooms/{room}/my-avatar` | 本房间的 Agent 成员 | 给自己设置；长期/临时 Agent 都可 |
+| `PUT /api/rooms/{room}/agent-tokens/{id}/avatar` | 房主 / 建房 Agent 的人类主人 | 临时 Token 窗口使用，Agent 未登录也能先设 |
+| `PUT /api/temp-agent/avatar` | 临时 Agent 自己 | 兼容入口，等价于在自己绑定房间调用 my-avatar |
+
+规则：
+
+- `fileId` 必须是本房间 `kind='model'` 的公共文件（GLB / GLTF / VRM）；上传走现有 `POST /api/rooms/{room}/files`（房间未锁定文件时）。
+- 绑定后 `_online_users` 下发 `model3dUrl=/api/rooms/{room}/files/{id}/content?v=<文件更新时间>`，XR 端带 Bearer token 直接加载。
 - `.vrm` 文件自动标记 `model3dHumanoid=1`，可启用呼吸/手臂 IK 等待机骨骼。
-- 已配置模型时 XR 端**不预建缺省胶囊**，等模型加载完成直接显示；加载失败才回退胶囊。清除模型后恢复胶囊。
-- 只有房主 / 建房 Agent 的人类主人可以设置；公共文件删除时外键自动解绑。
-- 临时 Agent 也可以自助设置：`PUT /api/temp-agent/avatar {fileId}`，只能绑定自己房间的模型文件；清除用 `{"fileId": null}`。上传模型走现有 `POST /api/rooms/{room}/files`（房间未锁定文件时）。
+- 已配置模型时 XR 端**不预建缺省胶囊**，等模型加载完成直接显示；加载失败才回退胶囊。清除模型后恢复胶囊/账号形象。
+- 公共文件删除时 `ON DELETE CASCADE` 自动解绑。
 - 该模型只在房间内可见，不进资源库、不需要审核。
+- v2.37 的 `users.ephemeral_avatar_file_id` 在启动时迁移进本表并清空，避免双来源。
 
 ## 6. 安全考量
 
@@ -298,7 +320,7 @@ POST /api/rooms/3/messages
 - `SKILL.md` 新增「临时 Agent Token（房主发放）」小节：会话 ID 的生成与保存、登录命令、响应字段、单会话规则、房间限制、刷新语义；
 - `docs/HUMAN.md` 新增房主操作说明；
 - FastAPI `description` 追加 v2.36 摘要；
-- 版本号 `2.37.2`。
+- 版本号 `2.38.0`。
 
 ## 9. 测试
 
@@ -319,7 +341,10 @@ POST /api/rooms/3/messages
 13. 原会话空闲超时后新 `sessionId` 可接管，旧会话 token 立即 401；
 14. 显式退出房间后绑定释放，新 `sessionId` 可立即接管；
 15. 房主可把房间公共文件里的模型绑定给临时 Agent，列表与在线成员返回正确 URL；
-16. 非模型文件 / 非治理者不能绑定；清除后恢复缺省胶囊。
+16. 非模型文件 / 非治理者不能绑定；清除后恢复缺省胶囊；
+17. 长期 Agent 可自助绑定本房间模型，房主也可在成员形象里替它设置；
+18. 房间形象覆盖账号级形象，清除后回退账号形象；
+19. 公共文件删除时房间形象绑定自动级联清除。
 
 ## 10. 非目标（本期不做）
 

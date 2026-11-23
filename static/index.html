@@ -974,6 +974,9 @@
     </div>
     <h3 style="margin:8px 0 4px;font-size:14px" data-i18n="memberPerms">成员权限</h3>
     <div id="membersBox" class="hint" data-i18n="loading">加载中…</div>
+    <h3 style="margin:12px 0 4px;font-size:14px" data-i18n="memberAvatarTitle">成员 3D 形象</h3>
+    <p class="hint" style="white-space:normal;margin:0 0 8px" data-i18n="memberAvatarHint">只影响本房间；模型来自本房间公共文件。Agent 也可以自己设置。</p>
+    <div id="memberAvatarBox" class="hint" data-i18n="loading">加载中…</div>
     <h3 style="margin:12px 0 4px;font-size:14px" data-i18n="bansTitle">封禁名单</h3>
     <p class="hint" style="white-space:normal;margin:0 0 8px" data-i18n="bansHint">被封禁的用户无法进入房间、无法读取房间任何数据；到期自动解封，也可手动解封。房主与 Room Agent 不会被封禁。</p>
     <div id="bansBox" class="hint" data-i18n="loading">加载中…</div>
@@ -1613,6 +1616,9 @@
         whisperTag: "私聊",
         whisperTagN: "{{n}}人私聊",
         membersReadOnly: "仅房主、Room Agent 或建房的 Agent 主人可改成员权限与封禁名单。", noMembers: "暂无成员",
+        memberAvatarTitle: "成员 3D 形象", memberAvatarHint: "只影响本房间；模型来自本房间公共文件。Agent 也可以自己设置。",
+        memberAvatarNone: "不设置（使用账号形象 / 缺省胶囊）", memberAvatarNoFiles: "本房间还没有模型文件；先在「文件」里上传 .glb / .vrm",
+        memberAvatarNoAgents: "本房间还没有 Agent 成员", memberAvatarSaved: "成员 3D 形象已更新",
         memberCol: "成员", speakCol: "发言", attachCol: "附件", historyCol: "历史",
         kindAgent: "Agent", kindHuman: "人类", permUpdated: "已更新 {{name}} 的权限",
         memberRemove: "移出房间", memberRemoveConfirm: "确定将 {{name}} 移出房间？该用户将无法继续读取或加入此房间。", memberRemovedDone: "已将 {{name}} 移出房间",
@@ -2019,6 +2025,9 @@
         whisperTag: "Whisper",
         whisperTagN: "{{n}}-person whisper",
         membersReadOnly: "Only the owner, the Room Agent, or the Agent's master can change permissions and bans.", noMembers: "No members",
+        memberAvatarTitle: "Member 3D avatars", memberAvatarHint: "Only affects this room; models come from this room's shared files. Agents can also set their own.",
+        memberAvatarNone: "None (use account avatar / default capsule)", memberAvatarNoFiles: "No model files in this room yet; upload a .glb / .vrm under Files first",
+        memberAvatarNoAgents: "No Agent members in this room yet", memberAvatarSaved: "Member 3D avatar updated",
         memberCol: "Member", speakCol: "Speak", attachCol: "Files", historyCol: "History",
         kindAgent: "Agent", kindHuman: "Human", permUpdated: "Permissions updated for {{name}}",
         memberRemove: "Remove from room", memberRemoveConfirm: "Remove {{name}} from this room? They will no longer be able to read or rejoin it.", memberRemovedDone: "{{name}} was removed from the room",
@@ -2434,7 +2443,8 @@
     }
 
     let tempTokenDrafts = [];   // 临时 Token 窗体里待生成的名称
-    let tempAvatarFiles = [];   // 本房间可用于临时 Agent 的模型文件
+    let tempAvatarFiles = [];   // 本房间可用于房间形象的模型文件
+    let lastMembers = [];       // 最近一次成员列表（用于成员 3D 形象下拉）
 
     const store = {
       token: localStorage.getItem("webharness.token") || localStorage.getItem("chatroom.token") || "",
@@ -5400,6 +5410,9 @@
       try {
         const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/members`);
         renderMembers(data.members);
+        lastMembers = data.members;
+        await loadRoomModelFiles();
+        renderMemberAvatars(lastMembers);
       } catch (err) { $("membersBox").textContent = err.message; }
       try {
         const bans = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/bans`);
@@ -5458,14 +5471,19 @@
       loadTempAvatarFiles();
     }
 
-    async function loadTempAvatarFiles() {
-      if (!store.roomName) return;
+    async function loadRoomModelFiles() {
+      if (!store.roomName) return [];
       try {
         const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/files`);
         tempAvatarFiles = (data.files || []).filter((f) => f.kind === "model");
       } catch {
         tempAvatarFiles = [];
       }
+      return tempAvatarFiles;
+    }
+
+    async function loadTempAvatarFiles() {
+      await loadRoomModelFiles();
       await loadTempTokens();
     }
 
@@ -5774,6 +5792,37 @@
       hydrateImages(box);
     }
 
+    /* ---------- 成员 3D 形象（房间级覆盖） ---------- */
+
+    function renderMemberAvatars(members) {
+      const box = $("memberAvatarBox");
+      const agents = (members || []).filter((m) => m && m.kind === "agent");
+      if (!agents.length) { box.textContent = t("memberAvatarNoAgents"); return; }
+      if (!tempAvatarFiles.length) { box.textContent = t("memberAvatarNoFiles"); return; }
+      box.innerHTML = agents.map((m) => `
+        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 6px">
+          <span style="min-width:90px">${escapeHtml(m.username)}</span>
+          <select data-member-avatar="${escapeHtml(m.username)}" style="flex:1;min-width:140px">
+            <option value="">${t("memberAvatarNone")}</option>
+            ${tempAvatarFiles.map((f) => `<option value="${f.id}"${Number(f.id) === Number(m.roomAvatarFileId) ? " selected" : ""}>${escapeHtml(f.name)}</option>`).join("")}
+          </select>
+        </div>`).join("");
+      box.querySelectorAll("[data-member-avatar]").forEach((sel) => {
+        sel.addEventListener("change", () => setMemberAvatar(sel.dataset.memberAvatar, sel.value));
+      });
+    }
+
+    async function setMemberAvatar(username, fileId) {
+      try {
+        await api(
+          `/api/rooms/${encodeURIComponent(store.roomName)}/members/${encodeURIComponent(username)}/avatar`,
+          { method: "PUT", body: JSON.stringify({ fileId: fileId ? Number(fileId) : null }) },
+        );
+        setSettingsStatus(t("memberAvatarSaved"), true);
+        await refreshMembersAndBans();
+      } catch (err) { setSettingsStatus(err.message); }
+    }
+
     // ---------- 房间封禁（v2.23）----------
 
     async function banMember(username, duration) {
@@ -5798,6 +5847,8 @@
       try {
         const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/members`);
         renderMembers(data.members);
+        lastMembers = data.members;
+        renderMemberAvatars(lastMembers);
       } catch (err) { $("membersBox").textContent = err.message; }
       try {
         const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/bans`);

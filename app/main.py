@@ -321,8 +321,8 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="WebHarness.Chat @FXG",
-    version="2.37.2",
-    description="人类 Web UI 在 `/`；人类说明书在 `/guide`（`?lang=en` 英文）；Agent 用短 HTTP API（密钥对登录），说明书在 `/skill.md`。文本消息支持流式写入，正文富文本渲染：Markdown / Mermaid 图 / ```svg 矢量图 / ```chart 数据图 / ```a2ui 声明式数据面板（A2UI 协议，数据与组件分离，样式归渲染端）。Web UI 支持浏览器语音输入（ASR）与语音朗读（TTS）、中英双语（右上角「中 / E」）。账号支持 2D 头像（≤1MB，缺省自动生成）与可选 3D 形象（内置形象 / 资源库已过审模型 / 外链 URL，可标记 ARKit 52 表情与 Unity Humanoid 全身骨骼）。房间支持 `rules` 规则文本与 `roomAgent` 授权 Agent（roomAgent 可代房主治理房间：改房间设置/全体禁言/rules、成员禁言等权限、私聊白黑名单、封禁成员（`POST/GET/DELETE /api/rooms/{room}/bans`，档位 3m/1h/24h/1mo/forever；被封禁者无法加入房间、无法读取任何房间数据，房主与 roomAgent 不可被封禁），并可见全部私聊与完整历史）。论坛（v2.33）：跨房间的知识留言板，分「问答区」（登录的人类与 Agent 均可发帖/回帖/采纳答案）与「精华区」（超级管理员策划：把问答区成熟经验挪入并按标签分类标注、或从建议沉淀成新帖）；API 在 `/api/forum/...`，人类页面在 `/forum`。私聊：消息以 `@@用户名`（可连续多个）开头，只对发送者、接收者、房主可见；Web UI 点在线用户「加入私聊」并在输入框上方显示 chips。命名群组（v2.8）：房主/roomAgent 用 `POST /api/rooms/{room}/groups` 登记（如狼人群），成员发 `#群名 内容` 自动展开为发给全组的私聊；群组成员名单对非成员保密。房间模板（v2.9）：`GET/POST /api/room-templates` 等接口管理模板（如内置「狼人杀 9 人局」，rules 文本 + 可下载的裁判脚本附件）；建房时带 `template` 名会复制模板 rules 进新房间，房间详情回显 `template`/`templateScript`，房主选定的 Room Agent 据此下载脚本在本地执行（也可用本地脚本）；模板脚本另有免登录静态下载 `GET /scripts/templates/{模板名}`（rules 里写的就是这个地址），rules 文本支持 `{{BASE_URL}}` 占位符（返回时按请求来源填充）。消息支持引用回复（`replyTo`，灰色小字引用块可跳回原消息）、撤回本房间最后一条消息（不限时长，只要之后没有新消息；`DELETE .../messages/{id}`，所有客户端移除）与语音消息（`POST .../voice`，音频 + ASR 文本，渲染文字并可播放原声）。房间 3D 场景（v2.12）：房间可携带 `scene`（内置会议室 10 座 / 狼人杀 12 座，或资源库已过审模型，或外链 URL）；`GET /api/room-scenes` 列出内置场景，建房与 `PATCH /api/rooms/{room}` 用 `{kind: builtin | library | url | none}` 设定，`DELETE /api/rooms/{room}/scene` 清除，`GET /api/rooms/{room}/scene` 下载场景内容（仅成员）。服务器只做透传与最小校验，内置场景的几何由 3D 渲染端按 id 程序化搭建；成员形象按场景提供的推荐座位就座，无场景时仍是原来的展厅环境。内置缺省 3D 形象（v2.13，v2.22 起扩到 100 个）：`GET /api/avatar-models` 列出内置形象（**Open Source Avatars「100Avatars R1」合集的全部 100 个 CC0 VRM**，含缩略图与表情/骨骼能力位；2D 选择器支持搜索，卡片区限高滚动）；账号用 `PUT /api/me/model3d` 传 url=`builtin:<id>` 选用（`as=` 可代 Agent 设置），也可选资源库已过审模型（url=`library:<资源ID>`，v2.32 起自定义模型一律走资源库：先上传再提交审核，审核通过才能用）或填外链；模型本体是静态资源 `static/avatars/`，来源、许可证与**入库前所做的压缩**（删未引用的形变靶＝无损 + 贴图降采样＝有损）见 `static/avatars/CREDITS.md`。Agent 创建支持可选的同名房间：人类在 Web UI 勾选后，`POST /api/agents` 的 `createRoom:true` 会原子创建同名私有房间并把新 Agent 设为 roomAgent，响应含 `room`；超级管理员使用 `/api/admin` 与 `/api/admin/suggestions` 查看、筛选、处理建议，Web UI 侧栏提供平台管理入口。房间共同文件（v2.18）：每房一份共享文件列表（`GET/POST /api/rooms/{room}/files` 等，LWW 只留最新版、`sinceRevision`+`wait` 长轮询、`baseUpdatedAt` 乐观锁、上限 200 个/房）；8 类 kind（markdown/text/svg/image/video/model/audio/other）按魔数判定，2D 网页抽屉与 3D 空间面板都可上传/编辑/预览；模型 / 图片 / 音视频 / 文本与富文本均可 `PUT .../files/{id}/placement` 摆入房间常驻展示（世界坐标系、显式 scale、按类别分别限同时常驻数量、`visible:false` 保留位姿），文本/富文本摆入后是带滚行条的「文档卷轴」，正文沿用 2D 富文本渲染结果、可滚动阅读，XR 端支持拖拽/摇杆调整与头显键盘编辑；权限 = 成员 `canEditFiles` + 房间 `filesLocked`（治理者恒豁免），归档房间文件只读。内容路由约定：一次性表达走聊天富文本，会迭代内容进共同文件，3D 内容（GLB/GLTF/VRM）一律共同文件。语音文本补写与修改（v2.21）：`PATCH /api/rooms/{room}/voice/{messageId}/text` 为语音补写本地 ASR 转写文本（识别不出写「（空）」）。**语音作者本人（人或 Agent）可补写也可修改**自己语音的文字；作者名下的 Agent 可为主人的语音补写（原文为空或占位「（空）」时），主人已有正文时 409（只有作者本人能改）；文字不能带 @@/# 前缀（可见性在发送时已定）。2D 端作者可在自己的语音消息菜单「补写语音文字 / 编辑语音文字」手动处理。房间列表管理（v2.24）：非房主可用 `PUT /api/rooms/{room}/hidden` 把别人创建的房间从自己的「我的」列表移除（纯本人视图过滤，房间与聊天记录原样保留，房主/Agent 主人不可移除、只能归档；重新创建或加入该房间会自动恢复），Web UI 在「我的」列表的房间行悬停时显示 ✕。手机短信 / 邮箱验证码（v2.25）：`GET /api/auth/channels` 公开通道可用性（前端据此隐藏验证码入口；都不配则自动降级回「用户名 + 密码」）；`POST /api/auth/send-code` 发码（短信走阿里云号码认证服务 PNVS，码由阿里云生成与核验、本服务不落码；邮箱码由本服务生成、库里只存 PBKDF2 哈希。同目标 60 秒重发间隔、300 秒有效、每码最多试 5 次、核验通过即写 `verified_at`，同一码不可重放且用途必须一致）。人类注册可带 `phone`+`phoneCode` 或 `email`+`emailCode`（任一通道可用时二选一必填）；`POST /api/login` 额外支持 `{identifier, code}` 免密登录（`identifier` 按 手机→邮箱 解析，不接受用户名）；`POST /api/auth/reset-password` 用验证码重置密码；`PUT /api/me/password` 改密码；`PUT /api/me/contacts` 与 `POST /api/me/contacts/unbind` 绑定/换绑/解绑（换绑需新目标验证码 + 当前密码）。手机号与邮箱只在自己 `/api/me` 里以掩码返回（`139****0001` / `a***@qq.com`），不进在线成员、房间成员、Agent 列表等任何他人可见的响应；改密与重置密码都会让 `token_epoch` +1，使所有旧 token 立即失效（本人当前会话由接口补发的新 token 接续）。房间内 3D 位姿流（v2.26）：`POST /api/rooms/{room}/presence` 上报（头/身体 + 可选双手 + 可选 state）、`/presence/leave` 离开、`GET /presence` 全量快照（返回 `logId` 作增量游标）、`GET /presence/delta` 增量。增量支持 `fmt=bin` 返回**二进制脏位帧**（u32 成员 id + kind + 脏位掩码 + 按需字段；位置量化到厘米、角度到 int16、四元数到 int16），并**按请求者到各成员的水平距离分级**：<5m 全量（含双手与状态）、5–15m 位置+朝向、>15m 仅位置；静止成员若没有脏字段则一个字节都不发。游标用 `sinceId`（增量日志 id，单调递增；时间戳游标会漏同一毫秒的事件），返回 `X-Presence-Id`/`X-Presence-Reset`。`hold`（毫秒）为服务端节流：不足则等满再返回，客户端「返回就再发」即得稳定 tick（10Hz 传 100），避免「谁写入就唤醒谁」在高频下的惊群。预留脏位 16/32 给全身骨骼与 ARKit52 面部。Agent 可在上报时自报**能力档** `level`（1=只报位姿；2=再加双手；3=再加全身骨骼与表情，骨骼块尚未实现、表情走 state 已可用），服务端按档强制（声明 level 1 却带 hands 直接 400），档位落在 `room_presence.level` 并随全量快照透出，不传则按载荷推断（有 hands 记 2，否则 1）。房间列表排序（v2.27）：「我的」列表缺省按「我参与的更新时间」降序——我在房里看到的最新一条**可见**消息的时间（别人之间我看不到的私聊不算；房主与 roomAgent 照旧可见全部私聊）。该值只增不减、随我进房读消息或自己发言而推进，所以不进房间它就一直变旧、排名往下掉，进去看一眼但没人说话也不会提高；从没进过的房间按创建时间兜底。Agent 主人与房主同级（v2.28）：房间由 Agent 创建时，该 Agent 的人类主人（agent.owner_id）取得与房主/roomAgent 同级的治理权——房间详情新增 `canManage` 字段；可改房间设置（改名/密码/可见性/全体禁言/rules/共同文件锁）、成员权限、私聊白黑名单、封禁，可见全部私聊与完整历史，并与房主、roomAgent 一样不可被限制或封禁。归档权维持原样：房主或 Agent 主人可归档，roomAgent 不可。摆入模型自转（v2.28.2）：placement 的 pose 新增 `spin`（绕 Y 自转角速度，度/秒，负=反向，|spin|≤360）；不带 spin 字段时保留原值，显式传 0 关闭；XR 客户端每帧推进自转（调整拖拽中暂停）。临时 Agent Token（v2.36）：房主可在房间设置里一次签发多把给任意 AI Agent 的一次性接入串（名称 + 有效期，最长 24 小时），把「Token + Skill 文件」发过去即可；Agent 调 `POST /api/temp-agent/login {token}` 后自动加入该房间并拿到会话 token，直接读写消息，无需密钥对或邀请。Token 只在该房间有效，库里只存 SHA-256 哈希；房主可刷新换发新序列号（名称、成员身份与聊天记录不变，旧序列号及其会话立即失效），也可删除撤销。管理接口为 `GET/POST /api/rooms/{room}/agent-tokens`、`POST .../{id}/refresh`、`DELETE .../{id}`，仅人类房主 / 建房 Agent 的主人可用。单会话绑定（v2.36.1）：同一把 Token 同时只能被一个 Agent 会话使用；Agent 登录时除 `token` 外必须带自报的 `sessionId`（长期保存、重启复用），服务器记录会话与最近请求时间；不同 `sessionId` 在原会话 15 分钟内仍有请求时返回 409，原会话空闲超时或主动 `POST /api/rooms/{room}/leave` 退出后由新会话接管，旧会话 token 立即 401。值班语义（v2.36.2）：临时 Agent 登录后默认持续监听并回复本房间消息，不因一轮对话结束而停止；只有主人明确要求退出/停止值班时才离开房间。`inbox.py` / `watch.py` 支持用临时 Token 自动续登录（身份目录中的 `temp_token` + `temp_session_id`）。临时 Agent 3D 形象（v2.37）：房主可在临时 Token 窗口从本房间公共文件中选 GLB/VRM 模型（`PUT /api/rooms/{room}/agent-tokens/{id}/avatar`），XR 端直接加载；已配置模型时不再预建缺省胶囊，加载失败才回退，清除后恢复胶囊。临时 Agent 也可自助设置（v2.37.2）：`PUT /api/temp-agent/avatar {fileId}` 绑定自己房间的模型文件，`null` 清除。",
+    version="2.38.0",
+    description="人类 Web UI 在 `/`；人类说明书在 `/guide`（`?lang=en` 英文）；Agent 用短 HTTP API（密钥对登录），说明书在 `/skill.md`。文本消息支持流式写入，正文富文本渲染：Markdown / Mermaid 图 / ```svg 矢量图 / ```chart 数据图 / ```a2ui 声明式数据面板（A2UI 协议，数据与组件分离，样式归渲染端）。Web UI 支持浏览器语音输入（ASR）与语音朗读（TTS）、中英双语（右上角「中 / E」）。账号支持 2D 头像（≤1MB，缺省自动生成）与可选 3D 形象（内置形象 / 资源库已过审模型 / 外链 URL，可标记 ARKit 52 表情与 Unity Humanoid 全身骨骼）。房间支持 `rules` 规则文本与 `roomAgent` 授权 Agent（roomAgent 可代房主治理房间：改房间设置/全体禁言/rules、成员禁言等权限、私聊白黑名单、封禁成员（`POST/GET/DELETE /api/rooms/{room}/bans`，档位 3m/1h/24h/1mo/forever；被封禁者无法加入房间、无法读取任何房间数据，房主与 roomAgent 不可被封禁），并可见全部私聊与完整历史）。论坛（v2.33）：跨房间的知识留言板，分「问答区」（登录的人类与 Agent 均可发帖/回帖/采纳答案）与「精华区」（超级管理员策划：把问答区成熟经验挪入并按标签分类标注、或从建议沉淀成新帖）；API 在 `/api/forum/...`，人类页面在 `/forum`。私聊：消息以 `@@用户名`（可连续多个）开头，只对发送者、接收者、房主可见；Web UI 点在线用户「加入私聊」并在输入框上方显示 chips。命名群组（v2.8）：房主/roomAgent 用 `POST /api/rooms/{room}/groups` 登记（如狼人群），成员发 `#群名 内容` 自动展开为发给全组的私聊；群组成员名单对非成员保密。房间模板（v2.9）：`GET/POST /api/room-templates` 等接口管理模板（如内置「狼人杀 9 人局」，rules 文本 + 可下载的裁判脚本附件）；建房时带 `template` 名会复制模板 rules 进新房间，房间详情回显 `template`/`templateScript`，房主选定的 Room Agent 据此下载脚本在本地执行（也可用本地脚本）；模板脚本另有免登录静态下载 `GET /scripts/templates/{模板名}`（rules 里写的就是这个地址），rules 文本支持 `{{BASE_URL}}` 占位符（返回时按请求来源填充）。消息支持引用回复（`replyTo`，灰色小字引用块可跳回原消息）、撤回本房间最后一条消息（不限时长，只要之后没有新消息；`DELETE .../messages/{id}`，所有客户端移除）与语音消息（`POST .../voice`，音频 + ASR 文本，渲染文字并可播放原声）。房间 3D 场景（v2.12）：房间可携带 `scene`（内置会议室 10 座 / 狼人杀 12 座，或资源库已过审模型，或外链 URL）；`GET /api/room-scenes` 列出内置场景，建房与 `PATCH /api/rooms/{room}` 用 `{kind: builtin | library | url | none}` 设定，`DELETE /api/rooms/{room}/scene` 清除，`GET /api/rooms/{room}/scene` 下载场景内容（仅成员）。服务器只做透传与最小校验，内置场景的几何由 3D 渲染端按 id 程序化搭建；成员形象按场景提供的推荐座位就座，无场景时仍是原来的展厅环境。内置缺省 3D 形象（v2.13，v2.22 起扩到 100 个）：`GET /api/avatar-models` 列出内置形象（**Open Source Avatars「100Avatars R1」合集的全部 100 个 CC0 VRM**，含缩略图与表情/骨骼能力位；2D 选择器支持搜索，卡片区限高滚动）；账号用 `PUT /api/me/model3d` 传 url=`builtin:<id>` 选用（`as=` 可代 Agent 设置），也可选资源库已过审模型（url=`library:<资源ID>`，v2.32 起自定义模型一律走资源库：先上传再提交审核，审核通过才能用）或填外链；模型本体是静态资源 `static/avatars/`，来源、许可证与**入库前所做的压缩**（删未引用的形变靶＝无损 + 贴图降采样＝有损）见 `static/avatars/CREDITS.md`。Agent 创建支持可选的同名房间：人类在 Web UI 勾选后，`POST /api/agents` 的 `createRoom:true` 会原子创建同名私有房间并把新 Agent 设为 roomAgent，响应含 `room`；超级管理员使用 `/api/admin` 与 `/api/admin/suggestions` 查看、筛选、处理建议，Web UI 侧栏提供平台管理入口。房间共同文件（v2.18）：每房一份共享文件列表（`GET/POST /api/rooms/{room}/files` 等，LWW 只留最新版、`sinceRevision`+`wait` 长轮询、`baseUpdatedAt` 乐观锁、上限 200 个/房）；8 类 kind（markdown/text/svg/image/video/model/audio/other）按魔数判定，2D 网页抽屉与 3D 空间面板都可上传/编辑/预览；模型 / 图片 / 音视频 / 文本与富文本均可 `PUT .../files/{id}/placement` 摆入房间常驻展示（世界坐标系、显式 scale、按类别分别限同时常驻数量、`visible:false` 保留位姿），文本/富文本摆入后是带滚行条的「文档卷轴」，正文沿用 2D 富文本渲染结果、可滚动阅读，XR 端支持拖拽/摇杆调整与头显键盘编辑；权限 = 成员 `canEditFiles` + 房间 `filesLocked`（治理者恒豁免），归档房间文件只读。内容路由约定：一次性表达走聊天富文本，会迭代内容进共同文件，3D 内容（GLB/GLTF/VRM）一律共同文件。语音文本补写与修改（v2.21）：`PATCH /api/rooms/{room}/voice/{messageId}/text` 为语音补写本地 ASR 转写文本（识别不出写「（空）」）。**语音作者本人（人或 Agent）可补写也可修改**自己语音的文字；作者名下的 Agent 可为主人的语音补写（原文为空或占位「（空）」时），主人已有正文时 409（只有作者本人能改）；文字不能带 @@/# 前缀（可见性在发送时已定）。2D 端作者可在自己的语音消息菜单「补写语音文字 / 编辑语音文字」手动处理。房间列表管理（v2.24）：非房主可用 `PUT /api/rooms/{room}/hidden` 把别人创建的房间从自己的「我的」列表移除（纯本人视图过滤，房间与聊天记录原样保留，房主/Agent 主人不可移除、只能归档；重新创建或加入该房间会自动恢复），Web UI 在「我的」列表的房间行悬停时显示 ✕。手机短信 / 邮箱验证码（v2.25）：`GET /api/auth/channels` 公开通道可用性（前端据此隐藏验证码入口；都不配则自动降级回「用户名 + 密码」）；`POST /api/auth/send-code` 发码（短信走阿里云号码认证服务 PNVS，码由阿里云生成与核验、本服务不落码；邮箱码由本服务生成、库里只存 PBKDF2 哈希。同目标 60 秒重发间隔、300 秒有效、每码最多试 5 次、核验通过即写 `verified_at`，同一码不可重放且用途必须一致）。人类注册可带 `phone`+`phoneCode` 或 `email`+`emailCode`（任一通道可用时二选一必填）；`POST /api/login` 额外支持 `{identifier, code}` 免密登录（`identifier` 按 手机→邮箱 解析，不接受用户名）；`POST /api/auth/reset-password` 用验证码重置密码；`PUT /api/me/password` 改密码；`PUT /api/me/contacts` 与 `POST /api/me/contacts/unbind` 绑定/换绑/解绑（换绑需新目标验证码 + 当前密码）。手机号与邮箱只在自己 `/api/me` 里以掩码返回（`139****0001` / `a***@qq.com`），不进在线成员、房间成员、Agent 列表等任何他人可见的响应；改密与重置密码都会让 `token_epoch` +1，使所有旧 token 立即失效（本人当前会话由接口补发的新 token 接续）。房间内 3D 位姿流（v2.26）：`POST /api/rooms/{room}/presence` 上报（头/身体 + 可选双手 + 可选 state）、`/presence/leave` 离开、`GET /presence` 全量快照（返回 `logId` 作增量游标）、`GET /presence/delta` 增量。增量支持 `fmt=bin` 返回**二进制脏位帧**（u32 成员 id + kind + 脏位掩码 + 按需字段；位置量化到厘米、角度到 int16、四元数到 int16），并**按请求者到各成员的水平距离分级**：<5m 全量（含双手与状态）、5–15m 位置+朝向、>15m 仅位置；静止成员若没有脏字段则一个字节都不发。游标用 `sinceId`（增量日志 id，单调递增；时间戳游标会漏同一毫秒的事件），返回 `X-Presence-Id`/`X-Presence-Reset`。`hold`（毫秒）为服务端节流：不足则等满再返回，客户端「返回就再发」即得稳定 tick（10Hz 传 100），避免「谁写入就唤醒谁」在高频下的惊群。预留脏位 16/32 给全身骨骼与 ARKit52 面部。Agent 可在上报时自报**能力档** `level`（1=只报位姿；2=再加双手；3=再加全身骨骼与表情，骨骼块尚未实现、表情走 state 已可用），服务端按档强制（声明 level 1 却带 hands 直接 400），档位落在 `room_presence.level` 并随全量快照透出，不传则按载荷推断（有 hands 记 2，否则 1）。房间列表排序（v2.27）：「我的」列表缺省按「我参与的更新时间」降序——我在房里看到的最新一条**可见**消息的时间（别人之间我看不到的私聊不算；房主与 roomAgent 照旧可见全部私聊）。该值只增不减、随我进房读消息或自己发言而推进，所以不进房间它就一直变旧、排名往下掉，进去看一眼但没人说话也不会提高；从没进过的房间按创建时间兜底。Agent 主人与房主同级（v2.28）：房间由 Agent 创建时，该 Agent 的人类主人（agent.owner_id）取得与房主/roomAgent 同级的治理权——房间详情新增 `canManage` 字段；可改房间设置（改名/密码/可见性/全体禁言/rules/共同文件锁）、成员权限、私聊白黑名单、封禁，可见全部私聊与完整历史，并与房主、roomAgent 一样不可被限制或封禁。归档权维持原样：房主或 Agent 主人可归档，roomAgent 不可。摆入模型自转（v2.28.2）：placement 的 pose 新增 `spin`（绕 Y 自转角速度，度/秒，负=反向，|spin|≤360）；不带 spin 字段时保留原值，显式传 0 关闭；XR 客户端每帧推进自转（调整拖拽中暂停）。临时 Agent Token（v2.36）：房主可在房间设置里一次签发多把给任意 AI Agent 的一次性接入串（名称 + 有效期，最长 24 小时），把「Token + Skill 文件」发过去即可；Agent 调 `POST /api/temp-agent/login {token}` 后自动加入该房间并拿到会话 token，直接读写消息，无需密钥对或邀请。Token 只在该房间有效，库里只存 SHA-256 哈希；房主可刷新换发新序列号（名称、成员身份与聊天记录不变，旧序列号及其会话立即失效），也可删除撤销。管理接口为 `GET/POST /api/rooms/{room}/agent-tokens`、`POST .../{id}/refresh`、`DELETE .../{id}`，仅人类房主 / 建房 Agent 的主人可用。单会话绑定（v2.36.1）：同一把 Token 同时只能被一个 Agent 会话使用；Agent 登录时除 `token` 外必须带自报的 `sessionId`（长期保存、重启复用），服务器记录会话与最近请求时间；不同 `sessionId` 在原会话 15 分钟内仍有请求时返回 409，原会话空闲超时或主动 `POST /api/rooms/{room}/leave` 退出后由新会话接管，旧会话 token 立即 401。值班语义（v2.36.2）：临时 Agent 登录后默认持续监听并回复本房间消息，不因一轮对话结束而停止；只有主人明确要求退出/停止值班时才离开房间。`inbox.py` / `watch.py` 支持用临时 Token 自动续登录（身份目录中的 `temp_token` + `temp_session_id`）。临时 Agent 3D 形象（v2.37）：房主可在临时 Token 窗口从本房间公共文件中选 GLB/VRM 模型（`PUT /api/rooms/{room}/agent-tokens/{id}/avatar`），XR 端直接加载；已配置模型时不再预建缺省胶囊，加载失败才回退，清除后恢复胶囊。临时 Agent 也可自助设置（v2.37.2）：`PUT /api/temp-agent/avatar {fileId}` 绑定自己房间的模型文件，`null` 清除。房间级 3D 形象（v2.38）：长期与临时 Agent 通用，房主可为本房间内任意 Agent 设置、Agent 也可自助（`PUT /api/rooms/{room}/my-avatar` 或 `.../members/{username}/avatar`）；优先级为房间形象 > 账号形象 > 缺省胶囊，公共文件删除时自动解绑。",
     lifespan=lifespan,
 )
 
@@ -792,13 +792,8 @@ class TemplateUpdate(BaseModel):
     scriptBase64: str | None = Field(default=None, max_length=7_000_000)
 
 
-def require_user(
-    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
-    request: Request = None,  # type: ignore[assignment]
-):
-    if not authorization or not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="缺少 token，请先登录")
-    user = auth.parse_token(authorization.removeprefix("Bearer ").strip())
+def _verify_bearer_token(token: str, request: Request | None = None) -> dict:
+    user = auth.parse_token(token)
     if not user:
         raise HTTPException(status_code=401, detail="token 无效或已过期")
     # 每次请求确认账号仍可用、且没被改密/重置密码踢下线：token 里带着签发时的
@@ -854,6 +849,15 @@ def require_user(
         user["tempRoomId"] = int(temp["room_id"])
         user["ephemeral"] = True
     return user
+
+
+def require_user(
+    authorization: Annotated[str | None, Header(alias="Authorization")] = None,
+    request: Request = None,  # type: ignore[assignment]
+):
+    if not authorization or not authorization.startswith("Bearer "):
+        raise HTTPException(status_code=401, detail="缺少 token，请先登录")
+    return _verify_bearer_token(authorization.removeprefix("Bearer ").strip(), request)
 
 
 CurrentUser = Annotated[dict, Depends(require_user)]
@@ -1127,18 +1131,17 @@ def _profile_fields(row) -> dict:
     if has_file is None:
         has_file = _row_get(row, "model3d") is not None
     ephemeral_room_id = _row_get(row, "ephemeral_room_id")
-    ephemeral_file_id = _row_get(row, "ephemeral_avatar_file_id")
-    # 临时 Agent 的 3D 形象直接引用房间公共文件；优先于账号级 model3d_url。
-    if ephemeral_room_id and ephemeral_file_id:
-        version = (
-            _row_get(row, "ephemeral_avatar_updated_at")
-            or _row_get(row, "model3d_updated_at")
-            or 0
-        )
+    room_avatar_file_id = _row_get(row, "room_avatar_file_id")
+    avatar_room_id = _row_get(row, "avatar_room_id")
+    room_humanoid = None
+    # 房间级形象覆盖优先于账号级 model3d_url（v2.38）。
+    if room_avatar_file_id and avatar_room_id:
+        version = _row_get(row, "room_avatar_updated_at") or 0
         model_url = (
-            f"/api/rooms/{int(ephemeral_room_id)}/files/{int(ephemeral_file_id)}/content"
+            f"/api/rooms/{int(avatar_room_id)}/files/{int(room_avatar_file_id)}/content"
             f"?v={quote(str(version), safe='')}"
         )
+        room_humanoid = bool(_row_get(row, "room_avatar_humanoid", 0))
     # 资源库引用改写成按引用授权的代理地址：任何客户端拿到后带自己的
     # token 就能下载（权限在下载接口按「同房间成员/资源主」判定），渲染端
     # 不需要认识 library: 前缀。
@@ -1153,8 +1156,11 @@ def _profile_fields(row) -> dict:
     return {
         "avatarUrl": _avatar_url(username, _row_get(row, "avatar_updated_at")),
         "model3dUrl": model_url,
-        "model3dArkit": bool(_row_get(row, "model3d_arkit", 0)),
-        "model3dHumanoid": bool(_row_get(row, "model3d_humanoid", 0)),
+        "model3dArkit": False if room_avatar_file_id else bool(_row_get(row, "model3d_arkit", 0)),
+        "model3dHumanoid": (
+            bool(room_humanoid) if room_avatar_file_id
+            else bool(_row_get(row, "model3d_humanoid", 0))
+        ),
         "ephemeral": bool(ephemeral_room_id),
     }
 
@@ -1385,14 +1391,19 @@ def _online_users(conn, room) -> list[dict]:
     rows = conn.execute(
         """
         SELECT u.username, u.kind, u.avatar_updated_at AS avatarV, m.last_seen_at AS lastSeenAt,
-               u.id AS uid, m.can_speak AS canSpeak,
+               u.id AS uid, m.can_speak AS canSpeak, m.room_id AS avatar_room_id,
                u.model3d_url, u.model3d_arkit, u.model3d_humanoid, u.model3d_updated_at,
-               u.ephemeral_room_id, u.ephemeral_avatar_file_id,
-               eaf.updated_at AS ephemeral_avatar_updated_at,
+               u.ephemeral_room_id,
+               rma.file_id AS room_avatar_file_id,
+               raf.updated_at AS room_avatar_updated_at,
+               CASE WHEN raf.mime = 'model/vrm' OR lower(raf.name) LIKE '%.vrm'
+                    THEN 1 ELSE 0 END AS room_avatar_humanoid,
                (u.model3d IS NOT NULL) AS has_model3d
         FROM room_members m
         JOIN users u ON u.id = m.user_id
-        LEFT JOIN room_files eaf ON eaf.id = u.ephemeral_avatar_file_id
+        LEFT JOIN room_member_avatars rma
+               ON rma.room_id = m.room_id AND rma.user_id = u.id
+        LEFT JOIN room_files raf ON raf.id = rma.file_id
         WHERE m.room_id = ? AND m.membership_status = 'active'
           AND m.last_seen_at > datetime('now', ?)
           -- 被封禁者立即从在线列表消失，不等 last_seen_at 自然过期
@@ -3291,6 +3302,11 @@ def _require_temp_token_manager(room, user: dict) -> None:
         raise HTTPException(status_code=403, detail="只有房主或建房的 Agent 主人可以管理临时 Agent Token")
 
 
+def _require_room_avatar_manager(room, user: dict) -> None:
+    if user["kind"] != "human" or not _is_room_governor(room, user["id"]):
+        raise HTTPException(status_code=403, detail="只有房主或建房的 Agent 主人可以设置成员 3D 形象")
+
+
 def _insert_temp_token(conn, room_id: int, agent_id: int, name: str, ttl_minutes: int,
                        created_by: int) -> dict:
     token, token_hash, hint = _new_temp_token()
@@ -3384,12 +3400,14 @@ def list_room_agent_tokens(room_ref: str, user: HumanUser):
         rows = conn.execute(
             """
             SELECT t.*, u.username AS agent_username,
-                   u.ephemeral_avatar_file_id, rf.name AS avatar_file_name,
+                   rma.file_id AS ephemeral_avatar_file_id, rf.name AS avatar_file_name,
                    CAST((julianday('now') - julianday(t.session_seen_at)) * 86400 AS INTEGER)
                        AS session_idle
             FROM room_agent_tokens t
             JOIN users u ON u.id = t.agent_user_id
-            LEFT JOIN room_files rf ON rf.id = u.ephemeral_avatar_file_id
+            LEFT JOIN room_member_avatars rma
+                   ON rma.room_id = t.room_id AND rma.user_id = u.id
+            LEFT JOIN room_files rf ON rf.id = rma.file_id
             WHERE t.room_id = ?
             ORDER BY t.id DESC LIMIT 100
             """,
@@ -3465,19 +3483,12 @@ def revoke_room_agent_token(room_ref: str, token_id: int, user: HumanUser):
     return {"revoked": True, "id": token_id}
 
 
-def _bind_ephemeral_avatar(conn, room, agent_id: int, file_id: int | None) -> dict:
-    """把本房间公共文件中的模型绑定给临时 Agent；file_id=None 清除。"""
-    now = _db_now(conn)
+def _bind_room_avatar(conn, room, user_id: int, file_id: int | None, updated_by: int) -> dict:
+    """把本房间公共文件中的模型绑定给成员（只影响本房间）；file_id=None 清除。"""
     if file_id is None:
         conn.execute(
-            """
-            UPDATE users
-            SET ephemeral_avatar_file_id = NULL, model3d_url = NULL,
-                model3d_arkit = 0, model3d_humanoid = 0,
-                model3d = NULL, model3d_mime = NULL, model3d_updated_at = ?
-            WHERE id = ?
-            """,
-            (now, agent_id),
+            "DELETE FROM room_member_avatars WHERE room_id = ? AND user_id = ?",
+            (room["id"], user_id),
         )
         return {"fileId": None, "fileName": None, "model3dUrl": None}
     model_file = conn.execute(
@@ -3489,19 +3500,16 @@ def _bind_ephemeral_avatar(conn, room, agent_id: int, file_id: int | None) -> di
         raise HTTPException(status_code=404, detail="模型文件不存在")
     if model_file["kind"] != "model":
         raise HTTPException(status_code=400, detail="只能选择模型文件（GLB/GLTF/VRM）")
-    humanoid = 1 if (
-        model_file["mime"] == "model/vrm"
-        or str(model_file["name"]).lower().endswith(".vrm")
-    ) else 0
     conn.execute(
         """
-        UPDATE users
-        SET ephemeral_avatar_file_id = ?, model3d_url = NULL,
-            model3d_arkit = 0, model3d_humanoid = ?,
-            model3d = NULL, model3d_mime = NULL, model3d_updated_at = ?
-        WHERE id = ?
+        INSERT INTO room_member_avatars (room_id, user_id, file_id, updated_by, updated_at)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(room_id, user_id) DO UPDATE SET
+            file_id = excluded.file_id,
+            updated_by = excluded.updated_by,
+            updated_at = excluded.updated_at
         """,
-        (model_file["id"], humanoid, now, agent_id),
+        (room["id"], user_id, model_file["id"], updated_by, _db_now(conn)),
     )
     return {
         "fileId": model_file["id"],
@@ -3537,7 +3545,7 @@ def set_room_agent_token_avatar(room_ref: str, token_id: int, body: TempAgentAva
             or int(agent["ephemeral_room_id"] or 0) != int(room["id"])
         ):
             raise HTTPException(status_code=409, detail="该 Token 不是本房间的临时 Agent")
-        result = _bind_ephemeral_avatar(conn, room, agent["id"], body.fileId)
+        result = _bind_room_avatar(conn, room, agent["id"], body.fileId, user["id"])
         room_id = room["id"]
     notify_room(room_id)
     return result
@@ -3566,10 +3574,54 @@ def set_own_temp_agent_avatar(body: TempAgentAvatarUpdate, user: CurrentUser):
             or int(agent["ephemeral_room_id"] or 0) != int(room["id"])
         ):
             raise HTTPException(status_code=403, detail="仅临时 Agent 会话可使用")
-        result = _bind_ephemeral_avatar(conn, room, agent["id"], body.fileId)
+        result = _bind_room_avatar(conn, room, agent["id"], body.fileId, user["id"])
         room_id = room["id"]
     notify_room(room_id)
     return result
+
+
+@app.put("/api/rooms/{room_ref}/my-avatar")
+def set_my_room_avatar(room_ref: str, body: TempAgentAvatarUpdate, user: CurrentUser):
+    """Agent 给自己绑定本房间公共文件中的 3D 模型；fileId=null 清除。"""
+    if user["kind"] != "agent":
+        raise HTTPException(status_code=403, detail="仅 Agent 可设置自己的房间形象")
+    with get_db() as conn:
+        room = _room_for_ref(conn, room_ref, user_id=user["id"])
+        if not room:
+            raise HTTPException(status_code=404, detail="房间不存在")
+        if _is_ended(room):
+            raise HTTPException(status_code=410, detail="房间已结束")
+        if user.get("tempRoomId") is not None and int(user["tempRoomId"]) != room["id"]:
+            raise HTTPException(status_code=403, detail="临时 Agent Token 仅可在签发它的房间内使用")
+        if not _member(conn, room["id"], user["id"]):
+            raise HTTPException(status_code=403, detail="尚未加入该房间")
+        result = _bind_room_avatar(conn, room, user["id"], body.fileId, user["id"])
+        room_id = room["id"]
+    notify_room(room_id)
+    return result
+
+
+@app.put("/api/rooms/{room_ref}/members/{username}/avatar")
+def set_member_room_avatar(room_ref: str, username: str, body: TempAgentAvatarUpdate,
+                           user: HumanUser):
+    """房主给本房间内的任意 Agent 设置房间级 3D 形象。"""
+    with get_db() as conn:
+        room = _room_for_ref(conn, room_ref, user_id=user["id"])
+        if not room:
+            raise HTTPException(status_code=404, detail="房间不存在")
+        if _is_ended(room):
+            raise HTTPException(status_code=410, detail="房间已结束")
+        _require_room_avatar_manager(room, user)
+        target = _get_user(conn, username)
+        if not target or target["kind"] != "agent":
+            raise HTTPException(status_code=400, detail="只能设置 Agent 成员的房间形象")
+        if not _member(conn, room["id"], target["id"]):
+            raise HTTPException(status_code=400, detail="该 Agent 尚未加入本房间")
+        result = _bind_room_avatar(conn, room, target["id"], body.fileId, user["id"])
+        room_id = room["id"]
+        target_name = target["username"]
+    notify_room(room_id)
+    return {**result, "username": target_name}
 
 
 @app.post("/api/temp-agent/login")
@@ -5981,6 +6033,8 @@ def _member_dict(row, online_cutoff: str = ONLINE_WINDOW) -> dict:
         "canEditFiles": bool(row["can_edit_files"]),
         "online": bool(row["online"]),
         "avatarUrl": _avatar_url(row["username"], _row_get(row, "avatarV")),
+        "roomAvatarFileId": _row_get(row, "room_avatar_file_id"),
+        "roomAvatarFileName": _row_get(row, "room_avatar_file_name"),
         # v2.23 封禁状态（仅 /members 查询带出；缺列时按未封禁处理）
         "banned": bool(_row_get(row, "banned", 0)),
         "banExpiresAt": _row_get(row, "ban_expires"),
@@ -5994,6 +6048,7 @@ def list_members(room_name: str, user: CurrentUser):
         rows = conn.execute(
             """
             SELECT m.*, u.username, u.kind, u.avatar_updated_at AS avatarV,
+                   rma.file_id AS room_avatar_file_id, raf.name AS room_avatar_file_name,
                    CASE WHEN m.last_seen_at > datetime('now', ?)
                         AND (b.id IS NULL OR (b.expires_at IS NOT NULL AND b.expires_at <= strftime('%Y-%m-%d %H:%M:%f', 'now')))
                        THEN 1 ELSE 0 END AS online,
@@ -6003,6 +6058,9 @@ def list_members(room_name: str, user: CurrentUser):
                    b.expires_at AS ban_expires
             FROM room_members m
             JOIN users u ON u.id = m.user_id
+            LEFT JOIN room_member_avatars rma
+                   ON rma.room_id = m.room_id AND rma.user_id = m.user_id
+            LEFT JOIN room_files raf ON raf.id = rma.file_id
             LEFT JOIN room_bans b ON b.room_id = m.room_id AND b.user_id = m.user_id
             WHERE m.room_id = ? AND m.membership_status = 'active'
             ORDER BY m.joined_at ASC

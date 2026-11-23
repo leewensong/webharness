@@ -424,6 +424,99 @@ class TempAgentTokenTests(unittest.TestCase):
         )
         self.assertEqual(denied.status_code, 403, denied.text)
 
+    def add_agent_to_room(self):
+        response = self.client.post(
+            f"/api/rooms/{self.room_ref}/agents",
+            headers=self.alice,
+            json={"agentUsername": "alice-agent"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+
+    def online_member(self, username):
+        detail = self.client.get(f"/api/rooms/{self.room_ref}", headers=self.alice).json()
+        return next(u for u in detail["onlineUsers"] if u["username"] == username)
+
+    def test_long_term_agent_can_set_own_room_avatar(self):
+        self.add_agent_to_room()
+        model = self.upload_model()
+        bound = self.client.put(
+            f"/api/rooms/{self.room_ref}/my-avatar",
+            headers=self.alice_agent,
+            json={"fileId": model["id"]},
+        )
+        self.assertEqual(bound.status_code, 200, bound.text)
+        member = self.online_member("alice-agent")
+        self.assertIn(f"/api/rooms/{self.room_id}/files/{model['id']}/content", member["model3dUrl"])
+        self.assertFalse(member["ephemeral"])
+
+        cleared = self.client.put(
+            f"/api/rooms/{self.room_ref}/my-avatar",
+            headers=self.alice_agent,
+            json={"fileId": None},
+        )
+        self.assertEqual(cleared.status_code, 200, cleared.text)
+        self.assertIsNone(cleared.json()["model3dUrl"])
+
+    def test_owner_can_set_long_term_agent_room_avatar(self):
+        self.add_agent_to_room()
+        model = self.upload_model()
+        bound = self.client.put(
+            f"/api/rooms/{self.room_ref}/members/alice-agent/avatar",
+            headers=self.alice,
+            json={"fileId": model["id"]},
+        )
+        self.assertEqual(bound.status_code, 200, bound.text)
+        self.assertEqual(bound.json()["username"], "alice-agent")
+        member = self.online_member("alice-agent")
+        self.assertIn(f"/api/rooms/{self.room_id}/files/{model['id']}/content", member["model3dUrl"])
+
+        denied = self.client.put(
+            f"/api/rooms/{self.room_ref}/members/alice-agent/avatar",
+            headers=self.bob,
+            json={"fileId": None},
+        )
+        self.assertEqual(denied.status_code, 403, denied.text)
+
+    def test_room_avatar_overrides_account_model_and_clears_to_it(self):
+        self.add_agent_to_room()
+        model = self.upload_model()
+        account = self.client.put(
+            "/api/me/model3d", headers=self.alice_agent, json={"url": "builtin:aesthetica"}
+        )
+        self.assertEqual(account.status_code, 200, account.text)
+        self.assertTrue(str(self.online_member("alice-agent")["model3dUrl"]).startswith("builtin:"))
+
+        self.client.put(
+            f"/api/rooms/{self.room_ref}/my-avatar",
+            headers=self.alice_agent,
+            json={"fileId": model["id"]},
+        )
+        member = self.online_member("alice-agent")
+        self.assertIn(f"/api/rooms/{self.room_id}/files/{model['id']}/content", member["model3dUrl"])
+
+        self.client.put(
+            f"/api/rooms/{self.room_ref}/my-avatar",
+            headers=self.alice_agent,
+            json={"fileId": None},
+        )
+        self.assertTrue(str(self.online_member("alice-agent")["model3dUrl"]).startswith("builtin:"))
+
+    def test_room_avatar_file_delete_clears_binding(self):
+        self.add_agent_to_room()
+        model = self.upload_model()
+        self.client.put(
+            f"/api/rooms/{self.room_ref}/my-avatar",
+            headers=self.alice_agent,
+            json={"fileId": model["id"]},
+        )
+        deleted = self.client.delete(
+            f"/api/rooms/{self.room_ref}/files/{model['id']}", headers=self.alice
+        )
+        self.assertEqual(deleted.status_code, 200, deleted.text)
+        members = self.client.get(f"/api/rooms/{self.room_ref}/members", headers=self.alice).json()
+        agent = next(m for m in members["members"] if m["username"] == "alice-agent")
+        self.assertIsNone(agent["roomAvatarFileId"])
+
     def test_only_human_governor_can_manage(self):
         denied = self.client.post(
             f"/api/rooms/{self.room_ref}/agent-tokens",
