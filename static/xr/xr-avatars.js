@@ -412,7 +412,11 @@ export function createAvatarSystem(opts) {
         rec.arkitMorphs = morphs;
       }
     } catch (err) {
-      /* 静默回退：缺省胶囊保持原位（需求 4.5） */
+      /* 已配置模型时不预建胶囊；只有加载失败才回退，避免先闪现胶囊。 */
+      if (!rec.disposed && !rec.modelApplied && !rec.capMesh) {
+        buildCapsule(rec, rec.username, rec.isOwner);
+        if (rec.plate) rec.plate.position.y = CAP_H + 0.32;
+      }
     } finally {
       if (objUrl) URL.revokeObjectURL(objUrl);
     }
@@ -500,9 +504,9 @@ export function createAvatarSystem(opts) {
           animationBoneNames: new Set(), animationFaceNames: new Set(),
           agentBones: new Set(),
         };
-        buildCapsule(rec, u.username, rec.isOwner);
+        if (!u.model3dUrl) buildCapsule(rec, u.username, rec.isOwner);
         rec.plate = buildNamePlate(u.username, rec.isOwner, t("xrOwnerTag"));
-        rec.plate.position.y = CAP_H + 0.32;
+        rec.plate.position.y = (u.model3dUrl ? AVATAR_H : CAP_H) + 0.32;
         root.add(rec.plate);
         placeAvatar(rec, u.username); /* 站位按用户名散列（需求 4.7，进房不乱跳） */
         group.add(root);
@@ -533,6 +537,11 @@ export function createAvatarSystem(opts) {
         removeAppliedModel(rec);
         rec.modelApplied = false;
         if (rec.modelUrl) { queue.push({ username: u.username, url: rec.modelUrl }); pump(); }
+        else if (!rec.capMesh) {
+          /* 模型被清除：回到缺省胶囊（已配模型期间不预建胶囊）。 */
+          buildCapsule(rec, rec.username, rec.isOwner);
+          if (rec.plate) rec.plate.position.y = CAP_H + 0.32;
+        }
       }
     }
     for (const [name, rec] of Array.from(avatars)) {

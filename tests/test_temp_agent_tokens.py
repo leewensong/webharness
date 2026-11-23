@@ -313,6 +313,73 @@ class TempAgentTokenTests(unittest.TestCase):
             200,
         )
 
+    def upload_model(self, name="avatar.vrm"):
+        response = self.client.post(
+            f"/api/rooms/{self.room_ref}/files",
+            headers=self.alice,
+            files={"file": (name, b"not-a-real-vrm-but-classified-by-name", "model/vrm")},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["file"]
+
+    def test_temp_agent_avatar_from_room_shared_file(self):
+        issued = self.issue().json()["tokens"][0]
+        model = self.upload_model()
+        bound = self.client.put(
+            f"/api/rooms/{self.room_ref}/agent-tokens/{issued['id']}/avatar",
+            headers=self.alice,
+            json={"fileId": model["id"]},
+        )
+        self.assertEqual(bound.status_code, 200, bound.text)
+        self.assertEqual(bound.json()["fileName"], "avatar.vrm")
+
+        listing = self.client.get(
+            f"/api/rooms/{self.room_ref}/agent-tokens", headers=self.alice
+        ).json()
+        self.assertEqual(listing["tokens"][0]["avatarFileId"], model["id"])
+        self.assertEqual(listing["tokens"][0]["avatarFileName"], "avatar.vrm")
+
+        # 登录后房间在线成员应带房间文件内容 URL 与 VRM humanoid 标记。
+        self.assertEqual(self.temp_login(issued["token"]).status_code, 200)
+        detail = self.client.get(f"/api/rooms/{self.room_ref}", headers=self.alice).json()
+        member = next(u for u in detail["onlineUsers"] if u["username"] == "helper")
+        self.assertIn(f"/api/rooms/{self.room_id}/files/{model['id']}/content", member["model3dUrl"])
+        self.assertTrue(member["model3dHumanoid"])
+        self.assertTrue(member["ephemeral"])
+
+        # 清除后回到缺省胶囊（model3dUrl 为空）。
+        cleared = self.client.put(
+            f"/api/rooms/{self.room_ref}/agent-tokens/{issued['id']}/avatar",
+            headers=self.alice,
+            json={"fileId": None},
+        )
+        self.assertEqual(cleared.status_code, 200, cleared.text)
+        self.assertIsNone(cleared.json()["model3dUrl"])
+        listing = self.client.get(
+            f"/api/rooms/{self.room_ref}/agent-tokens", headers=self.alice
+        ).json()
+        self.assertIsNone(listing["tokens"][0]["avatarFileId"])
+
+    def test_avatar_binding_rejects_non_model_and_non_governor(self):
+        issued = self.issue().json()["tokens"][0]
+        text_file = self.client.post(
+            f"/api/rooms/{self.room_ref}/files",
+            headers=self.alice,
+            files={"file": ("notes.md", b"# notes", "text/markdown")},
+        ).json()["file"]
+        bad = self.client.put(
+            f"/api/rooms/{self.room_ref}/agent-tokens/{issued['id']}/avatar",
+            headers=self.alice,
+            json={"fileId": text_file["id"]},
+        )
+        self.assertEqual(bad.status_code, 400, bad.text)
+        denied = self.client.put(
+            f"/api/rooms/{self.room_ref}/agent-tokens/{issued['id']}/avatar",
+            headers=self.bob,
+            json={"fileId": None},
+        )
+        self.assertEqual(denied.status_code, 403, denied.text)
+
     def test_only_human_governor_can_manage(self):
         denied = self.client.post(
             f"/api/rooms/{self.room_ref}/agent-tokens",

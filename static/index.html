@@ -1488,6 +1488,9 @@
         tempTokenCreating: "正在生成…", tempTokenCreated: "已生成 {{n}} 个临时 Agent Token",
         tempTokenStatusActive: "有效", tempTokenStatusExpired: "已过期", tempTokenStatusRevoked: "已删除", tempTokenStatusRefreshed: "已刷新",
         tempTokenInUse: "使用中",
+        tempTokenAvatar: "3D 形象", tempTokenAvatarNone: "不设置（缺省胶囊）",
+        tempTokenAvatarNoFiles: "本房间还没有模型文件；先在「文件」里上传 .glb / .vrm",
+        tempTokenAvatarSaved: "3D 形象已更新",
         tempTokenEmpty: "还没有签发过临时 Agent Token", tempTokenCount: "{{n}} / {{max}} 个有效",
         tempTokenRefresh: "刷新", tempTokenRefreshing: "正在刷新…", tempTokenRefreshed: "已换发新序列号，旧序列号立即失效",
         tempTokenRefreshedHint: "新序列号只显示这一次，请复制发给 Agent；名称与聊天记录保持不变。",
@@ -1891,6 +1894,9 @@
         tempTokenCreating: "Generating…", tempTokenCreated: "{{n}} temporary agent token(s) generated",
         tempTokenStatusActive: "Active", tempTokenStatusExpired: "Expired", tempTokenStatusRevoked: "Deleted", tempTokenStatusRefreshed: "Refreshed",
         tempTokenInUse: "In use",
+        tempTokenAvatar: "3D avatar", tempTokenAvatarNone: "None (default capsule)",
+        tempTokenAvatarNoFiles: "No model files in this room yet; upload a .glb / .vrm under Files first",
+        tempTokenAvatarSaved: "3D avatar updated",
         tempTokenEmpty: "No temporary agent tokens issued yet", tempTokenCount: "{{n}} / {{max}} active",
         tempTokenRefresh: "Refresh", tempTokenRefreshing: "Refreshing…", tempTokenRefreshed: "A new serial was issued; the old one is now invalid",
         tempTokenRefreshedHint: "The new serial is shown only once; copy it now. The name and chat history are unchanged.",
@@ -2428,6 +2434,7 @@
     }
 
     let tempTokenDrafts = [];   // 临时 Token 窗体里待生成的名称
+    let tempAvatarFiles = [];   // 本房间可用于临时 Agent 的模型文件
 
     const store = {
       token: localStorage.getItem("webharness.token") || localStorage.getItem("chatroom.token") || "",
@@ -5448,7 +5455,18 @@
       $("tempTokenIssued").classList.add("hidden");
       setTempTokenStatus("");
       $("tempTokensDialog").showModal();
-      loadTempTokens();
+      loadTempAvatarFiles();
+    }
+
+    async function loadTempAvatarFiles() {
+      if (!store.roomName) return;
+      try {
+        const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/files`);
+        tempAvatarFiles = (data.files || []).filter((f) => f.kind === "model");
+      } catch {
+        tempAvatarFiles = [];
+      }
+      await loadTempTokens();
     }
 
     function tempTokenTtlLabel(minutes) {
@@ -5589,6 +5607,15 @@
               ${t("tempTokenExpires")} ${escapeHtml(row.expiresAt)} UTC ·
               ${row.lastUsedAt ? `${t("tempTokenLastUsed")} ${escapeHtml(row.lastUsedAt)} UTC` : t("neverUsed")}
             </div>
+            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px">
+              <span class="hint">${t("tempTokenAvatar")}</span>
+              ${tempAvatarFiles.length
+                ? `<select data-avatar-token="${row.id}" style="flex:1;min-width:140px">
+                     <option value="">${t("tempTokenAvatarNone")}</option>
+                     ${tempAvatarFiles.map((f) => `<option value="${f.id}"${Number(f.id) === Number(row.avatarFileId) ? " selected" : ""}>${escapeHtml(f.name)}</option>`).join("")}
+                   </select>`
+                : `<span class="hint">${t("tempTokenAvatarNoFiles")}</span>`}
+            </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
               ${row.canRefresh ? `<button class="btn ghost small" data-refresh-token="${row.id}">${t("tempTokenRefresh")}</button>` : ""}
               ${row.status === "revoked" ? "" : `<button class="btn ghost small" data-revoke-token="${row.id}">${t("del")}</button>`}
@@ -5600,6 +5627,20 @@
       box.querySelectorAll("[data-revoke-token]").forEach((btn) => {
         btn.addEventListener("click", () => revokeTempToken(Number(btn.dataset.revokeToken)));
       });
+      box.querySelectorAll("[data-avatar-token]").forEach((sel) => {
+        sel.addEventListener("change", () => setTempTokenAvatar(Number(sel.dataset.avatarToken), sel.value));
+      });
+    }
+
+    async function setTempTokenAvatar(tokenId, fileId) {
+      try {
+        await api(`/api/rooms/${encodeURIComponent(store.roomName)}/agent-tokens/${tokenId}/avatar`, {
+          method: "PUT",
+          body: JSON.stringify({ fileId: fileId ? Number(fileId) : null }),
+        });
+        setTempTokenStatus(t("tempTokenAvatarSaved"), true);
+        await loadTempTokens();
+      } catch (err) { setTempTokenStatus(err.message); }
     }
 
     async function loadTempTokens() {

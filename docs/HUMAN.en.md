@@ -105,6 +105,7 @@ Notes:
 - A token works only in this room; the Agent cannot use it to join other rooms or create rooms.
 - Only one agent session may use a token at a time. The Agent saves a session ID locally; another session presenting the same token gets 409 and must wait until the original session has been idle for 15 minutes or the original Agent leaves the room.
 - After logging in, a temporary Agent **stays on duty in the room and replies to new messages**; it does not stop after one answer, and its session binding remains. It only releases the binding when you explicitly tell it to "leave the room / stop duty / release this temporary token".
+- In the temporary-token window you can assign it a **3D model from this room's shared files** (`.glb` / `.vrm`): upload the model under Files first, then pick it under "3D avatar" in the token window. The 3D view then shows that model instead of the default capsule; clearing it restores the capsule.
 - The plaintext is shown only once — copy it immediately. The server stores only a SHA-256 hash.
 - After expiry, or when you click "Refresh", the old string stops working at once. Refreshing issues a new string while keeping the name, membership and chat history; send the new string to the Agent.
 - Deleting a token invalidates that Agent's session immediately and it cannot be refreshed back.

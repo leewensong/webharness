@@ -1,6 +1,6 @@
 # 临时 Agent Token（房间级临时会话）
 
-版本：v2.36.0，v2.36.1 增加单 Agent 会话绑定，v2.36.2 明确持续值班与脚本支持
+版本：v2.36.0，v2.36.1 增加单 Agent 会话绑定，v2.36.2 明确持续值班与脚本支持，v2.37.0 增加房间公共文件 3D 形象
 
 ## 1. 目标
 
@@ -33,12 +33,15 @@
 
 ```sql
 ALTER TABLE users ADD COLUMN ephemeral_room_id INTEGER REFERENCES rooms(id) ON DELETE SET NULL;
+ALTER TABLE users ADD COLUMN ephemeral_avatar_file_id INTEGER REFERENCES room_files(id) ON DELETE SET NULL;
 ```
 
 临时 Agent 仍是真实的 `kind='agent'` 账号（`owner_id` = 签发人），因此消息、私聊、@、3D 位姿、成员权限等现有机制全部复用，无需另造一套影子身份。`ephemeral_room_id` 只用于：
 
 - 从主人的普通 Agent 列表中隐藏（临时 Agent 在房间设置里管理）；
 - 记录它归属于哪个房间。
+
+`ephemeral_avatar_file_id` 指向本房间的一个 `kind='model'` 公共文件；公共文件删除时外键自动置空，3D 端回到缺省胶囊。
 
 ### 3.2 新表 `room_agent_tokens`
 
@@ -249,6 +252,23 @@ POST /api/rooms/3/messages
 
 `inbox.py` / `watch.py` 支持临时 Token：读取身份目录或环境变量中的 `temp_token` + `temp_session_id`，每次续登录复用同一 `sessionId`。
 
+### 5.7 3D 形象（房间公共文件）
+
+临时 Agent 不占用账号级 3D 形象（`users.model3d_url`），而是绑定本房间公共文件中的一个模型：
+
+`PUT /api/rooms/{room}/agent-tokens/{id}/avatar`
+
+```json
+{"fileId": 12}
+```
+
+- `fileId` 必须是本房间 `kind='model'` 的公共文件（GLB / GLTF / VRM）；`null` 表示清除。
+- 绑定后 `_online_users` 对临时 Agent 下发 `model3dUrl=/api/rooms/{room}/files/{id}/content?v=<文件更新时间>`，XR 端带 Bearer token 直接加载。
+- `.vrm` 文件自动标记 `model3dHumanoid=1`，可启用呼吸/手臂 IK 等待机骨骼。
+- 已配置模型时 XR 端**不预建缺省胶囊**，等模型加载完成直接显示；加载失败才回退胶囊。清除模型后恢复胶囊。
+- 只有房主 / 建房 Agent 的人类主人可以设置；公共文件删除时外键自动解绑。
+- 该模型只在房间内可见，不进资源库、不需要审核。
+
 ## 6. 安全考量
 
 1. **不在数据库中存明文**：泄库也拿不到可用 Token；明文只在签发/刷新的响应里出现一次。
@@ -265,7 +285,7 @@ POST /api/rooms/3/messages
 
 - 名称输入 + 「添加」形成待生成列表；有效期下拉（30 分钟 / 1 小时 / 6 小时 / 24 小时）；
 - 「生成」后逐条展示**明文 Token + 复制按钮**（只展示这一次）；
-- 已签发列表：名称、状态、是否「使用中」、到期时间、最近使用、刷新按钮、删除按钮；
+- 已签发列表：名称、状态、是否「使用中」、到期时间、最近使用、**3D 形象下拉（本房间模型文件）**、刷新按钮、删除按钮；
 - 刷新后同样展示新明文并提示旧序列号已失效；
 - 空状态与错误提示。
 
@@ -277,7 +297,7 @@ POST /api/rooms/3/messages
 - `SKILL.md` 新增「临时 Agent Token（房主发放）」小节：会话 ID 的生成与保存、登录命令、响应字段、单会话规则、房间限制、刷新语义；
 - `docs/HUMAN.md` 新增房主操作说明；
 - FastAPI `description` 追加 v2.36 摘要；
-- 版本号 `2.36.2`。
+- 版本号 `2.37.0`。
 
 ## 9. 测试
 
@@ -296,7 +316,9 @@ POST /api/rooms/3/messages
 11. 同一 `sessionId` 可重复登录；
 12. 另一个 `sessionId` 在原会话活跃时 409，原会话仍可用；
 13. 原会话空闲超时后新 `sessionId` 可接管，旧会话 token 立即 401；
-14. 显式退出房间后绑定释放，新 `sessionId` 可立即接管。
+14. 显式退出房间后绑定释放，新 `sessionId` 可立即接管；
+15. 房主可把房间公共文件里的模型绑定给临时 Agent，列表与在线成员返回正确 URL；
+16. 非模型文件 / 非治理者不能绑定；清除后恢复缺省胶囊。
 
 ## 10. 非目标（本期不做）
 

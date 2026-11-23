@@ -542,6 +542,13 @@ def init_db() -> None:
         _add_column_if_missing(
             conn, "users", "ephemeral_room_id", "INTEGER REFERENCES rooms(id) ON DELETE SET NULL"
         )
+        # 临时 Agent 的 3D 形象直接引用房间公共文件（v2.37）；文件删除时自动解绑。
+        _add_column_if_missing(
+            conn,
+            "users",
+            "ephemeral_avatar_file_id",
+            "INTEGER REFERENCES room_files(id) ON DELETE SET NULL",
+        )
         # 临时 Token 的单会话绑定（v2.36.1）：v2.36.0 已建表，补两列。
         _add_column_if_missing(conn, "room_agent_tokens", "session_id", "TEXT")
         _add_column_if_missing(conn, "room_agent_tokens", "session_seen_at", "TEXT")
