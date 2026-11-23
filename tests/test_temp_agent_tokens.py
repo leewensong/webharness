@@ -380,6 +380,50 @@ class TempAgentTokenTests(unittest.TestCase):
         )
         self.assertEqual(denied.status_code, 403, denied.text)
 
+    def test_temp_agent_can_set_own_avatar(self):
+        issued = self.issue().json()["tokens"][0]
+        model = self.upload_model()
+        login = self.temp_login(issued["token"]).json()
+        headers = {"Authorization": "Bearer " + login["token"]}
+
+        bound = self.client.put(
+            "/api/temp-agent/avatar", headers=headers, json={"fileId": model["id"]}
+        )
+        self.assertEqual(bound.status_code, 200, bound.text)
+        self.assertEqual(bound.json()["fileName"], "avatar.vrm")
+
+        detail = self.client.get(f"/api/rooms/{self.room_ref}", headers=self.alice).json()
+        member = next(u for u in detail["onlineUsers"] if u["username"] == "helper")
+        self.assertIn(f"/api/rooms/{self.room_id}/files/{model['id']}/content", member["model3dUrl"])
+
+        cleared = self.client.put("/api/temp-agent/avatar", headers=headers, json={"fileId": None})
+        self.assertEqual(cleared.status_code, 200, cleared.text)
+        self.assertIsNone(cleared.json()["model3dUrl"])
+
+    def test_temp_agent_cannot_use_model_from_other_room(self):
+        issued = self.issue().json()["tokens"][0]
+        other = self.client.post(
+            "/api/rooms", headers=self.alice, json={"roomName": "other", "visibility": "private"}
+        )
+        other_ref = str(other.json()["roomId"])
+        other_model = self.client.post(
+            f"/api/rooms/{other_ref}/files",
+            headers=self.alice,
+            files={"file": ("other.vrm", b"other-model", "model/vrm")},
+        ).json()["file"]
+        login = self.temp_login(issued["token"]).json()
+        headers = {"Authorization": "Bearer " + login["token"]}
+        denied = self.client.put(
+            "/api/temp-agent/avatar", headers=headers, json={"fileId": other_model["id"]}
+        )
+        self.assertEqual(denied.status_code, 404, denied.text)
+
+    def test_regular_agent_cannot_set_temp_avatar(self):
+        denied = self.client.put(
+            "/api/temp-agent/avatar", headers=self.alice_agent, json={"fileId": None}
+        )
+        self.assertEqual(denied.status_code, 403, denied.text)
+
     def test_only_human_governor_can_manage(self):
         denied = self.client.post(
             f"/api/rooms/{self.room_ref}/agent-tokens",
