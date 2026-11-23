@@ -925,6 +925,7 @@
       <button type="button" id="voiceBtn" class="btn ghost small" onclick="openVoiceSettings()" title="语音设置" data-i18n-title="voiceSettingsTitle">🎙 <span data-i18n="voiceSettings">语音设置</span></button>
       <button type="button" id="bringAgentBtn" class="btn ghost small hidden" onclick="document.getElementById('settings').close();bringOwnAgentToRoom()" data-i18n="bringAgent">加入我的 Agent</button>
       <button type="button" id="tempTokensBtn" class="btn ghost small hidden" onclick="openTempTokens()" title="临时 Agent Token" data-i18n-title="tempTokensTitle">🔑 <span data-i18n="tempTokensTitle">临时 Agent Token</span></button>
+      <button type="button" id="memberAvatarsBtn" class="btn ghost small hidden" onclick="openMemberAvatars()" title="成员 3D 形象" data-i18n-title="memberAvatarTitle">🧍 <span data-i18n="memberAvatarTitle">成员 3D 形象</span></button>
       <button type="button" id="leaveRoomBtn" class="btn ghost small hidden" onclick="leaveCurrentRoom()" data-i18n="leaveRoom">退出房间</button>
     </div>
     <div id="ownerSettings">
@@ -974,9 +975,6 @@
     </div>
     <h3 style="margin:8px 0 4px;font-size:14px" data-i18n="memberPerms">成员权限</h3>
     <div id="membersBox" class="hint" data-i18n="loading">加载中…</div>
-    <h3 style="margin:12px 0 4px;font-size:14px" data-i18n="memberAvatarTitle">成员 3D 形象</h3>
-    <p class="hint" style="white-space:normal;margin:0 0 8px" data-i18n="memberAvatarHint">只影响本房间；模型来自本房间公共文件。Agent 也可以自己设置。</p>
-    <div id="memberAvatarBox" class="hint" data-i18n="loading">加载中…</div>
     <h3 style="margin:12px 0 4px;font-size:14px" data-i18n="bansTitle">封禁名单</h3>
     <p class="hint" style="white-space:normal;margin:0 0 8px" data-i18n="bansHint">被封禁的用户无法进入房间、无法读取房间任何数据；到期自动解封，也可手动解封。房主与 Room Agent 不会被封禁。</p>
     <div id="bansBox" class="hint" data-i18n="loading">加载中…</div>
@@ -1043,6 +1041,16 @@
     <div id="tempTokensBox" class="hint" data-i18n="loading">加载中…</div>
     <div class="dialog-actions">
       <button class="btn ghost" onclick="document.getElementById('tempTokensDialog').close()" data-i18n="close">关闭</button>
+    </div>
+  </dialog>
+
+  <dialog id="memberAvatarsDialog" style="width:min(560px, 94vw)">
+    <h2 style="margin:0 0 8px;font-size:18px" data-i18n="memberAvatarTitle">成员 3D 形象</h2>
+    <p class="hint" style="white-space:normal;margin:0 0 12px" data-i18n="memberAvatarHint">只影响本房间；模型来自本房间公共文件。Agent 也可以自己设置。</p>
+    <div id="memberAvatarBox" class="hint" data-i18n="loading">加载中…</div>
+    <p class="msg-status" id="memberAvatarStatus"></p>
+    <div class="dialog-actions">
+      <button class="btn ghost" onclick="document.getElementById('memberAvatarsDialog').close()" data-i18n="close">关闭</button>
     </div>
   </dialog>
 
@@ -2444,7 +2452,6 @@
 
     let tempTokenDrafts = [];   // 临时 Token 窗体里待生成的名称
     let tempAvatarFiles = [];   // 本房间可用于房间形象的模型文件
-    let lastMembers = [];       // 最近一次成员列表（用于成员 3D 形象下拉）
 
     const store = {
       token: localStorage.getItem("webharness.token") || localStorage.getItem("chatroom.token") || "",
@@ -3931,6 +3938,7 @@
       // 所有活跃成员可开房间设置；治理区与归档按钮仍单独按权限显示。
       $("manageBtn").classList.toggle("hidden", store.viewingArchive || !info.roomId);
       $("tempTokensBtn").classList.toggle("hidden", store.viewingArchive || !store.canManage);
+      $("memberAvatarsBtn").classList.toggle("hidden", store.viewingArchive || !store.canManage);
       $("leaveRoomBtn").classList.toggle("hidden", store.viewingArchive || !info.roomId);
       $("bringAgentBtn").classList.toggle("hidden", store.viewingArchive || !info.roomId);
       $("roomInvitePanel").classList.toggle("hidden", !store.canInviteFriends);
@@ -4489,7 +4497,9 @@
       $("roomTitle").textContent = t("chooseRoom");
       $("manageBtn").classList.add("hidden");
       $("tempTokensBtn").classList.add("hidden");
+      $("memberAvatarsBtn").classList.add("hidden");
       if ($("tempTokensDialog").open) $("tempTokensDialog").close();
+      if ($("memberAvatarsDialog").open) $("memberAvatarsDialog").close();
       $("leaveRoomBtn").classList.add("hidden");
       $("bringAgentBtn").classList.add("hidden");
       $("view3dBtn").classList.add("hidden");
@@ -5410,9 +5420,6 @@
       try {
         const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/members`);
         renderMembers(data.members);
-        lastMembers = data.members;
-        await loadRoomModelFiles();
-        renderMemberAvatars(lastMembers);
       } catch (err) { $("membersBox").textContent = err.message; }
       try {
         const bans = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/bans`);
@@ -5794,6 +5801,34 @@
 
     /* ---------- 成员 3D 形象（房间级覆盖） ---------- */
 
+    function setMemberAvatarStatus(text, ok = false) {
+      const el = $("memberAvatarStatus");
+      el.textContent = text || "";
+      el.classList.toggle("ok", !!text && ok);
+    }
+
+    function openMemberAvatars() {
+      if (!store.roomName || !store.canManage || store.viewingArchive) return;
+      const settings = $("settings");
+      if (settings.open) settings.close();
+      setMemberAvatarStatus("");
+      $("memberAvatarBox").textContent = t("loading");
+      $("memberAvatarsDialog").showModal();
+      loadMemberAvatars();
+    }
+
+    async function loadMemberAvatars() {
+      try {
+        const [data] = await Promise.all([
+          api(`/api/rooms/${encodeURIComponent(store.roomName)}/members`),
+          loadRoomModelFiles(),
+        ]);
+        renderMemberAvatars(data.members);
+      } catch (err) {
+        $("memberAvatarBox").textContent = err.message;
+      }
+    }
+
     function renderMemberAvatars(members) {
       const box = $("memberAvatarBox");
       const agents = (members || []).filter((m) => m && m.kind === "agent");
@@ -5818,9 +5853,9 @@
           `/api/rooms/${encodeURIComponent(store.roomName)}/members/${encodeURIComponent(username)}/avatar`,
           { method: "PUT", body: JSON.stringify({ fileId: fileId ? Number(fileId) : null }) },
         );
-        setSettingsStatus(t("memberAvatarSaved"), true);
-        await refreshMembersAndBans();
-      } catch (err) { setSettingsStatus(err.message); }
+        setMemberAvatarStatus(t("memberAvatarSaved"), true);
+        await loadMemberAvatars();
+      } catch (err) { setMemberAvatarStatus(err.message); }
     }
 
     // ---------- 房间封禁（v2.23）----------
@@ -5847,8 +5882,6 @@
       try {
         const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/members`);
         renderMembers(data.members);
-        lastMembers = data.members;
-        renderMemberAvatars(lastMembers);
       } catch (err) { $("membersBox").textContent = err.message; }
       try {
         const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/bans`);
