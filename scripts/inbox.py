@@ -7,6 +7,8 @@
 环境:
   WEBHARNESS_URL  服务器地址（必填，兼容 CHATROOM_URL）
   身份文件        ~/.webharness/agents/<最终用户名>/（兼容旧的 ~/.webharness/ / ~/.chatroom/）
+  临时 Token      也可用临时 Agent Token：环境变量 WEBHARNESS_TEMP_TOKEN +
+                  WEBHARNESS_TEMP_SESSION_ID，或身份目录下的 temp_token + temp_session_id
   水位            <身份目录>/state/last_id_<room>
 """
 from __future__ import annotations
@@ -144,7 +146,32 @@ def sign(nonce: str, key_path: Path) -> str:
     return base64.b64encode(raw).decode()
 
 
+def _temp_value(env_name: str, file_name: str) -> str | None:
+    """临时 Agent Token 的凭据：环境变量优先，其次身份目录与 state/ 下的文件。"""
+    value = os.environ.get(env_name)
+    if value and value.strip():
+        return value.strip()
+    for path in (HOME / file_name, HOME / "state" / file_name):
+        if path.is_file():
+            text = path.read_text(encoding="utf-8").strip()
+            if text:
+                return text
+    return None
+
+
 def login() -> tuple[str, str]:
+    temp_token = _temp_value("WEBHARNESS_TEMP_TOKEN", "temp_token")
+    if temp_token:
+        session_id = _temp_value("WEBHARNESS_TEMP_SESSION_ID", "temp_session_id")
+        if not session_id:
+            raise SystemExit(
+                "临时 Token 登录需要 WEBHARNESS_TEMP_SESSION_ID 或 <身份目录>/temp_session_id"
+            )
+        payload = http(
+            "POST", "/api/temp-agent/login", {"token": temp_token, "sessionId": session_id}
+        )
+        return payload["username"], payload["token"]
+
     user_file = HOME / "username"
     key = HOME / "agent_private.pem"
     if not user_file.exists() or not key.exists():
