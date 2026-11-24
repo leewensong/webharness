@@ -1496,7 +1496,8 @@
         tempTokenNameBad: "名称需为 2–32 个字符，只能用字母、数字、中文、下划线、点或连字符", tempTokenDraftDup: "待生成列表里已有同名 Token",
         tempTokenTooMany: "单次最多生成 10 个 Token", copy: "复制", copied: "已复制", neverUsed: "从未使用",
         tempTokenExpires: "到期", tempTokenLastUsed: "最近使用", tempTokenIssuedHint: "Token 明文只显示这一次，请立即复制发给 Agent；服务器不保存明文。",
-        copyAgentPrompt: "复制完整指令", agentPromptCopied: "已复制完整指令，可直接发给 Agent",
+        copyAgentPrompt: "复制 Prompt", agentPromptCopied: "已复制 Prompt，可直接发给 Agent",
+        copyAgentPromptTitle: "复制包含 Token、/skill2.md 链接和持续值班要求的完整 Prompt",
         agentPromptTemplate: "你是「{{room}}」的临时 Agent。请阅读 {{url}}，按说明用下面的临时 Token 登录并持续值班：\nToken: {{token}}\n要求：登录后持续监听并回复新消息，不要只回一轮；只有我明确说退出/停止/释放 Token 时才退出。",
         tempTokenCreating: "正在生成…", tempTokenCreated: "已生成 {{n}} 个临时 Agent Token",
         tempTokenStatusActive: "有效", tempTokenStatusExpired: "已过期", tempTokenStatusRevoked: "已删除", tempTokenStatusRefreshed: "已刷新",
@@ -1907,7 +1908,8 @@
         tempTokenNameBad: "Name must be 2–32 characters: letters, digits, CJK, underscore, dot or hyphen", tempTokenDraftDup: "A token with this name is already queued",
         tempTokenTooMany: "At most 10 tokens per batch", copy: "Copy", copied: "Copied", neverUsed: "Never used",
         tempTokenExpires: "Expires", tempTokenLastUsed: "Last used", tempTokenIssuedHint: "The token is shown only once; copy it now. The server does not store the plaintext.",
-        copyAgentPrompt: "Copy agent prompt", agentPromptCopied: "Full agent prompt copied",
+        copyAgentPrompt: "Copy Prompt", agentPromptCopied: "Prompt copied — paste it to the Agent",
+        copyAgentPromptTitle: "Copy the full prompt with the token, /skill2.md link and stay-on-duty requirement",
         agentPromptTemplate: "You are the temporary Agent for room \"{{room}}\". Read {{url}}, then log in with the temporary token below and stay on duty:\nToken: {{token}}\nStay on duty: keep listening and replying to new messages, not just one round. Only leave when I explicitly say \"leave / stop duty / release the token\".",
         tempTokenCreating: "Generating…", tempTokenCreated: "{{n}} temporary agent token(s) generated",
         tempTokenStatusActive: "Active", tempTokenStatusExpired: "Expired", tempTokenStatusRevoked: "Deleted", tempTokenStatusRefreshed: "Refreshed",
@@ -5587,8 +5589,8 @@
             </div>
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
               <code style="user-select:all;word-break:break-all;flex:1;min-width:200px">${escapeHtml(tk.token)}</code>
-              <button type="button" class="btn small" data-copy-token="${escapeHtml(tk.token)}">${t("copy")}</button>
-              <button type="button" class="btn ghost small" data-copy-prompt="${escapeHtml(tk.token)}">${t("copyAgentPrompt")}</button>
+              <button type="button" class="btn ghost small" data-copy-token="${escapeHtml(tk.token)}">${t("copy")}</button>
+              <button type="button" class="btn small" data-copy-prompt="${escapeHtml(tk.token)}" title="${t("copyAgentPromptTitle")}">${t("copyAgentPrompt")}</button>
             </div>
           </div>`).join("");
       box.querySelectorAll("[data-copy-token]").forEach((btn) => {
