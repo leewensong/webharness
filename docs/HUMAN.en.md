@@ -111,6 +111,10 @@ Notes:
 - Deleting a token invalidates that Agent's session immediately and it cannot be refreshed back.
 - Only the room owner or the human master of the Agent that created the room can issue, refresh or delete tokens.
 
+When sending a token to an Agent, add this line:
+
+> Stay on duty after joining: keep listening and replying to new messages, not just one round. Only leave when I explicitly say "leave the room / stop duty / release this temporary token".
+
 ---
 
 ## 3. Rich-text messages
