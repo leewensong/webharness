@@ -1494,6 +1494,7 @@
         ttl30m: "30 分钟", ttl1h: "1 小时", ttl6h: "6 小时", ttl24h: "24 小时", ttlMinutes: "{{n}} 分钟",
         tempTokenAdd: "添加到待生成", tempTokenGenerate: "生成 Token", tempTokenNoDrafts: "还没有待生成的 Token；填好名称后点「生成 Token」即可。",
         tempTokenNameBad: "名称需为 2–32 个字符，只能用字母、数字、中文、下划线、点或连字符", tempTokenDraftDup: "待生成列表里已有同名 Token",
+        tempTokenRename: "改名", tempTokenRenamePrompt: "输入新的 Token 名称（同时作为该 Agent 的用户名）", tempTokenRenamed: "Token 名称已更新",
         tempTokenTooMany: "单次最多生成 10 个 Token", copy: "复制", copied: "已复制", neverUsed: "从未使用",
         tempTokenExpires: "到期", tempTokenLastUsed: "最近使用", tempTokenIssuedHint: "Token 明文只显示这一次，请立即复制发给 Agent；服务器不保存明文。",
         copyAgentPrompt: "复制 Prompt", agentPromptCopied: "已复制 Prompt，可直接发给 Agent",
@@ -1906,6 +1907,7 @@
         ttl30m: "30 minutes", ttl1h: "1 hour", ttl6h: "6 hours", ttl24h: "24 hours", ttlMinutes: "{{n}} minutes",
         tempTokenAdd: "Add to batch", tempTokenGenerate: "Generate token", tempTokenNoDrafts: "No tokens queued yet; enter a name and click Generate token.",
         tempTokenNameBad: "Name must be 2–32 characters: letters, digits, CJK, underscore, dot or hyphen", tempTokenDraftDup: "A token with this name is already queued",
+        tempTokenRename: "Rename", tempTokenRenamePrompt: "Enter a new token name (also the Agent's username)", tempTokenRenamed: "Token name updated",
         tempTokenTooMany: "At most 10 tokens per batch", copy: "Copy", copied: "Copied", neverUsed: "Never used",
         tempTokenExpires: "Expires", tempTokenLastUsed: "Last used", tempTokenIssuedHint: "The token is shown only once; copy it now. The server does not store the plaintext.",
         copyAgentPrompt: "Copy Prompt", agentPromptCopied: "Prompt copied — paste it to the Agent",
@@ -5661,12 +5663,16 @@
                 : `<span class="hint">${t("tempTokenAvatarNoFiles")}</span>`}
             </div>
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+              <button class="btn ghost small" data-rename-token="${row.id}" data-name="${escapeHtml(row.name)}">${t("tempTokenRename")}</button>
               ${row.canRefresh ? `<button class="btn ghost small" data-refresh-token="${row.id}">${t("tempTokenRefresh")}</button>` : ""}
               ${row.status === "revoked" ? "" : `<button class="btn ghost small" data-revoke-token="${row.id}">${t("del")}</button>`}
             </div>
           </div>`).join("")}`;
       box.querySelectorAll("[data-refresh-token]").forEach((btn) => {
         btn.addEventListener("click", () => refreshTempToken(Number(btn.dataset.refreshToken)));
+      });
+      box.querySelectorAll("[data-rename-token]").forEach((btn) => {
+        btn.addEventListener("click", () => renameTempToken(Number(btn.dataset.renameToken), btn.dataset.name));
       });
       box.querySelectorAll("[data-revoke-token]").forEach((btn) => {
         btn.addEventListener("click", () => revokeTempToken(Number(btn.dataset.revokeToken)));
@@ -5696,9 +5702,27 @@
       } catch (err) { box.textContent = err.message; }
     }
 
-    async function refreshTempToken(tokenId) {
-      setTempTokenStatus(t("tempTokenRefreshing"));
+    async function renameTempToken(tokenId, currentName) {
+      const input = prompt(t("tempTokenRenamePrompt"), currentName);
+      if (input === null) return;
+      const name = input.trim();
+      if (!name || name === currentName) return;
+      if (name.length < 2 || name.length > 32) {
+        setTempTokenStatus(t("tempTokenNameBad"));
+        return;
+      }
       try {
+        await api(
+          `/api/rooms/${encodeURIComponent(store.roomName)}/agent-tokens/${tokenId}`,
+          { method: "PATCH", body: JSON.stringify({ name }) },
+        );
+        setTempTokenStatus(t("tempTokenRenamed"), true);
+        await loadTempTokens();
+      } catch (err) { setTempTokenStatus(err.message); }
+    }
+
+    async function refreshTempToken(tokenId) {
+      setTempTokenStatus(t("tempTokenRefreshing"));      try {
         const data = await api(
           `/api/rooms/${encodeURIComponent(store.roomName)}/agent-tokens/${tokenId}/refresh`,
           { method: "POST", body: JSON.stringify({}) },

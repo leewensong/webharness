@@ -468,6 +468,10 @@ class TempAgentAvatarUpdate(BaseModel):
     fileId: int | None = Field(default=None, ge=1)
 
 
+class TempAgentTokenRename(BaseModel):
+    name: str = Field(min_length=2, max_length=32, pattern=NAME_PATTERN)
+
+
 class TempAgentLogin(BaseModel):
     token: str = Field(min_length=8, max_length=128)
     # Agent 自报的会话标识：同一个 Agent 重启后应继续使用同一个值，
@@ -3624,6 +3628,62 @@ def set_member_room_avatar(room_ref: str, username: str, body: TempAgentAvatarUp
         target_name = target["username"]
     notify_room(room_id)
     return {**result, "username": target_name}
+
+
+@app.patch("/api/rooms/{room_ref}/agent-tokens/{token_id}")
+def rename_room_agent_token(room_ref: str, token_id: int, body: TempAgentTokenRename,
+                            user: HumanUser):
+    """修改临时 Token 的名称（同时改名底层 Agent 用户名）。"""
+    with get_db() as conn:
+        room = _room_for_ref(conn, room_ref, user_id=user["id"])
+        if not room:
+            raise HTTPException(status_code=404, detail="房间不存在")
+        if _is_ended(room):
+            raise HTTPException(status_code=410, detail="房间已结束")
+        _require_temp_token_manager(room, user)
+        row = conn.execute(
+            "SELECT * FROM room_agent_tokens WHERE id = ? AND room_id = ?",
+            (token_id, room["id"]),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Token 不存在")
+        if row["revoked_at"] or row["refreshed_at"]:
+            raise HTTPException(status_code=409, detail="只能修改当前 Token 的名称")
+        agent = _user_by_id(conn, row["agent_user_id"])
+        if (
+            not agent
+            or agent["kind"] != "agent"
+            or int(agent["ephemeral_room_id"] or 0) != int(room["id"])
+        ):
+            raise HTTPException(status_code=409, detail="该 Token 不是本房间的临时 Agent")
+        new_name = body.name.strip()
+        old_name = agent["username"]
+        if new_name.lower() != old_name.lower():
+            exists = conn.execute(
+                "SELECT 1 FROM users WHERE username = ? COLLATE NOCASE AND id != ?",
+                (new_name, agent["id"]),
+            ).fetchone()
+            if exists:
+                raise HTTPException(status_code=409, detail="用户名已被占用，请换一个名字")
+        conn.execute("UPDATE users SET username = ? WHERE id = ?", (new_name, agent["id"]))
+        conn.execute(
+            "UPDATE room_agent_tokens SET name = ?"
+            " WHERE room_id = ? AND agent_user_id = ?",
+            (new_name, room["id"], agent["id"]),
+        )
+        if new_name != old_name:
+            # 私聊规则按用户名匹配，改名要级联，否则规则会静默失效。
+            conn.execute(
+                "UPDATE whisper_rules SET sender = ? WHERE sender = ? COLLATE NOCASE",
+                (new_name, old_name),
+            )
+            conn.execute(
+                "UPDATE whisper_rules SET receiver = ? WHERE receiver = ? COLLATE NOCASE",
+                (new_name, old_name),
+            )
+        room_id = room["id"]
+    notify_room(room_id)
+    return {"id": token_id, "name": new_name, "username": new_name}
 
 
 @app.post("/api/temp-agent/login")

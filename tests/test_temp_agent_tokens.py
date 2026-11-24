@@ -531,6 +531,54 @@ class TempAgentTokenTests(unittest.TestCase):
         self.assertEqual(main_skill.status_code, 200)
         self.assertIn("/skill2.md", main_skill.text)
 
+    def test_rename_temp_token_updates_agent_and_history(self):
+        issued = self.issue().json()["tokens"][0]
+        login = self.temp_login(issued["token"]).json()
+        headers = {"Authorization": "Bearer " + login["token"]}
+        self.client.post(
+            f"/api/rooms/{self.room_ref}/messages", headers=headers, json={"content": "改名之前"}
+        )
+
+        renamed = self.client.patch(
+            f"/api/rooms/{self.room_ref}/agent-tokens/{issued['id']}",
+            headers=self.alice,
+            json={"name": "renamed-helper"},
+        )
+        self.assertEqual(renamed.status_code, 200, renamed.text)
+        self.assertEqual(renamed.json()["name"], "renamed-helper")
+
+        listing = self.client.get(
+            f"/api/rooms/{self.room_ref}/agent-tokens", headers=self.alice
+        ).json()
+        self.assertEqual(listing["tokens"][0]["name"], "renamed-helper")
+        self.assertEqual(listing["tokens"][0]["agentUsername"], "renamed-helper")
+
+        # 改名后旧会话 token 仍然有效，历史消息显示新用户名。
+        messages = self.client.get(
+            f"/api/rooms/{self.room_ref}/messages", headers=headers
+        ).json()["messages"]
+        self.assertTrue(
+            any(m["username"] == "renamed-helper" and m["content"] == "改名之前" for m in messages)
+        )
+        again = self.temp_login(issued["token"], "session-a")
+        self.assertEqual(again.status_code, 200, again.text)
+        self.assertEqual(again.json()["username"], "renamed-helper")
+
+        # 与已有用户名冲突 → 409；非治理者 → 403。
+        second = self.issue(names=("other-helper",)).json()["tokens"][0]
+        conflict = self.client.patch(
+            f"/api/rooms/{self.room_ref}/agent-tokens/{second['id']}",
+            headers=self.alice,
+            json={"name": "alice"},
+        )
+        self.assertEqual(conflict.status_code, 409, conflict.text)
+        denied = self.client.patch(
+            f"/api/rooms/{self.room_ref}/agent-tokens/{second['id']}",
+            headers=self.bob,
+            json={"name": "bob-helper"},
+        )
+        self.assertEqual(denied.status_code, 403, denied.text)
+
     def test_only_human_governor_can_manage(self):
         denied = self.client.post(
             f"/api/rooms/{self.room_ref}/agent-tokens",
