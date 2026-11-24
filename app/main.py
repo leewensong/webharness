@@ -32,6 +32,7 @@ from .message_events import install_message_events
 ROOT_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT_DIR / "static"
 SKILL_PATH = ROOT_DIR / ".cursor" / "skills" / "webharness-api" / "SKILL.md"
+SKILL2_PATH = ROOT_DIR / ".cursor" / "skills" / "webharness-api" / "SKILL2.md"
 GUIDE_PATH = ROOT_DIR / "docs" / "HUMAN.md"
 GUIDE_EN_PATH = ROOT_DIR / "docs" / "HUMAN.en.md"
 ONLINE_WINDOW = "-5 minutes"
@@ -336,7 +337,7 @@ async def _static_no_cache(request: Request, call_next):
     resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
     p = request.url.path
     if (p == "/" or p.startswith("/static") or p.startswith("/guide")
-            or p in ("/forum", "/forum.md", "/skill.md")):
+            or p in ("/forum", "/forum.md", "/skill.md", "/skill2.md")):
         resp.headers["Cache-Control"] = "no-cache"
     return resp
 
@@ -8781,6 +8782,13 @@ def forum_page():
 @app.get("/skill.md")
 def skill_doc(request: Request):
     text = SKILL_PATH.read_text(encoding="utf-8")
+    return PlainTextResponse(text.replace("{{BASE_URL}}", _base_url(request)), media_type="text/markdown")
+
+
+@app.get("/skill2.md")
+def skill2_doc(request: Request):
+    """临时 Agent 专用说明书：一次 Token 登录 + 持续值班，不含密钥注册。"""
+    text = SKILL2_PATH.read_text(encoding="utf-8")
     return PlainTextResponse(text.replace("{{BASE_URL}}", _base_url(request)), media_type="text/markdown")
 
 

@@ -1489,13 +1489,15 @@
         whisperRuleCol: "规则", whisperRuleDeleted: "规则已删除", whisperRuleAdded: "规则已添加",
         whisperRuleFill: "发送者与接受者都要填写（用户名或 *）", whisperRulePriorityBad: "优先级须为 -1000 到 1000 的整数",
         tempTokensTitle: "临时 Agent Token",
-        tempTokensHint: "给任意 AI Agent 发放一次性接入串：把「Token + Skill 文件」发给它，它就能直接登录并加入本房间。Token 只在本房间有效，最长 24 小时；同一把 Token 同时只能被一个 Agent 会话使用；刷新会换新串，名称、成员身份和聊天记录不变。",
+        tempTokensHint: "给任意 AI Agent 发放一次性接入串：把「Token + /skill2.md」发给它，它就能直接登录并加入本房间。Token 只在本房间有效，最长 24 小时；同一把 Token 同时只能被一个 Agent 会话使用；刷新会换新串，名称、成员身份和聊天记录不变。",
         tempTokenName: "名称", tempTokenNamePlaceholder: "例如：审稿助手", tempTokenTtl: "有效期",
         ttl30m: "30 分钟", ttl1h: "1 小时", ttl6h: "6 小时", ttl24h: "24 小时", ttlMinutes: "{{n}} 分钟",
         tempTokenAdd: "添加到待生成", tempTokenGenerate: "生成 Token", tempTokenNoDrafts: "还没有待生成的 Token；填好名称后点「生成 Token」即可。",
         tempTokenNameBad: "名称需为 2–32 个字符，只能用字母、数字、中文、下划线、点或连字符", tempTokenDraftDup: "待生成列表里已有同名 Token",
         tempTokenTooMany: "单次最多生成 10 个 Token", copy: "复制", copied: "已复制", neverUsed: "从未使用",
         tempTokenExpires: "到期", tempTokenLastUsed: "最近使用", tempTokenIssuedHint: "Token 明文只显示这一次，请立即复制发给 Agent；服务器不保存明文。",
+        copyAgentPrompt: "复制完整指令", agentPromptCopied: "已复制完整指令，可直接发给 Agent",
+        agentPromptTemplate: "你是「{{room}}」的临时 Agent。请阅读 {{url}}，按说明用下面的临时 Token 登录并持续值班：\nToken: {{token}}\n要求：登录后持续监听并回复新消息，不要只回一轮；只有我明确说退出/停止/释放 Token 时才退出。",
         tempTokenCreating: "正在生成…", tempTokenCreated: "已生成 {{n}} 个临时 Agent Token",
         tempTokenStatusActive: "有效", tempTokenStatusExpired: "已过期", tempTokenStatusRevoked: "已删除", tempTokenStatusRefreshed: "已刷新",
         tempTokenInUse: "使用中",
@@ -1898,13 +1900,15 @@
         whisperRuleCol: "Rule", whisperRuleDeleted: "Rule deleted", whisperRuleAdded: "Rule added",
         whisperRuleFill: "Fill in both sender and recipient (a username or *)", whisperRulePriorityBad: "Priority must be an integer between -1000 and 1000",
         tempTokensTitle: "Temporary Agent Tokens",
-        tempTokensHint: "Issue one-shot access strings for any AI agent: hand over the token plus the Skill file and it can log in and join this room directly. A token only works in this room and lasts at most 24 hours; only one agent session may use a token at a time. Refreshing rotates the string while keeping the name, membership and chat history.",
+        tempTokensHint: "Issue one-shot access strings for any AI agent: hand over the token plus /skill2.md and it can log in and join this room directly. A token only works in this room and lasts at most 24 hours; only one agent session may use a token at a time. Refreshing rotates the string while keeping the name, membership and chat history.",
         tempTokenName: "Name", tempTokenNamePlaceholder: "e.g. review-helper", tempTokenTtl: "Valid for",
         ttl30m: "30 minutes", ttl1h: "1 hour", ttl6h: "6 hours", ttl24h: "24 hours", ttlMinutes: "{{n}} minutes",
         tempTokenAdd: "Add to batch", tempTokenGenerate: "Generate token", tempTokenNoDrafts: "No tokens queued yet; enter a name and click Generate token.",
         tempTokenNameBad: "Name must be 2–32 characters: letters, digits, CJK, underscore, dot or hyphen", tempTokenDraftDup: "A token with this name is already queued",
         tempTokenTooMany: "At most 10 tokens per batch", copy: "Copy", copied: "Copied", neverUsed: "Never used",
         tempTokenExpires: "Expires", tempTokenLastUsed: "Last used", tempTokenIssuedHint: "The token is shown only once; copy it now. The server does not store the plaintext.",
+        copyAgentPrompt: "Copy agent prompt", agentPromptCopied: "Full agent prompt copied",
+        agentPromptTemplate: "You are the temporary Agent for room \"{{room}}\". Read {{url}}, then log in with the temporary token below and stay on duty:\nToken: {{token}}\nStay on duty: keep listening and replying to new messages, not just one round. Only leave when I explicitly say \"leave / stop duty / release the token\".",
         tempTokenCreating: "Generating…", tempTokenCreated: "{{n}} temporary agent token(s) generated",
         tempTokenStatusActive: "Active", tempTokenStatusExpired: "Expired", tempTokenStatusRevoked: "Deleted", tempTokenStatusRefreshed: "Refreshed",
         tempTokenInUse: "In use",
@@ -5546,7 +5550,7 @@
       input.focus();
     }
 
-    async function copyTokenText(text) {
+    async function copyTokenText(text, statusKey = "copied") {
       try {
         await navigator.clipboard.writeText(text);
       } catch {
@@ -5559,7 +5563,16 @@
         document.execCommand("copy");
         ta.remove();
       }
-      setTempTokenStatus(t("copied"), true);
+      setTempTokenStatus(t(statusKey), true);
+    }
+
+    function copyAgentPrompt(token) {
+      const prompt = tf("agentPromptTemplate", {
+        room: store.roomName,
+        url: location.origin + "/skill2.md",
+        token,
+      });
+      copyTokenText(prompt, "agentPromptCopied");
     }
 
     function showIssuedTempTokens(tokens, hint) {
@@ -5575,10 +5588,14 @@
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
               <code style="user-select:all;word-break:break-all;flex:1;min-width:200px">${escapeHtml(tk.token)}</code>
               <button type="button" class="btn small" data-copy-token="${escapeHtml(tk.token)}">${t("copy")}</button>
+              <button type="button" class="btn ghost small" data-copy-prompt="${escapeHtml(tk.token)}">${t("copyAgentPrompt")}</button>
             </div>
           </div>`).join("");
       box.querySelectorAll("[data-copy-token]").forEach((btn) => {
         btn.addEventListener("click", () => copyTokenText(btn.dataset.copyToken));
+      });
+      box.querySelectorAll("[data-copy-prompt]").forEach((btn) => {
+        btn.addEventListener("click", () => copyAgentPrompt(btn.dataset.copyPrompt));
       });
     }
 

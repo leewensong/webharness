@@ -517,6 +517,16 @@ class TempAgentTokenTests(unittest.TestCase):
         agent = next(m for m in members["members"] if m["username"] == "alice-agent")
         self.assertIsNone(agent["roomAvatarFileId"])
 
+    def test_skill2_doc_is_served_for_temp_agents(self):
+        response = self.client.get("/skill2.md")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("/api/temp-agent/login", response.text)
+        self.assertIn("持续值班", response.text)
+        self.assertNotIn("{{BASE_URL}}", response.text)
+        main_skill = self.client.get("/skill.md")
+        self.assertEqual(main_skill.status_code, 200)
+        self.assertIn("/skill2.md", main_skill.text)
+
     def test_only_human_governor_can_manage(self):
         denied = self.client.post(
             f"/api/rooms/{self.room_ref}/agent-tokens",
