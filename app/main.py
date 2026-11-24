@@ -3410,6 +3410,7 @@ def list_room_agent_tokens(room_ref: str, user: HumanUser):
                    ON rma.room_id = t.room_id AND rma.user_id = u.id
             LEFT JOIN room_files rf ON rf.id = rma.file_id
             WHERE t.room_id = ?
+              AND t.revoked_at IS NULL AND t.refreshed_at IS NULL
             ORDER BY t.id DESC LIMIT 100
             """,
             (room["id"],),

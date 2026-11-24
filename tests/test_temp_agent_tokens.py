@@ -177,9 +177,9 @@ class TempAgentTokenTests(unittest.TestCase):
         listing = self.client.get(
             f"/api/rooms/{self.room_ref}/agent-tokens", headers=self.alice
         ).json()
-        statuses = {row["id"]: row["status"] for row in listing["tokens"]}
-        self.assertEqual(statuses[issued["id"]], "refreshed")
-        self.assertEqual(statuses[refreshed.json()["id"]], "active")
+        # 旧序列号已刷新，属于历史记录，不再出现在管理列表。
+        self.assertEqual([row["id"] for row in listing["tokens"]], [refreshed.json()["id"]])
+        self.assertEqual(listing["tokens"][0]["status"], "active")
         self.assertEqual(listing["activeCount"], 1)
 
         # 已刷新的旧行不能再次刷新。
@@ -205,6 +205,10 @@ class TempAgentTokenTests(unittest.TestCase):
         self.assertEqual(
             self.client.get(f"/api/rooms/{self.room_ref}/messages", headers=headers).status_code, 401
         )
+        listing = self.client.get(
+            f"/api/rooms/{self.room_ref}/agent-tokens", headers=self.alice
+        ).json()
+        self.assertNotIn(issued["id"], [row["id"] for row in listing["tokens"]])
 
     def test_expired_token_can_be_refreshed(self):
         issued = self.issue().json()["tokens"][0]
