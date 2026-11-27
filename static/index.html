@@ -1682,7 +1682,7 @@
         templateScriptNone: "无脚本附件",
         rulesPlaceholder: "房主填写的规则，未来由 Room Agent 依此执行（如私聊黑白名单、禁言）",
         roomAgentLabel: "Room Agent（可空）",
-        roomAgentNone: "不设置",
+        roomAgentNone: "不设置", agentTempSuffix: "临时",
         roomAgentHint: "选中的 Agent 未来可按上面的规则执行房间治理。",
         sceneLabel: "3D 场景（可选）",
         sceneNone: "不使用场景（展厅）",
@@ -2095,7 +2095,7 @@
         templateScriptNone: "No script attached",
         rulesPlaceholder: "Rules written by the owner; a Room Agent will act on them (e.g. whisper allow/deny lists, muting)",
         roomAgentLabel: "Room Agent (optional)",
-        roomAgentNone: "None",
+        roomAgentNone: "None", agentTempSuffix: "temp",
         roomAgentHint: "The chosen Agent can later enforce the rules above in this room.",
         sceneLabel: "3D scene (optional)",
         sceneNone: "No scene (gallery)",
@@ -4096,13 +4096,19 @@
       } catch (err) { setHint(err.message || String(err)); }
     }
 
-    async function fillRoomAgentSelect(selectId, selected) {
+    async function fillRoomAgentSelect(selectId, selected, roomName) {
       const sel = $(selectId);
       if (!sel) return;
       let agents = [];
-      try { agents = (await api("/api/agents")).agents; } catch { agents = []; }
+      const url = roomName
+        ? `/api/rooms/${encodeURIComponent(roomName)}/agent-candidates`
+        : "/api/agents";
+      try { agents = (await api(url)).agents; } catch { agents = []; }
       sel.innerHTML = `<option value="">${t("roomAgentNone")}</option>`
-        + agents.map((a) => `<option value="${escapeHtml(a.username)}">${escapeHtml(a.username)}</option>`).join("");
+        + agents.map((a) => {
+          const suffix = a.ephemeral ? ` (${t("agentTempSuffix")})` : "";
+          return `<option value="${escapeHtml(a.username)}">${escapeHtml(a.username + suffix)}</option>`;
+        }).join("");
       sel.value = selected && agents.some((a) => a.username === selected) ? selected : "";
     }
 
@@ -5441,7 +5447,7 @@
         const rules = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/whisper-rules`);
         renderWhisperRules(rules.rules);
       } catch (err) { $("whisperRulesBox").textContent = err.message; }
-      await fillRoomAgentSelect("editRoomAgent", store.roomAgent);
+      await fillRoomAgentSelect("editRoomAgent", store.roomAgent, store.roomName);
       $("editSceneUrl").value = "";
       await loadSceneOptions("editScene", store.scene);
       await mountScenePicker("edit", store.scene);
