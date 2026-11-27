@@ -945,6 +945,9 @@
     <label style="display:flex;align-items:center;gap:8px;margin:4px 0 12px">
       <input type="checkbox" id="editFilesLocked" style="width:auto;margin:0" /> <span data-i18n="filesLockToggle">锁定共同文件（房主 / Room Agent 仍可编辑）</span>
     </label>
+    <label style="display:flex;align-items:center;gap:8px;margin:4px 0 12px">
+      <input type="checkbox" id="editA2A" style="width:auto;margin:0" /> <span data-i18n="a2aToggle">A2A 端口映射（WebSocket 中继，默认关闭）</span>
+    </label>
     <label for="editRules" data-i18n="rulesLabel">房间规则（可空）</label>
     <textarea id="editRules" rows="3" maxlength="32000" style="resize:vertical" data-i18n-placeholder="rulesPlaceholder" placeholder="房主填写的规则，未来由 Room Agent 依此执行（如私聊黑白名单、禁言）"></textarea>
     <h3 style="margin:8px 0 4px;font-size:14px" data-i18n="sceneTitle">3D 场景</h3>
@@ -1480,7 +1483,7 @@
         attachTitle: "发送附件", imageTitle: "发送图片", micTitle: "语音输入：说话转文字", send: "发送",
         online: "房间成员", onlineHint: "灰色表示当前不在线", peopleEmpty: "加入房间后显示",
         roomSettings: "房间设置", manageRoom: "管理房间", roomNameLabel: "房间名称", newPwdLabel: "新加入密码（留空表示不修改）",
-        optional: "可选", visibilityLabel: "可见性", muteAll: "全体禁言（仅房主可发言）",
+        optional: "可选", visibilityLabel: "可见性", muteAll: "全体禁言（仅房主可发言）", a2aToggle: "A2A 端口映射（WebSocket 中继，默认关闭）",
         memberPerms: "成员权限", loading: "加载中…", archiveRoom: "归档房间", removePwd: "取消密码",
         whisperRulesTitle: "私聊权限", whisperRuleType: "类型", whisperRulePriority: "优先级",
         whisperRulesHint: "规则按优先级从高到低生效，同优先级「禁止」优先；没有规则命中时默认允许（即允许所有人互相私聊）。发送者/接受者填用户名或 *（所有人）。规则只限制发送，不影响已发出的消息。",
@@ -1893,7 +1896,7 @@
         attachTitle: "Send attachment", imageTitle: "Send image", micTitle: "Voice input: speak to type", send: "Send",
         online: "Room members", onlineHint: "Gray means currently away", peopleEmpty: "Shown after joining a room",
         roomSettings: "Room settings", manageRoom: "Manage room", roomNameLabel: "Room name", newPwdLabel: "New join password (empty = keep current)",
-        optional: "optional", visibilityLabel: "Visibility", muteAll: "Mute everyone (only the owner can speak)",
+        optional: "optional", visibilityLabel: "Visibility", muteAll: "Mute everyone (only the owner can speak)", a2aToggle: "A2A port mapping (WebSocket relay, off by default)",
         memberPerms: "Member permissions", loading: "Loading…", archiveRoom: "Archive room", removePwd: "Remove password",
         whisperRulesTitle: "Whisper permissions", whisperRuleType: "Type", whisperRulePriority: "Priority",
         whisperRulesHint: "Rules apply highest-priority first; on a tie deny wins. With no matching rule, whispering is allowed by default (everyone may whisper everyone). Sender/recipient take a username or * (everyone). Rules gate sending only and never affect messages already sent.",
@@ -3961,6 +3964,7 @@
         $("editVisibility").value = info.visibility;
         $("editMuted").checked = !!info.muted;
         $("editFilesLocked").checked = !!(info.files && info.files.locked);
+        $("editA2A").checked = !!info.a2aTunnelEnabled;
         $("editRules").value = info.rules || "";
       }
       const onlineUsers = store.viewingArchive ? [] : (info.onlineUsers || []);
@@ -5983,6 +5987,7 @@
           visibility: $("editVisibility").value,
           muted: $("editMuted").checked,
           filesLocked: $("editFilesLocked").checked,
+          a2aTunnel: $("editA2A").checked,
           rules: $("editRules").value.trim(),
           roomAgent: $("editRoomAgent").value,
         };

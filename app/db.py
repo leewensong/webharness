@@ -633,6 +633,9 @@ def init_db() -> None:
         _add_column_if_missing(conn, "rooms", "xr_state", "TEXT")
         # 共同文件：房间级锁定开关 + 列表版本号（计数器，删除类变更无法用时间戳推导）
         _add_column_if_missing(conn, "rooms", "files_locked", "INTEGER NOT NULL DEFAULT 0")
+        # A2A 端口映射（v2.39）：房间级开关，默认关闭，房主在房间设置里开启后
+        # 成员才可建立 /api/rooms/{room}/a2a 的 WebSocket 中继连接。
+        _add_column_if_missing(conn, "rooms", "a2a_enabled", "INTEGER NOT NULL DEFAULT 0")
         _add_column_if_missing(conn, "rooms", "files_revision", "INTEGER NOT NULL DEFAULT 0")
         _add_column_if_missing(
             conn,
