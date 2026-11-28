@@ -61,6 +61,7 @@ try {
     return { frames: window.__whLatency.frames, samples: window.__whLatency.samples, desks: window.__xrDebug.files()._dbg.desks() };
   });
   result.errors = errors;
+  await page.screenshot({ path: '/tmp/whdev/agent008-desk.png' });
   await writeFile(out, JSON.stringify(result));
   const gaps = result.frames.slice(1).map((f, i) => f.t - result.frames[i].t).filter(x => x >= 0).sort((a, b) => a - b);
   const ahead = result.samples.map(s => s.ahead).filter(Number.isFinite).sort((a, b) => a - b);

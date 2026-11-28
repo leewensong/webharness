@@ -265,7 +265,12 @@ export async function createDesk(opts) {
 
   async function exchangeTicket(code) {
     const ua = "fxgdesk/1.0";
-    const base = { baseUrl: origin, headers: { Host: `127.0.0.1:${cfg.port}`, Origin: origin, "User-Agent": ua } };
+    /* CUA 的 /authorize/api/browser-login 要求 Origin 与 Host 相等
+       （cua-core gateway/human_authorization.go:authorizationSameOrigin）；
+       经隧道访问时必须把 Host 和 Origin 一起改写成对端的 127.0.0.1:<port>，
+       否则 Origin=webharness.chat ≠ Host=127.0.0.1:<port> 会被判 403 AUTH_CSRF_INVALID。 */
+    const authority = `127.0.0.1:${cfg.port}`;
+    const base = { baseUrl: origin, headers: { Host: authority, Origin: `http://${authority}`, "User-Agent": ua } };
     const r1 = await a2aHttp(stream, { ...base, method: "GET", path: "/authorize/api/browser" });
     if (r1.status !== 200) throw new Error(`authorize ${r1.status}`);
     let csrf = "";
@@ -279,8 +284,20 @@ export async function createDesk(opts) {
     const body = await r2.text();
     let tk = "";
     try { const j = JSON.parse(body); tk = j.ticket || j.token || ""; } catch (e) {}
-    if (r2.status !== 200 || !tk) throw new Error(`login ${r2.status}`);
+    if (r2.status !== 200 || !tk) throw new Error(`login ${r2.status} ${body.slice(0, 160)}`);
     return tk;
+  }
+
+  /* 换票/探活加超时：对端离线时中继的 error 帧可能早于 onError 绑定到达，
+     没有超时就会永远停在「正在换取票据」。超时按连接失败处理并重建流。 */
+  function withTimeout(promise, ms, what) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`${what} timeout`)), ms);
+      promise.then(
+        (v) => { clearTimeout(timer); resolve(v); },
+        (e) => { clearTimeout(timer); reject(e); },
+      );
+    });
   }
 
   async function connect() {
@@ -300,10 +317,10 @@ export async function createDesk(opts) {
       if (!ticket) {
         if (cfg.accessCode) {
           setStatus(t("deskExchanging"), "");
-          ticket = await exchangeTicket(cfg.accessCode);
+          ticket = await withTimeout(exchangeTicket(cfg.accessCode), 20000, t("deskTicketTimeout"));
         } else {
           /* 无访问码：先探一下 /remotedesk/ 是否放行（本机免授权模式），不放行就提示 */
-          const probe = await a2aHttp(stream, { ...base, method: "GET", path: "/remotedesk/" });
+          const probe = await withTimeout(a2aHttp(stream, { ...base, method: "GET", path: "/remotedesk/" }), 10000, t("deskTicketTimeout"));
           if (probe.status === 401 || probe.status === 403) throw new Error("need_code");
         }
       }

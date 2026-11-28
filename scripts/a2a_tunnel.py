@@ -389,7 +389,7 @@ class TunnelManager:
         ftype = frame.get("type")
         conn = frame.get("conn")
         if ftype == "open" and self.mode == "expose" and isinstance(conn, int):
-            self._accept_open(conn, frame)
+            self._accept_open(conn, frame, msg.get("from") or self.peer)
             return
         tunnel = self.tunnels.get(conn) if isinstance(conn, int) else None
         if not tunnel:
@@ -413,17 +413,17 @@ class TunnelManager:
                 tunnel.close()
                 self._drop(conn)
 
-    def _accept_open(self, conn: int, frame: dict) -> None:
+    def _accept_open(self, conn: int, frame: dict, sender: str) -> None:
         hint = frame.get("targetPort")
         target = self.port if not isinstance(hint, int) or hint <= 0 else self.port
         try:
             sock = socket.create_connection(("127.0.0.1", target), timeout=10)
         except OSError as exc:
             log(event="open_failed", conn=conn, port=target, error=str(exc))
-            self.ws.send_json({"type": "to", "to": self.peer,
+            self.ws.send_json({"type": "to", "to": sender,
                                "frame": {"type": "close", "conn": conn, "half": False}})
             return
-        tunnel = Tunnel(conn, sock, self.ws, self.peer, target, on_done=self._drop)
+        tunnel = Tunnel(conn, sock, self.ws, sender, target, on_done=self._drop)
         with self.lock:
             if len(self.tunnels) >= MAX_TUNNELS:
                 sock.close()
