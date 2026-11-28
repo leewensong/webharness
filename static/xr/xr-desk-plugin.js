@@ -36,6 +36,7 @@ function adaptDesk(desk) {
     debug: () => ({
       status: desk.status(), state: desk.state(),
       controlling: desk.isControlling(), focused: desk.isFocused(),
+      latency: desk.latency(),
     }),
   };
 }
@@ -51,7 +52,7 @@ export const fxgDeskPropPlugin = Object.freeze({
         "",
         `${t("deskPeer")}: ${c.peer}:${c.port}`,
         `${t("deskAccessCode")}: ${c.accessCode ? "••••••" : t("deskNoCode")}`,
-        `${t("deskQuality")}: ${c.maxWidth === 1280 ? "1280×720" : "1920×1080"} @ ${c.fps}fps`,
+        `${t("deskQuality")}: ${t("deskNativeQuality")} @ ${c.fps}fps`,
         ...(c.title ? ["", c.title] : []),
         "",
         t("deskPlaceHint"),

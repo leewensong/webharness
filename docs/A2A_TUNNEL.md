@@ -114,7 +114,7 @@ curl -sS http://127.0.0.1:18081/
 - `a2aHttp(stream, {method, path, headers, body})`：HTTP/1.1 over stream，支持 Content-Length 与 chunked 响应；HTTP/1.1 必带 Host（缺省从 `baseUrl` 补）。
 - `new A2AWebSocket(stream, url)`：RFC6455 客户端（客户端帧掩码），接口同浏览器 `WebSocket`（`onopen/onmessage/onclose/onerror/send/close`，`binaryType=arraybuffer`）。
 
-`static/xr/xr-desk.js` 用它们把 `.fxgdesk` 文件渲染成一台显示器：访问码 → `GET /authorize/api/browser`（csrf + cookie）→ `POST /authorize/api/browser-login` 换票据 → `/remotedesk/ws?ticket=&max_width=&fps=&format=`；画面走 vendored CUA 播放器（MSE fMP4，JPEG 回落）；输入在人类接管后发送（`pointer/button/scroll/key`，与 2D tester 同一门控）。
+`static/xr/xr-desk.js` 用它们把 `.fxgdesk` 文件渲染成一台显示器：访问码 → `GET /authorize/api/browser`（csrf + cookie）→ `POST /authorize/api/browser-login` 换票据 → `/remotedesk/ws?ticket=&max_width=&fps=&format=`；画面走 vendored CUA 播放器（MSE fMP4，JPEG 回落）；输入在人类接管后发送（`pointer/button/scroll/key`，与 2D tester 同一门控）。CUA ≥ 0.3.18 忽略 `max_width` 并统一输出对端屏幕的原生分辨率（通常 1080p），多个观看端共享同分辨率管线；XR 控制条不再提供 720p/1080p 切换，旧 `.fxgdesk.maxWidth` 只为兼容保留。
 
 测试：`node tests/xr_a2a_node_test.mjs`（协议层，进程内假中继）；`scripts/e2e_xr_desk.mjs`（真中继 + Python expose + 真 Chrome，见文件头注释）。
 

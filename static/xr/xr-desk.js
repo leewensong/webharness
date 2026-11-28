@@ -8,7 +8,7 @@ import * as THREE from "three";
 import { a2aHttp, A2AWebSocket } from "./xr-a2a.js";
 import "./cua-live-desktop.js";
 
-/* 尺寸（米）：显示器以宽为最长边 = 1.0；下方留控制条（状态 + 4 个按钮） */
+/* 尺寸（米）：显示器以宽为最长边 = 1.0；下方留控制条（状态 + 3 个按钮） */
 const FW = 1.0, FD = 0.045, BEZEL = 0.03;
 const SW = 0.94, SH = +(SW * 9 / 16).toFixed(5);          // 0.52875
 const CH = 0.075;                                          // 控制条高
@@ -17,13 +17,14 @@ const SCREEN_Y = +(FH / 2 - BEZEL - SH / 2).toFixed(5);
 const CTRL_Y = -(FH / 2 - BEZEL - CH / 2);
 const NECK_W = 0.08, NECK_H = 0.16, BASE_H = 0.02, BASE_D = 0.22, BASE_W = 0.4;
 const CTRL_PX_W = 1024, CTRL_PX_H = Math.round(CTRL_PX_W * CH / SW);
-const BTN_N = 4, BTN_W = 150, BTN_GAP = 14, BTN_X0 = 10;
+const BTN_W = 150, BTN_GAP = 14, BTN_X0 = 10;
 const FRAME_COLOR = 0x1c2230;
 const RETRY_MS = [3000, 5000, 8000, 10000];
 
 function clamp01(v) { return Math.min(1, Math.max(0, Number(v) || 0)); }
 
-/* 解析 .fxgdesk：{peer, port, accessCode?, maxWidth?, fps?, title?} */
+/* 解析 .fxgdesk：{peer, port, accessCode?, maxWidth?(废弃兼容), fps?(显示兜底), title?}
+   分辨率/帧率由云端 CUA 启动时 pin，观看端不再协商。 */
 export function parseDeskConfig(text) {
   let raw;
   try { raw = JSON.parse(text); } catch (e) { throw new Error("fxgdesk: not JSON"); }
@@ -32,7 +33,7 @@ export function parseDeskConfig(text) {
     port: Number(raw.port),
     accessCode: raw.accessCode == null ? "" : String(raw.accessCode),
     maxWidth: [1280, 1920].includes(Number(raw.maxWidth)) ? Number(raw.maxWidth) : 1280,
-    fps: Math.min(30, Math.max(5, Number(raw.fps) || 24)),
+    fps: Math.min(30, Math.max(5, Number(raw.fps) || 30)), /* 仅显示兜底：真实 fps 以 meta 为准 */
     title: typeof raw.title === "string" ? raw.title.trim().slice(0, 40) : "",
   };
   if (!cfg.peer || !Number.isInteger(cfg.port) || cfg.port < 1 || cfg.port > 65535) {
@@ -64,6 +65,56 @@ export async function createDesk(opts) {
   let controlling = false, focused = false;
   let lastStatus = "", lastKind = "", lastState = null;
   let onScreenTex = null; /* 当前屏幕纹理（video / jpeg canvas / 状态画布） */
+
+  /* ---------- 端到端延迟（旁路观测，不改 vendored 播放器） ----------
+     播放器每帧的 fMP4 头里带 epoch_ms（云端编码时刻）。这里包一层 WebSocket，
+     在把消息交给播放器之前顺带读一下 epoch_ms，再用「本地墙钟 - epoch_ms + 缓冲领先量」
+     估算玻璃到玻璃的延迟。单调钟换算避免系统时间跳变影响展示。 */
+  const perfNow = (() => {
+    const p = (opts.window && opts.window.performance) || (typeof performance !== "undefined" ? performance : null);
+    if (!p || typeof p.now !== "function") return null;
+    return () => p.now();
+  })();
+  const clockBase = { date: Date.now(), perf: perfNow ? perfNow() : 0 };
+  function nowWall() {
+    if (!perfNow) return Date.now();
+    return clockBase.date + (perfNow() - clockBase.perf);
+  }
+  let lastEpochMs = 0;      /* 最近一帧 fMP4 头的服务端时间 */
+  let lastFrameAt = 0;      /* 收到该帧的本地墙钟 */
+  let liveFps = 0;          /* meta 帧上报的真实帧率（0.3.22 起由云端 pin，忽略观看端请求） */
+  function peekFrame(data) {
+    if (typeof data === "string") {
+      /* 文本帧：meta 里的 fps 才是云端实际在跑的帧率 */
+      try {
+        const msg = JSON.parse(data);
+        if (msg && msg.type === "meta" && Number(msg.fps) > 0) liveFps = Number(msg.fps);
+      } catch (e) { /* 非 JSON 文本忽略 */ }
+      return;
+    }
+    if (!(data instanceof ArrayBuffer) || !Cua.parseBinaryFrame) return;
+    let f = null;
+    try { f = Cua.parseBinaryFrame(data); } catch (e) { return; }
+    const h = f && f.header;
+    if (!h || !h.epoch_ms) return;
+    lastEpochMs = Number(h.epoch_ms) || 0;
+    lastFrameAt = nowWall();
+  }
+  function bufferedAheadSec() {
+    try {
+      if (!video.buffered || !video.buffered.length) return 0;
+      return Math.max(0, video.buffered.end(video.buffered.length - 1) - video.currentTime);
+    } catch (e) { return 0; }
+  }
+  /* 返回 { ms, rawMs, aheadMs } 或 null（未连/无帧/时钟偏差过大） */
+  function latencyMs() {
+    if (!lastEpochMs || !(lastState && lastState.connected)) return null;
+    if (lastFrameAt && nowWall() - lastFrameAt > 3000) return null; /* 画面已停滞，延迟数字没有意义 */
+    const raw = nowWall() - lastEpochMs;
+    if (!(raw > -5000 && raw < 30000)) return null; /* 两端时钟明显不同步时不展示，避免误导 */
+    const ahead = bufferedAheadSec();
+    return { ms: Math.max(0, raw) + ahead * 1000, rawMs: raw, aheadMs: ahead * 1000 };
+  }
 
   /* ---------- 几何 ---------- */
   const root = new THREE.Group();
@@ -134,7 +185,6 @@ export async function createDesk(opts) {
       { id: "power", label: (controller && lastState && lastState.connected) ? t("deskDisconnect") : t("deskConnect") },
       { id: "control", label: controlling ? t("deskObserve") : t("deskTakeover") },
       { id: "keyboard", label: t("deskKeyboard") + (focused ? " ●" : "") },
-      { id: "size", label: cfg.maxWidth === 1280 ? "720p" : "1080p" },
     ];
   }
   function drawControls() {
@@ -149,12 +199,18 @@ export async function createDesk(opts) {
       g.fillStyle = "#e6edf7"; g.font = "600 26px system-ui, sans-serif"; g.textAlign = "center";
       g.fillText(list[i].label, x + BTN_W / 2, CTRL_PX_H / 2 + 9);
     }
-    /* 右侧：状态行（分辨率 / 帧率 / 编码） */
-    g.textAlign = "right"; g.fillStyle = "#9fb0cc"; g.font = "24px system-ui, sans-serif";
+    /* 右侧：状态行（分辨率 / 帧率 / 编码 / 端到端延迟估算） */
+    g.textAlign = "right"; g.fillStyle = "#9fb0cc";
     let info = "";
     if (lastState && lastState.connected && lastState.width) {
-      info = `${lastState.width}×${lastState.height} · ${cfg.fps}fps · ${lastState.codec || lastState.format || ""}`;
+      info = `${lastState.width}×${lastState.height} · ${liveFps || cfg.fps}fps · ${lastState.codec || lastState.format || ""}`;
+      const lat = latencyMs();
+      if (lat) info += ` · ≈${Math.round(lat.ms)}ms`;
     }
+    let fs = 24;
+    g.font = `${fs}px system-ui, sans-serif`;
+    const avail = CTRL_PX_W - 12 - (BTN_X0 + (btnList().length) * (BTN_W + BTN_GAP) + 12);
+    while (fs > 16 && g.measureText(info).width > avail) { fs -= 2; g.font = `${fs}px system-ui, sans-serif`; }
     g.fillText(info, CTRL_PX_W - 12, CTRL_PX_H / 2 + 8);
     ctrlTex.needsUpdate = true;
   }
@@ -255,10 +311,29 @@ export async function createDesk(opts) {
       controller = Cua.createController({
         window: opts.window || globalThis, document: doc,
         videoEl: video, canvasEl: jpegCanvas, stageEl: stage,
-        WebSocket: function DeskWS(url) { return new A2AWebSocket(stream, url); }, /* 播放器用 new WS()：箭头函数不能当构造器 */
+        WebSocket: function DeskWS(url) {
+          /* 播放器用 new WS()：箭头函数不能当构造器。包一层 onmessage，
+             先 peek 帧头（取 epoch_ms 做延迟估算），再原样交给播放器。 */
+          const sock = new A2AWebSocket(stream, url);
+          let inner = null;
+          const deliver = (ev) => {
+            try { peekFrame(ev && ev.data); } catch (e) {}
+            if (inner) return inner(ev);
+            return undefined;
+          };
+          Object.defineProperty(sock, "onmessage", {
+            configurable: true,
+            enumerable: true,
+            get: () => deliver,
+            set: (fn) => { inner = fn; },
+          });
+          return sock;
+        }, /* 播放器用 new WS()：箭头函数不能当构造器 */
         onState, onStatus: (text, kind) => setStatus(text, kind),
       });
-      controller.start({ ticket, baseHttpUrl: origin, wsPath: "/remotedesk/ws", maxWidth: cfg.maxWidth, fps: cfg.fps, format: "auto" });
+      /* 分辨率与帧率由云端 CUA 启动时 pin（0.3.22 起忽略观看端 max_width/fps），
+         这里不再下发 maxWidth/fps；播放器缺省 1920/30 只对旧版端点有意义。 */
+      controller.start({ ticket, baseHttpUrl: origin, wsPath: "/remotedesk/ws", format: "auto" });
     } catch (err) {
       const msg = String((err && err.message) || err || "");
       if (msg === "need_code") setStatus(t("deskNeedCode"), "error");
@@ -270,6 +345,7 @@ export async function createDesk(opts) {
   function disconnect() {
     clearRetry();
     focused = false; controlling = false;
+    lastEpochMs = 0; lastFrameAt = 0; liveFps = 0; /* 延迟估算/实时帧率随连接重置 */
     if (controller) { try { controller.stop(); } catch (e) {} controller = null; }
     if (stream) { try { stream.close(); } catch (e) {} stream = null; }
     setScreenTexture(statusTex, "");
@@ -289,9 +365,6 @@ export async function createDesk(opts) {
       if (focused && !controlling) { act("control"); }
       if (opts.onFocusChange) opts.onFocusChange(focused);
       setStatus(focused ? t("deskKbFocused") : t("deskKbBlur"), "");
-    } else if (id === "size") {
-      cfg.maxWidth = cfg.maxWidth === 1280 ? 1920 : 1280;
-      if (controller) { disconnect(); connect(); }
     }
     drawControls();
   }
@@ -377,6 +450,7 @@ export async function createDesk(opts) {
     pickControls, pointerDown, pointerMove, pointerUp, wheel, key, typeText,
     isControlling: () => controlling, isFocused: () => focused,
     state: () => lastState, status: () => ({ text: lastStatus, kind: lastKind }),
+    latency: latencyMs,
     act, tick, dispose,
   };
 }

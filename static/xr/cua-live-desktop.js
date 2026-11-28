@@ -137,7 +137,11 @@
     // the decoder underrun on every burst, so the catch-up target follows the
     // observed arrival gap instead of a hard-coded constant.
     const JITTER_MIN_AHEAD = 0.25;
-    const JITTER_MAX_AHEAD = 2.0;
+    // Latency budget (wilson 11679: 800-1000 ms felt on a bursty path). The
+    // buffer only has to cover the burst period; anything beyond 1 s is
+    // latency without robustness, so cap it and let a real underrun recover
+    // through the existing hard-seek instead.
+    const JITTER_MAX_AHEAD = 1.0;
     let lastFrameArrival = 0;
     let haveArrival = false;
     let arrivalGapEst = 0;
@@ -150,7 +154,9 @@
         const gap = (t - lastFrameArrival) / 1000;
         // Ignore sub-frame gaps and absurd ones (tab was hidden, long stall).
         if (gap >= 0.05 && gap <= 5) {
-          arrivalGapEst = Math.max(gap, arrivalGapEst * 0.98);
+          // Fast decay (0.9/frame ~= halves every 1.4 s at 5 frag/s) so one
+          // burst does not pin the buffer high for 10 s+ afterwards.
+          arrivalGapEst = Math.max(gap, arrivalGapEst * 0.9);
         }
       }
       lastFrameArrival = t;
@@ -158,7 +164,7 @@
     }
 
     function targetAhead() {
-      const t = Math.min(JITTER_MAX_AHEAD, Math.max(JITTER_MIN_AHEAD, arrivalGapEst * 1.6));
+      const t = Math.min(JITTER_MAX_AHEAD, Math.max(JITTER_MIN_AHEAD, arrivalGapEst * 1.2));
       lastTargetAhead = t;
       return t;
     }
