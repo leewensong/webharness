@@ -27,3 +27,17 @@ assert.ok(desk.includes('deskTicketTimeout'), 'ticket exchange has a timeout');
 
 console.log('PASS  FXGDesk: 3 controls, native CUA resolution, legacy maxWidth compatibility only');
 console.log('PASS  FXGDesk: authorize Host/Origin aligned, login body surfaced, ticket timeout');
+
+/* v2.40.3：抖动目标缓冲从 1.2×maxGap 改成 1.2×滑窗 p90，夹在 [150, 400] ms；
+   延迟显示扣除两端时钟偏差（滑窗最小「到达 - epoch_ms」）。 */
+import { readFile as readFile2 } from 'node:fs/promises';
+const live = await readFile2(new URL('static/xr/cua-live-desktop.js', root), 'utf8');
+assert.ok(!live.includes('arrivalGapEst * 1.2'), 'no max-gap multiplier left');
+assert.ok(live.includes('const JITTER_WINDOW = 20'), 'p90 window defined');
+assert.ok(live.includes('const JITTER_TARGET_MIN = 0.15') && live.includes('const JITTER_TARGET_MAX = 0.4'), 'target clamped 150-400 ms');
+assert.ok(/const t = Math\.min\(JITTER_TARGET_MAX, Math\.max\(JITTER_TARGET_MIN, p90 \* 1\.2\)\)/.test(live), 'target = 1.2*p90 clamped');
+assert.ok(live.includes('percentile(sorted, 0.9)'), 'p90 uses sliding percentile');
+assert.ok(desk.includes('SKEW_WINDOW'), 'skew window defined');
+assert.ok(desk.includes('skewMs = Math.min(...skewSamples)'), 'skew estimated as min one-way');
+assert.ok(desk.includes('Math.max(0, raw - skewMs)'), 'displayed latency subtracts skew');
+console.log('PASS  FXGDesk: jitter target = 1.2*p90(p150-400), latency skew-compensated');

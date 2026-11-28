@@ -33,7 +33,7 @@ try {
   await page.route('**/static/xr/cua-live-desktop.js', async route => {
     const response = await route.fetch();
     let body = await response.text();
-    body = body.replace('noteFrameArrival();', 'noteFrameArrival(); try { window.__whLatency?.frames.push({ t: performance.now(), bytes: frame.payload?.byteLength || 0, header: h }); } catch {}');
+    body = body.replace('nextArrivalGap();', 'nextArrivalGap(); try { window.__whLatency?.frames.push({ t: performance.now(), bytes: frame.payload?.byteLength || 0, header: h }); } catch {}');
     await route.fulfill({ response, body });
   });
   await page.goto(base + '/', { waitUntil: 'domcontentloaded', timeout: 90000 });

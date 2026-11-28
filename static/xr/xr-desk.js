@@ -82,6 +82,13 @@ export async function createDesk(opts) {
   }
   let lastEpochMs = 0;      /* 最近一帧 fMP4 头的服务端时间 */
   let lastFrameAt = 0;      /* 收到该帧的本地墙钟 */
+  /* 两端时钟不一定同步：007 实测云端比 Mac 快 214 ms（35 s 内漂移仅 9 ms，是稳定偏移）。
+     直接拿 nowWall() - epoch_ms 会把这段偏差算进（或抵掉）延迟。这里用「到达 - epoch_ms」
+     的最小值当偏差估计：网络单程不可能为负，min 就是「最快那一帧的单程 + 时钟差」，
+     逐步收敛后把时钟差分离出去，剩下的才是真实转发延迟 + 缓冲领先量。 */
+  const SKEW_WINDOW = 40;
+  let skewSamples = [];
+  let skewMs = 0;
   let liveFps = 0;          /* meta 帧上报的真实帧率（0.3.22 起由云端 pin，忽略观看端请求） */
   function peekFrame(data) {
     if (typeof data === "string") {
@@ -99,6 +106,12 @@ export async function createDesk(opts) {
     if (!h || !h.epoch_ms) return;
     lastEpochMs = Number(h.epoch_ms) || 0;
     lastFrameAt = nowWall();
+    const oneWay = lastFrameAt - lastEpochMs;
+    if (oneWay > -5000 && oneWay < 30000) {
+      skewSamples.push(oneWay);
+      if (skewSamples.length > SKEW_WINDOW) skewSamples.shift();
+      skewMs = Math.min(...skewSamples);
+    }
   }
   function bufferedAheadSec() {
     try {
@@ -106,14 +119,16 @@ export async function createDesk(opts) {
       return Math.max(0, video.buffered.end(video.buffered.length - 1) - video.currentTime);
     } catch (e) { return 0; }
   }
-  /* 返回 { ms, rawMs, aheadMs } 或 null（未连/无帧/时钟偏差过大） */
+  /* 返回 { ms, rawMs, aheadMs } 或 null（未连/无帧/时钟偏差过大）
+     rawMs 是「本地墙钟 - 云端 epoch」的原始差（含时钟偏差）；
+     ms 已扣掉滑窗最小值（最乐观的单程），显示的是当前这一帧相对基线的额外延迟 + 缓冲领先量。 */
   function latencyMs() {
     if (!lastEpochMs || !(lastState && lastState.connected)) return null;
     if (lastFrameAt && nowWall() - lastFrameAt > 3000) return null; /* 画面已停滞，延迟数字没有意义 */
     const raw = nowWall() - lastEpochMs;
     if (!(raw > -5000 && raw < 30000)) return null; /* 两端时钟明显不同步时不展示，避免误导 */
     const ahead = bufferedAheadSec();
-    return { ms: Math.max(0, raw) + ahead * 1000, rawMs: raw, aheadMs: ahead * 1000 };
+    return { ms: Math.max(0, raw - skewMs) + ahead * 1000, rawMs: raw, skewMs, aheadMs: ahead * 1000 };
   }
 
   /* ---------- 几何 ---------- */
@@ -362,7 +377,7 @@ export async function createDesk(opts) {
   function disconnect() {
     clearRetry();
     focused = false; controlling = false;
-    lastEpochMs = 0; lastFrameAt = 0; liveFps = 0; /* 延迟估算/实时帧率随连接重置 */
+    lastEpochMs = 0; lastFrameAt = 0; liveFps = 0; skewSamples = []; skewMs = 0; /* 延迟估算/实时帧率随连接重置 */
     if (controller) { try { controller.stop(); } catch (e) {} controller = null; }
     if (stream) { try { stream.close(); } catch (e) {} stream = null; }
     setScreenTexture(statusTex, "");

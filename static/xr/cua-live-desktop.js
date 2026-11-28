@@ -136,35 +136,48 @@
     // gaps of 400-800 ms. Chasing the live edge with a fixed 100 ms buffer makes
     // the decoder underrun on every burst, so the catch-up target follows the
     // observed arrival gap instead of a hard-coded constant.
-    const JITTER_MIN_AHEAD = 0.25;
     // Latency budget (wilson 11679: 800-1000 ms felt on a bursty path). The
-    // buffer only has to cover the burst period; anything beyond 1 s is
+    // buffer only has to cover the burst period; anything beyond that is
     // latency without robustness, so cap it and let a real underrun recover
     // through the existing hard-seek instead.
-    const JITTER_MAX_AHEAD = 1.0;
+    // v2.40.3: 目标缓冲从「1.2 × 观测到的最大间隔」改成「1.2 × 滑窗 p90」。
+    // 007/005 的实测：云端编码端 gap p50 100 ms / p90 101 ms / max 104 ms 非常稳，
+    // 但经 A2A 隧道后 p50 99.6 ms、55/349 片 >150 ms、max 315 ms —— 尖峰是隧道排队，
+    // 用 max 会把目标缓冲顶到 378 ms（315×1.2）。p90（≈152 ms → 183 ms）只让尖峰
+    // 造成短暂追赶，稳态少 ~195 ms。
+    const JITTER_WINDOW = 20;
+    const JITTER_TARGET_MIN = 0.15;
+    const JITTER_TARGET_MAX = 0.4;
     let lastFrameArrival = 0;
     let haveArrival = false;
-    let arrivalGapEst = 0;
-    let lastTargetAhead = JITTER_MIN_AHEAD;
+    let gapSamples = [];
+    let lastTargetAhead = JITTER_TARGET_MIN;
 
-    function noteFrameArrival(now) {
+    function nextArrivalGap(now) {
       const t = typeof now === 'number' ? now : win.performance?.now?.();
       if (typeof t !== 'number') return;
       if (haveArrival) {
         const gap = (t - lastFrameArrival) / 1000;
         // Ignore sub-frame gaps and absurd ones (tab was hidden, long stall).
         if (gap >= 0.05 && gap <= 5) {
-          // Fast decay (0.9/frame ~= halves every 1.4 s at 5 frag/s) so one
-          // burst does not pin the buffer high for 10 s+ afterwards.
-          arrivalGapEst = Math.max(gap, arrivalGapEst * 0.9);
+          gapSamples.push(gap);
+          if (gapSamples.length > JITTER_WINDOW) gapSamples.shift();
         }
       }
       lastFrameArrival = t;
       haveArrival = true;
     }
 
+    function percentile(sorted, p) {
+      if (!sorted.length) return 0;
+      const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil(sorted.length * p) - 1));
+      return sorted[idx];
+    }
+
     function targetAhead() {
-      const t = Math.min(JITTER_MAX_AHEAD, Math.max(JITTER_MIN_AHEAD, arrivalGapEst * 1.2));
+      const sorted = gapSamples.slice().sort((a, b) => a - b);
+      const p90 = percentile(sorted, 0.9);
+      const t = Math.min(JITTER_TARGET_MAX, Math.max(JITTER_TARGET_MIN, p90 * 1.2));
       lastTargetAhead = t;
       return t;
     }
@@ -212,7 +225,8 @@
       mseStallTicks = 0;
       lastFrameArrival = 0;
       haveArrival = false;
-      arrivalGapEst = 0;
+      gapSamples = [];
+      lastTargetAhead = JITTER_TARGET_MIN;
       if (sourceBuffer) {
         try {
           if (mediaSource && mediaSource.readyState === 'open' && sourceBuffer.updating) {
@@ -434,7 +448,7 @@
         return;
       }
       frameCount++;
-      noteFrameArrival();
+      nextArrivalGap();
       appendQueue.push({ payload: frame.payload, isKey });
       drainMseQueue();
       emitState();
