@@ -94,8 +94,11 @@ MAX_WORLD_MODELS = 20
 PLACEABLE_KIND_GROUP = {
     "model": "model", "image": "picture", "svg": "picture", "video": "media", "audio": "media",
     "markdown": "doc", "text": "doc",
+    # 实时桌面道具（FXGDesk）：.fxgdesk JSON 描述 A2A 对端与端口，XR 端自己当 listen 端拉 CUA 的实时桌面流
+    "desk": "desk",
 }
-WORLD_LIMITS = {"model": MAX_WORLD_MODELS, "picture": 12, "media": 3, "doc": 8}
+WORLD_LIMITS = {"model": MAX_WORLD_MODELS, "picture": 12, "media": 3, "doc": 8, "desk": 3}
+TEXT_LIKE_KINDS = ("markdown", "text", "svg", "desk")  # 文本上限 + 允许 JSON 直写
 # 文本类文件扩展名白名单：命中才归 kind=text（未命中的未知扩展名即使恰为 UTF-8 也归 other，
 # 防止把 .docx 等二进制当文本渲染出乱码）。.md/.markdown 单列 markdown，不在此列
 TEXT_FILE_EXTS = {
@@ -7536,6 +7539,8 @@ def _classify_file(name: str, declared_mime: str | None, data: bytes) -> tuple[s
     ext = Path(name or "").suffix.lower()
     ctype = (declared_mime or "").split(";")[0].strip().lower()
 
+    if ext == ".fxgdesk":
+        return "desk", "application/json"
     if data.startswith(b"glTF"):
         return "model", ("model/vrm" if _glb_looks_vrm(data) else "model/gltf-binary")
     if ext == ".vrm":
@@ -7575,6 +7580,8 @@ def _classify_file(name: str, declared_mime: str | None, data: bytes) -> tuple[s
 def _reclassify_file(kind: str, mime: str, name: str) -> tuple[str, str]:
     """改名后按「新扩展名 + 存量 mime」重算 kind/mime，不重读内容字节。"""
     ext = Path(name).suffix.lower()
+    if ext == ".fxgdesk":
+        return "desk", "application/json"
     if ext == ".vrm":
         return "model", "model/vrm"
     if ext == ".glb":
@@ -7600,7 +7607,7 @@ def _reclassify_file(kind: str, mime: str, name: str) -> tuple[str, str]:
 
 
 def _file_size_limit(kind: str) -> int:
-    return MAX_FILE_TEXT_BYTES if kind in ("markdown", "text", "svg") else MAX_FILE_BYTES
+    return MAX_FILE_TEXT_BYTES if kind in TEXT_LIKE_KINDS else MAX_FILE_BYTES
 
 
 def _write_file_bytes(dest: Path, data: bytes) -> None:
@@ -7768,7 +7775,7 @@ async def create_room_file(room_name: str, request: Request, user: CurrentUser):
     if not data:
         raise HTTPException(status_code=400, detail="文件内容为空")
     kind, mime = _classify_file(file_name, declared_mime, data)
-    if is_json and kind not in ("markdown", "text", "svg"):
+    if is_json and kind not in TEXT_LIKE_KINDS:
         raise HTTPException(
             status_code=400,
             detail="JSON 直写仅支持文本类（.md/.txt/.json 等）；二进制文件请用 multipart 上传",
@@ -7858,13 +7865,13 @@ async def replace_room_file(room_name: str, file_id: int, request: Request, user
             updated_by = _row_get(row, "updatedByName") or row["createdByName"]
             raise HTTPException(status_code=409, detail=f"文件已被 {updated_by} 更新")
         kind, mime = _classify_file(row["name"], declared_mime, data)
-        if is_json and kind not in ("markdown", "text", "svg"):
+        if is_json and kind not in TEXT_LIKE_KINDS:
             raise HTTPException(
                 status_code=400,
                 detail="JSON 直写仅支持文本类（.md/.txt/.json 等）；二进制文件请用 multipart 上传",
             )
         if len(data) > _file_size_limit(kind):
-            detail = "文本文件超过 2MB 上限" if kind in ("markdown", "text", "svg") else "文件超过 50MB 上限"
+            detail = "文本文件超过 2MB 上限" if kind in TEXT_LIKE_KINDS else "文件超过 50MB 上限"
             raise HTTPException(status_code=413, detail=detail)
         now = _db_now(conn)
         # 整体替换：文件名与磁盘路径不变（路径由 room_id/file_id + 原名扩展名决定），kind/mime/size 重算
@@ -7978,7 +7985,7 @@ def set_file_placement(room_name: str, file_id: int, body: PlacementUpdate, user
             raise HTTPException(status_code=404, detail="文件不存在")
         group = PLACEABLE_KIND_GROUP.get(row["kind"])
         if not group:
-            raise HTTPException(status_code=400, detail="只有 3D 模型、图片、视频、音频与文本/富文本文件可摆入房间")
+            raise HTTPException(status_code=400, detail="只有 3D 模型、图片、视频、音频、文本/富文本与实时桌面（.fxgdesk）文件可摆入房间")
         now = _db_now(conn)
         if body.visible:
             old_spin = 0.0
@@ -7997,7 +8004,7 @@ def set_file_placement(room_name: str, file_id: int, body: PlacementUpdate, user
             ).fetchone()["c"]
             limit = WORLD_LIMITS[group]
             if others >= limit:
-                label = {"model": "3D 模型", "picture": "图片", "media": "媒体播放器", "doc": "文档"}[group]
+                label = {"model": "3D 模型", "picture": "图片", "media": "媒体播放器", "doc": "文档", "desk": "实时桌面"}[group]
                 raise HTTPException(
                     status_code=400,
                     detail=f"同时常驻展示的{label}已达上限（{limit}），请先收起其他{label}",

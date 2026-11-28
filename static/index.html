@@ -1859,6 +1859,7 @@
         fileEditTitle: "编辑文件",
         fileDownload: "下载",
         filePlaced: "已摆入房间",
+        fileDeskHint: "实时桌面道具：进 3D 空间后可摆入房间，屏幕会显示对端 Agent 的 CUA 桌面。配置如下：",
         fileEditorChars: "{{n}} 字",
         fileDraftRestored: "已恢复未保存的草稿",
         fileSaved: "已保存",
@@ -2272,6 +2273,7 @@
         fileEditTitle: "Edit file",
         fileDownload: "Download",
         filePlaced: "Placed in room",
+        fileDeskHint: "Live desktop prop: place it in the 3D room to show the peer Agent's CUA desktop on a monitor. Config:",
         fileEditorChars: "{{n}} chars",
         fileDraftRestored: "Unsaved draft restored",
         fileSaved: "Saved",
@@ -6042,7 +6044,7 @@
 
     // ---------- v2.18 房间共同文件 ----------
 
-    const FILE_KIND_ICON = { markdown: "📝", mermaid: "📊", text: "📄", svg: "🖼", image: "🖼", audio: "🎵", video: "🎬", model: "🧊", other: "📎" };
+    const FILE_KIND_ICON = { markdown: "📝", mermaid: "📊", text: "📄", svg: "🖼", image: "🖼", audio: "🎵", video: "🎬", model: "🧊", other: "📎", desk: "🖥" };
     const EDITABLE_FILE_KINDS = new Set(["markdown", "text", "svg"]);
 
     let filesCache = [];
@@ -6405,6 +6407,11 @@
             body.innerHTML = `<pre class="pv-text"></pre>`;
             body.firstChild.textContent = text;
           }
+        } else if (f.kind === "desk") {
+          const text = await authFetchText(f.contentUrl);
+          body.classList.remove("md-body");
+          body.innerHTML = `<div class="hint" style="margin-bottom:8px">${escapeHtml(t("fileDeskHint"))}</div><pre class="pv-text"></pre>`;
+          body.querySelector("pre").textContent = text;
         } else if (f.kind === "text") {
           const text = await authFetchText(f.contentUrl);
           body.classList.remove("md-body");

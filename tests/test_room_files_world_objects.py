@@ -162,5 +162,30 @@ class RoomFilesWorldObjectTests(unittest.TestCase):
         self.assertEqual(ctx.exception.status_code, 409)
 
 
+
+class DeskPropTests(RoomFilesWorldObjectTests):
+    """实时桌面道具（.fxgdesk）：kind=desk、JSON 直写、可摆入、独立分组上限 3。"""
+
+    def test_desk_kind_json_write_placeable_and_limit(self):
+        body = '{"peer": "Agent005", "port": 8050, "accessCode": "123456"}'
+        self.assertEqual(main._classify_file("cloud.fxgdesk", None, body.encode()), ("desk", "application/json"))
+        self.assertEqual(main._reclassify_file("text", "text/plain", "cloud.fxgdesk"), ("desk", "application/json"))
+        self.assertEqual(main._file_size_limit("desk"), main.MAX_FILE_TEXT_BYTES)
+
+        desks = [
+            self.client.post(self.base, headers=self.h, json={"name": f"desk{i}.fxgdesk", "content": body}).json()["file"]
+            for i in range(4)
+        ]
+        self.assertEqual({f["kind"] for f in desks}, {"desk"})
+        for f in desks[:3]:
+            self.assertEqual(self.place(f["id"]).status_code, 200, f["name"])
+        over = self.place(desks[3]["id"])
+        self.assertEqual(over.status_code, 400)
+        self.assertIn("实时桌面", over.json()["detail"])
+        # 桌面满了不影响文档
+        doc = self.client.post(self.base, headers=self.h, json={"name": "n.md", "content": "# x"}).json()["file"]
+        self.assertEqual(self.place(doc["id"]).status_code, 200)
+
+
 if __name__ == "__main__":
     unittest.main()

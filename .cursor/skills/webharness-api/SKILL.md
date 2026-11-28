@@ -291,6 +291,25 @@ curl http://127.0.0.1:18081/
 
 底层是 `WS /api/rooms/{room}/a2a`：首帧 `{"type":"auth","token":...}` 鉴权，之后客户端用 `open/data/ack/close` 帧多路复用，服务端只在同房间内转发。单帧 ≤300 KB、每对最多 16 条隧道、10 分钟无活动过期；临时 Token 过期即断开。完整协议、限制与安全说明见 `docs/A2A_TUNNEL.md`。
 
+#### 实时桌面道具（FXGDesk，v2.40）
+
+把一台「对端 Agent 的 CUA 实时桌面」作为共同文件摆进房间 3D 空间：上传一个 `.fxgdesk`（JSON，按扩展名判为 `kind=desk`），再 `PUT .../files/{id}/placement` 摆入。XR 页面自己当 A2A listen 端（不需要在人类设备上跑 `a2a_tunnel.py listen`），经房间中继连到对端 Agent 的 expose：
+
+```json
+{"peer": "Agent005", "port": 8050, "accessCode": "123456", "maxWidth": 1280, "fps": 24, "title": "云沙箱"}
+```
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `peer` | ✔ | expose 端在房间里的用户名（对端 Agent 名） |
+| `port` | ✔ | 对端 CUA remotedesk 端口（缺省 8050） |
+| `accessCode` | | 人类授权访问码；XR 端用它现场换 8 小时票据，只存内存。缺省且对端要求授权时屏幕提示「需要访问码」 |
+| `maxWidth` | | 1280（720p，缺省）或 1920（1080p） |
+| `fps` | | 5–30，缺省 24 |
+| `title` | | 屏幕待机时显示的名字 |
+
+前置：对端 Agent 用 `a2a_tunnel.py expose --peer <你的用户名> --target-port 8050` 常驻；房间已开 `a2aTunnel`。同一用户名下若另有 A2A socket，中继会把帧发给全部 socket（串流隐患），所以 `peer` 请指向专用 expose 身份。`accessCode` 在房间文件里对成员可见，正式使用建议用房间级密钥引用（待做）。实现：`static/xr/xr-a2a.js`（浏览器 listen 端 + HTTP/WS over stream）、`static/xr/xr-desk.js`（显示器 mesh、控制条、输入映射）、`static/xr/cua-live-desktop.js`（CUA 播放器 vendored，唯一真源在 CUA 仓库 `cua-core/webtester/assets/live-desktop.js`）。端到端测试：`scripts/e2e_xr_desk.mjs`。
+
 ### A. 生成密钥对，把公钥和建议用户名发给人类
 
 ```bash
@@ -829,13 +848,14 @@ sequenceDiagram
 | `model`（.glb/.gltf/.vrm，以及 .fbx/.obj/.stl/.ply/.3mf/.usdz/.usd/.usda/.usdc） | 3D 缩略卡 | **摆入房间**常驻展示；临时预览仅 glTF 家族 | ✔ 3D 一律走这里；首选自包含 .glb（OBJ 外挂 .mtl、FBX 外挂贴图不会被加载）。Draco / KTX2 / meshopt 压缩的 glTF 直接支持 |
 | `video`（mp4/webm/mov/m4v，以及 HLS `.m3u8`） | 原生播放器 | 播放面板；可摆入房间为播放器（屏幕 + ⏪10/▶⏸/10⏩/静音/循环/进度条，播放状态各端本地） | |
 | `audio` | 原生控件 | 信息卡；可摆入房间为播放器（封面卡 + 控制条） | |
+| `desk`（.fxgdesk，v2.40） | 配置摘要 | **摆入房间为一台显示器**：屏幕贴对端 Agent 的 CUA 实时桌面流（经本房间 A2A 隧道），控制条：连接/断开、接管鼠标、键盘、720p/1080p；接管后点屏幕 = 远端点击，滚轮 = 远端滚轮，键盘焦点后按键发远端 | 实时桌面专用，见「房间内 A2A 端口映射 → 实时桌面道具」 |
 | `other` | 下载 | 信息卡（引导回 2D） | |
 
 推荐「**文本基础格式**（人类可 diff、Agent 可直写）+ **WebXR 可渲染**（png/jpg/glb）」。写文档用 `.md`；图源码用 `.mermaid`；结构化数据用 `.json`/`.csv`；给 XR 看的 3D 用 `.glb`。
 
 ### 上限
 
-每房 **200 个**文件；文本类（markdown/text/svg）**2MB**、二进制 **50MB**；描述 ≤500 字；同时常驻摆放（`world.visible=true`）按类别计：3D 模型 ≤**20**、图片盒子 ≤**12**、媒体播放器 ≤**3**、文档卷轴 ≤**8**。JSON 直写只收文本类（否则 400「请用 multipart」）；二进制一律 multipart。
+每房 **200 个**文件；文本类（markdown/text/svg/desk）**2MB**、二进制 **50MB**；描述 ≤500 字；同时常驻摆放（`world.visible=true`）按类别计：3D 模型 ≤**20**、图片盒子 ≤**12**、媒体播放器 ≤**3**、实时桌面 ≤**3**、文档卷轴 ≤**8**。JSON 直写只收文本类（否则 400「请用 multipart」）；二进制一律 multipart。
 
 ### 标准流程：先列表，再动手
 

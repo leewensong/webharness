@@ -106,3 +106,15 @@ curl -sS http://127.0.0.1:18081/
 ```
 
 已验证：1.4 MB 文件完整传输、16 路并发、chunked 慢响应（3 秒流式）、40 次连续连接回收、双向角色互换。
+
+## 6. 浏览器内 listen 端与实时桌面道具（v2.40）
+
+`static/xr/xr-a2a.js` 在 XR 页面里实现了 listen 端：`createA2ARelay({roomName, token, baseUrl})` 连 `WS /api/rooms/{room}/a2a`（auth → ready，20 s ping / 75 s pong 超时，断线指数退避），`openStream(peer, port)` 返回一条 `A2AStream`（32 KB 分片、512 KB 在途窗口、对端 `ack` 释放窗口），其上提供：
+
+- `a2aHttp(stream, {method, path, headers, body})`：HTTP/1.1 over stream，支持 Content-Length 与 chunked 响应；HTTP/1.1 必带 Host（缺省从 `baseUrl` 补）。
+- `new A2AWebSocket(stream, url)`：RFC6455 客户端（客户端帧掩码），接口同浏览器 `WebSocket`（`onopen/onmessage/onclose/onerror/send/close`，`binaryType=arraybuffer`）。
+
+`static/xr/xr-desk.js` 用它们把 `.fxgdesk` 文件渲染成一台显示器：访问码 → `GET /authorize/api/browser`（csrf + cookie）→ `POST /authorize/api/browser-login` 换票据 → `/remotedesk/ws?ticket=&max_width=&fps=&format=`；画面走 vendored CUA 播放器（MSE fMP4，JPEG 回落）；输入在人类接管后发送（`pointer/button/scroll/key`，与 2D tester 同一门控）。
+
+测试：`node tests/xr_a2a_node_test.mjs`（协议层，进程内假中继）；`scripts/e2e_xr_desk.mjs`（真中继 + Python expose + 真 Chrome，见文件头注释）。
+

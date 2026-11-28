@@ -1,0 +1,382 @@
+/* 实时桌面道具（FXGDesk）：.fxgdesk 文件 → 房间里的一台显示器，屏幕贴 CUA 实时桌面视频流。
+   链路：本页面自己当 A2A listen 端（xr-a2a.js，经房间中继）→ 对端 CUA（expose）的 remotedesk；
+   画面：离屏 <video>（MSE/fMP4）或 <canvas>（JPEG 回落）→ 屏幕纹理；
+   输入：射线命中屏幕 → uv → 归一化 pointer/button/scroll；键盘 → key；走 vendored CUA 播放器，
+   门控与 2D tester 一致（仅人类接管时发送）。访问码只存内存，经 /authorize/api/browser-login 换 8h 票据。 */
+
+import * as THREE from "three";
+import { a2aHttp, A2AWebSocket } from "./xr-a2a.js";
+import "./cua-live-desktop.js";
+
+/* 尺寸（米）：显示器以宽为最长边 = 1.0；下方留控制条（状态 + 4 个按钮） */
+const FW = 1.0, FD = 0.045, BEZEL = 0.03;
+const SW = 0.94, SH = +(SW * 9 / 16).toFixed(5);          // 0.52875
+const CH = 0.075;                                          // 控制条高
+const FH = +(SH + BEZEL * 2 + CH).toFixed(5);              // 0.66375
+const SCREEN_Y = +(FH / 2 - BEZEL - SH / 2).toFixed(5);
+const CTRL_Y = -(FH / 2 - BEZEL - CH / 2);
+const NECK_W = 0.08, NECK_H = 0.16, BASE_H = 0.02, BASE_D = 0.22, BASE_W = 0.4;
+const CTRL_PX_W = 1024, CTRL_PX_H = Math.round(CTRL_PX_W * CH / SW);
+const BTN_N = 4, BTN_W = 150, BTN_GAP = 14, BTN_X0 = 10;
+const FRAME_COLOR = 0x1c2230;
+const RETRY_MS = [3000, 5000, 8000, 10000];
+
+function clamp01(v) { return Math.min(1, Math.max(0, Number(v) || 0)); }
+
+/* 解析 .fxgdesk：{peer, port, accessCode?, maxWidth?, fps?, title?} */
+export function parseDeskConfig(text) {
+  let raw;
+  try { raw = JSON.parse(text); } catch (e) { throw new Error("fxgdesk: not JSON"); }
+  const cfg = {
+    peer: typeof raw.peer === "string" ? raw.peer.trim() : "",
+    port: Number(raw.port),
+    accessCode: raw.accessCode == null ? "" : String(raw.accessCode),
+    maxWidth: [1280, 1920].includes(Number(raw.maxWidth)) ? Number(raw.maxWidth) : 1280,
+    fps: Math.min(30, Math.max(5, Number(raw.fps) || 24)),
+    title: typeof raw.title === "string" ? raw.title.trim().slice(0, 40) : "",
+  };
+  if (!cfg.peer || !Number.isInteger(cfg.port) || cfg.port < 1 || cfg.port > 65535) {
+    throw new Error("fxgdesk: peer/port invalid");
+  }
+  return cfg;
+}
+
+export async function createDesk(opts) {
+  const t = opts.t || ((k) => k);
+  const cfg = opts.config || parseDeskConfig(await opts.fetchText(opts.file.contentUrl));
+  const relay = opts.relay;
+  const Cua = globalThis.CuaLiveDesktop;
+  if (!relay || !Cua) throw new Error("desk: relay/player unavailable");
+  const origin = `http://127.0.0.1:${cfg.port}`;
+
+  /* ---------- 离屏媒体元素与播放器控制器 ---------- */
+  const doc = opts.document || document;
+  const video = doc.createElement("video");
+  video.muted = true; video.playsInline = true; video.autoplay = true;
+  video.setAttribute("playsinline", "");
+  const jpegCanvas = doc.createElement("canvas");
+  jpegCanvas.width = 1280; jpegCanvas.height = 720;
+  const stage = doc.createElement("div"); /* DOM 输入面占位：播放器会绑定事件，但道具输入走公开方法注入 */
+  stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1280, height: 720, right: 1280, bottom: 720, x: 0, y: 0 });
+
+  let stream = null, controller = null, ticket = "";
+  let disposed = false, connecting = false, reconnectTimer = 0, retryIdx = 0;
+  let controlling = false, focused = false;
+  let lastStatus = "", lastKind = "", lastState = null;
+  let onScreenTex = null; /* 当前屏幕纹理（video / jpeg canvas / 状态画布） */
+
+  /* ---------- 几何 ---------- */
+  const root = new THREE.Group();
+  const frameMat = new THREE.MeshStandardMaterial({ color: FRAME_COLOR, roughness: 0.55, metalness: 0.15 });
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(FW, FH, FD), frameMat);
+  frame.userData.mediaPart = "frame";
+  root.add(frame);
+
+  const statusCanvas = doc.createElement("canvas");
+  statusCanvas.width = 960; statusCanvas.height = 540;
+  const statusTex = new THREE.CanvasTexture(statusCanvas);
+  statusTex.colorSpace = THREE.SRGBColorSpace;
+  const screenMat = new THREE.MeshBasicMaterial({ map: statusTex, toneMapped: false });
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(SW, SH), screenMat);
+  screen.position.set(0, SCREEN_Y, FD / 2 + 0.001);
+  screen.userData.mediaPart = "screen";
+  root.add(screen);
+
+  const ctrlCanvas = doc.createElement("canvas");
+  ctrlCanvas.width = CTRL_PX_W; ctrlCanvas.height = CTRL_PX_H;
+  const ctrlTex = new THREE.CanvasTexture(ctrlCanvas);
+  ctrlTex.colorSpace = THREE.SRGBColorSpace;
+  ctrlTex.minFilter = THREE.LinearFilter; ctrlTex.magFilter = THREE.LinearFilter;
+  const ctrl = new THREE.Mesh(new THREE.PlaneGeometry(SW, CH), new THREE.MeshBasicMaterial({ map: ctrlTex, toneMapped: false }));
+  ctrl.position.set(0, CTRL_Y, FD / 2 + 0.001);
+  ctrl.userData.mediaPart = "controls";
+  root.add(ctrl);
+
+  const neck = new THREE.Mesh(new THREE.BoxGeometry(NECK_W, NECK_H, 0.03), frameMat);
+  neck.position.set(0, -FH / 2 - NECK_H / 2, -0.005);
+  neck.userData.mediaPart = "frame";
+  const base = new THREE.Mesh(new THREE.BoxGeometry(BASE_W, BASE_H, BASE_D), frameMat);
+  base.position.set(0, -FH / 2 - NECK_H - BASE_H / 2, 0.01);
+  base.userData.mediaPart = "frame";
+  root.add(neck); root.add(base);
+
+  function setScreenTexture(tex, kind) {
+    if (onScreenTex === tex) return;
+    screenMat.map = tex;
+    screenMat.needsUpdate = true;
+    onScreenTex = tex;
+    screen.userData.mediaKind = kind || "";
+  }
+
+  /* ---------- 画面：状态面 ---------- */
+  function drawStatusScreen() {
+    const g = statusCanvas.getContext("2d");
+    const w = statusCanvas.width, h = statusCanvas.height;
+    g.fillStyle = "#0b0f18"; g.fillRect(0, 0, w, h);
+    g.textAlign = "center";
+    /* 简笔画显示器（不依赖 emoji 字体） */
+    g.strokeStyle = "#5d6b85"; g.lineWidth = 10;
+    g.strokeRect(w / 2 - 120, 110, 240, 135);
+    g.beginPath(); g.moveTo(w / 2, 245); g.lineTo(w / 2, 285); g.moveTo(w / 2 - 60, 285); g.lineTo(w / 2 + 60, 285); g.stroke();
+    g.fillStyle = "#dfe8f4"; g.font = "600 34px system-ui, sans-serif";
+    g.fillText(cfg.title || `${cfg.peer}:${cfg.port}`, w / 2, 340);
+    g.fillStyle = lastKind === "error" ? "#ff8a8a" : (lastKind === "success" ? "#8be3a4" : "#9fb0cc");
+    g.font = "28px system-ui, sans-serif";
+    const msg = lastStatus || t("deskIdle");
+    let m = msg; while (g.measureText(m).width > 880 && m.length > 2) m = m.slice(0, -2);
+    g.fillText(m, w / 2, 395);
+    statusTex.needsUpdate = true;
+  }
+
+  /* ---------- 控制条 ---------- */
+  function btnList() {
+    return [
+      { id: "power", label: (controller && lastState && lastState.connected) ? t("deskDisconnect") : t("deskConnect") },
+      { id: "control", label: controlling ? t("deskObserve") : t("deskTakeover") },
+      { id: "keyboard", label: t("deskKeyboard") + (focused ? " ●" : "") },
+      { id: "size", label: cfg.maxWidth === 1280 ? "720p" : "1080p" },
+    ];
+  }
+  function drawControls() {
+    const g = ctrlCanvas.getContext("2d");
+    g.fillStyle = "#111827"; g.fillRect(0, 0, CTRL_PX_W, CTRL_PX_H);
+    const list = btnList();
+    for (let i = 0; i < list.length; i++) {
+      const x = BTN_X0 + i * (BTN_W + BTN_GAP);
+      const active = (list[i].id === "control" && controlling) || (list[i].id === "keyboard" && focused);
+      g.fillStyle = active ? "#2f6fed" : "#1f2a3d";
+      roundRect(g, x, 8, BTN_W, CTRL_PX_H - 16, 10); g.fill();
+      g.fillStyle = "#e6edf7"; g.font = "600 26px system-ui, sans-serif"; g.textAlign = "center";
+      g.fillText(list[i].label, x + BTN_W / 2, CTRL_PX_H / 2 + 9);
+    }
+    /* 右侧：状态行（分辨率 / 帧率 / 编码） */
+    g.textAlign = "right"; g.fillStyle = "#9fb0cc"; g.font = "24px system-ui, sans-serif";
+    let info = "";
+    if (lastState && lastState.connected && lastState.width) {
+      info = `${lastState.width}×${lastState.height} · ${cfg.fps}fps · ${lastState.codec || lastState.format || ""}`;
+    }
+    g.fillText(info, CTRL_PX_W - 12, CTRL_PX_H / 2 + 8);
+    ctrlTex.needsUpdate = true;
+  }
+  function roundRect(g, x, y, w, h, r) {
+    g.beginPath(); g.moveTo(x + r, y);
+    g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+  }
+
+  function setStatus(text, kind) {
+    lastStatus = text || ""; lastKind = kind || "";
+    if (onScreenTex === statusTex) drawStatusScreen();
+    drawControls();
+    if (opts.onStatus) opts.onStatus(text, kind, cfg);
+  }
+  function onState(st) {
+    lastState = st;
+    /* 接管态以服务端广播为准（meta/collab 都会回 control_enabled） */
+    controlling = !!st.controlEnabled;
+    if (!st.connected) { controlling = false; focused = false; }
+    if (st.connected && st.format === "jpeg" && jpegCanvas.width > 0) setScreenTexture(jpegTex, "jpeg");
+    else if (st.connected && st.liveActive && video.videoWidth > 0) setScreenTexture(videoTex, "video");
+    else if (!st.connected) setScreenTexture(statusTex, "");
+    drawControls();
+  }
+
+  /* 视频纹理在拿到画面后再创建（VideoTexture 要求有尺寸）；JPEG 纹理每帧标记更新 */
+  let videoTex = null;
+  function ensureVideoTex() {
+    if (!videoTex && video.videoWidth > 0) {
+      videoTex = new THREE.VideoTexture(video);
+      videoTex.colorSpace = THREE.SRGBColorSpace;
+      videoTex.minFilter = THREE.LinearFilter; videoTex.magFilter = THREE.LinearFilter;
+    }
+    return videoTex;
+  }
+  const jpegTex = new THREE.CanvasTexture(jpegCanvas);
+  jpegTex.colorSpace = THREE.SRGBColorSpace;
+  jpegTex.minFilter = THREE.LinearFilter; jpegTex.magFilter = THREE.LinearFilter;
+
+  /* ---------- 连接：A2A 流 → （换票）→ 播放器 ---------- */
+  function clearRetry() { if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = 0; } }
+  function scheduleRetry(reason) {
+    if (disposed || connecting || controller) return;
+    clearRetry();
+    if (stream) { try { stream.close(); } catch (e) {} stream = null; }
+    if (retryIdx >= RETRY_MS.length) { setStatus(reason || t("deskPeerRetryStop"), "error"); return; }
+    const ms = RETRY_MS[retryIdx++];
+    setStatus(`${reason || ""}${reason ? " · " : ""}${t("deskRetryIn").replace("{s}", Math.round(ms / 1000))}`, "error");
+    reconnectTimer = setTimeout(() => { reconnectTimer = 0; connect(); }, ms);
+  }
+
+  async function exchangeTicket(code) {
+    const ua = "fxgdesk/1.0";
+    const base = { baseUrl: origin, headers: { Host: `127.0.0.1:${cfg.port}`, Origin: origin, "User-Agent": ua } };
+    const r1 = await a2aHttp(stream, { ...base, method: "GET", path: "/authorize/api/browser" });
+    if (r1.status !== 200) throw new Error(`authorize ${r1.status}`);
+    let csrf = "";
+    try { csrf = (JSON.parse(await r1.text()) || {}).csrf_token || ""; } catch (e) {}
+    const cookie = (r1.headers || []).filter(([k]) => k.toLowerCase() === "set-cookie").map(([, v]) => v.split(";")[0]).join("; ");
+    const r2 = await a2aHttp(stream, {
+      method: "POST", path: "/authorize/api/browser-login",
+      baseUrl: origin, headers: { ...base.headers, "Content-Type": "application/json", Cookie: cookie },
+      body: JSON.stringify({ csrf_token: csrf, access_code: code }),
+    });
+    const body = await r2.text();
+    let tk = "";
+    try { const j = JSON.parse(body); tk = j.ticket || j.token || ""; } catch (e) {}
+    if (r2.status !== 200 || !tk) throw new Error(`login ${r2.status}`);
+    return tk;
+  }
+
+  async function connect() {
+    if (disposed || connecting || controller) return;
+    connecting = true;
+    retryIdx = 0;
+    setStatus(t("deskConnecting"), "");
+    try {
+      if (!stream) {
+        stream = await relay.openStream(cfg.peer, cfg.port);
+        if (disposed) { stream.close(); return; }
+        stream.onError = (code) => {
+          if (code === "peer_offline") { setStatus(t("deskPeerOffline").replace("{peer}", cfg.peer), "error"); scheduleRetry(); }
+          else if (code) setStatus(`${code}`, "error");
+        };
+      }
+      if (!ticket) {
+        if (cfg.accessCode) {
+          setStatus(t("deskExchanging"), "");
+          ticket = await exchangeTicket(cfg.accessCode);
+        } else {
+          /* 无访问码：先探一下 /remotedesk/ 是否放行（本机免授权模式），不放行就提示 */
+          const probe = await a2aHttp(stream, { ...base, method: "GET", path: "/remotedesk/" });
+          if (probe.status === 401 || probe.status === 403) throw new Error("need_code");
+        }
+      }
+      if (disposed) return;
+      controller = Cua.createController({
+        window: opts.window || globalThis, document: doc,
+        videoEl: video, canvasEl: jpegCanvas, stageEl: stage,
+        WebSocket: function DeskWS(url) { return new A2AWebSocket(stream, url); }, /* 播放器用 new WS()：箭头函数不能当构造器 */
+        onState, onStatus: (text, kind) => setStatus(text, kind),
+      });
+      controller.start({ ticket, baseHttpUrl: origin, wsPath: "/remotedesk/ws", maxWidth: cfg.maxWidth, fps: cfg.fps, format: "auto" });
+    } catch (err) {
+      const msg = String((err && err.message) || err || "");
+      if (msg === "need_code") setStatus(t("deskNeedCode"), "error");
+      else { setStatus(`${t("deskConnectFail")}: ${msg}`, "error"); scheduleRetry(); }
+      if (!controller) { if (stream) { try { stream.close(); } catch (e) {} stream = null; } ticket = ""; }
+    } finally { connecting = false; }
+  }
+
+  function disconnect() {
+    clearRetry();
+    focused = false; controlling = false;
+    if (controller) { try { controller.stop(); } catch (e) {} controller = null; }
+    if (stream) { try { stream.close(); } catch (e) {} stream = null; }
+    setScreenTexture(statusTex, "");
+    setStatus(t("deskIdle"), "");
+  }
+
+  /* ---------- 控制 ---------- */
+  function act(id) {
+    if (id === "power") { if (controller) disconnect(); else connect(); }
+    else if (id === "control") {
+      if (!controller || !lastState || !lastState.connected) { setStatus(t("deskNotConnected"), "error"); return; }
+      const want = !controlling;
+      try { controller.toggleTakeover(); } catch (e) {}
+      setStatus(want ? t("deskTakeoverOn") : t("deskObserveOn"), "");
+    } else if (id === "keyboard") {
+      focused = !focused;
+      if (focused && !controlling) { act("control"); }
+      if (opts.onFocusChange) opts.onFocusChange(focused);
+      setStatus(focused ? t("deskKbFocused") : t("deskKbBlur"), "");
+    } else if (id === "size") {
+      cfg.maxWidth = cfg.maxWidth === 1280 ? 1920 : 1280;
+      if (controller) { disconnect(); connect(); }
+    }
+    drawControls();
+  }
+
+  /* 控制条点击（uv ∈ [0,1]²，v 向上） */
+  function pickControls(uv) {
+    const px = uv.x * CTRL_PX_W;
+    const list = btnList();
+    for (let i = 0; i < list.length; i++) {
+      const x = BTN_X0 + i * (BTN_W + BTN_GAP);
+      if (px >= x && px <= x + BTN_W) { act(list[i].id); return true; }
+    }
+    return true; /* 空白处也吃掉 */
+  }
+
+  /* ---------- 输入注入（仅人类接管时真正发送，播放器内部再门控一次） ---------- */
+  function canInput() { return !!(controller && controlling && lastState && lastState.connected); }
+  function toXY(uv) { return { x: clamp01(uv.x), y: 1 - clamp01(uv.y) }; }
+  let dragButton = 0;
+  function pointerDown(uv) {
+    if (!canInput()) return false;
+    const { x, y } = toXY(uv);
+    dragButton = 0;
+    controller.pointer(x, y);
+    controller.button(x, y, dragButton, true, 1);
+    drawControls();
+    return true;
+  }
+  function pointerMove(uv) {
+    if (!controller || !controlling) return false;
+    const { x, y } = toXY(uv);
+    controller.pointer(x, y);
+    return true;
+  }
+  function pointerUp(uv) {
+    if (!controller || !controlling) return false;
+    const { x, y } = toXY(uv || { x: 0.5, y: 0.5 });
+    controller.button(x, y, dragButton, false, 1);
+    return true;
+  }
+  function wheel(uv, deltaY) {
+    if (!canInput()) return false;
+    const { x, y } = toXY(uv);
+    controller.scroll(x, y, 0, -deltaY);
+    return true;
+  }
+  function key(ev, down) {
+    if (!focused || !canInput()) return false;
+    const tgt = ev.target;
+    if (tgt && tgt.closest && tgt.closest("input,textarea,[contenteditable]")) return false;
+    if (ev.code === "Escape") { if (down) act("keyboard"); return true; }
+    if (ev.ctrlKey && ev.code === "KeyW") return false; /* 保留浏览器级快捷键 */
+    if (down) controller.key(ev.code, ev.key, true, ev.repeat);
+    else controller.key(ev.code, ev.key, false, false);
+    if (ev.preventDefault) ev.preventDefault();
+    return true;
+  }
+  function typeText(text) { if (canInput() && text) controller.sendText(text); }
+
+  /* ---------- 生命周期 ---------- */
+  function tick(dt) {
+    if (onScreenTex === jpegTex) jpegTex.needsUpdate = true;
+    else if (controller && !videoTex && video.readyState >= 2) {
+      const vt = ensureVideoTex(); if (vt) setScreenTexture(vt, "video");
+    }
+  }
+  function dispose() {
+    disposed = true;
+    clearRetry();
+    try { disconnect(); } catch (e) {}
+    setScreenTexture(null, "");
+    statusTex.dispose(); ctrlTex.dispose(); jpegTex.dispose(); if (videoTex) videoTex.dispose();
+    screenMat.dispose(); ctrl.material.dispose(); frameMat.dispose();
+    screen.geometry.dispose(); ctrl.geometry.dispose(); frame.geometry.dispose(); neck.geometry.dispose(); base.geometry.dispose();
+    try { video.pause(); video.removeAttribute("src"); video.load(); } catch (e) {}
+  }
+
+  const box = new THREE.Box3().setFromObject(root);
+  setStatus(t("deskIdle"), "");
+  connect();
+  return {
+    object: root, box, screen, config: cfg,
+    pickControls, pointerDown, pointerMove, pointerUp, wheel, key, typeText,
+    isControlling: () => controlling, isFocused: () => focused,
+    state: () => lastState, status: () => ({ text: lastStatus, kind: lastKind }),
+    act, tick, dispose,
+  };
+}
