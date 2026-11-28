@@ -429,6 +429,10 @@ class TunnelManager:
                 sock.close()
                 return
             self.tunnels[conn] = tunnel
+        # v2.40.5: tell the relay which local service port this expose serves, so
+        # the room settings panel can show the real mapping instead of guessing.
+        self.ws.send_json({"type": "to", "to": sender, "tunnel": conn,
+                           "frame": {"type": "meta", "conn": conn, "servicePort": target}})
         tunnel.start()
         log(event="open", conn=conn, target=target)
 

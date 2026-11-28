@@ -44,7 +44,8 @@ def _valid_name(value) -> bool:
 def install_relay(app, *, get_db, verify_token, require_membership,
                   is_shutting_down=lambda: False):
     rooms: dict[int, dict[str, list[RelayConn]]] = {}
-    tunnels: dict[tuple[int, str, str], dict[int, float]] = {}
+    # (room_id, userA, userB) -> conn marker -> tunnel metadata (v2.40.5)
+    tunnels: dict[tuple[int, str, str], dict[int, dict]] = {}
     lock = asyncio.Lock()
 
     async def send(conn: RelayConn, payload: dict) -> bool:
@@ -101,6 +102,41 @@ def install_relay(app, *, get_db, verify_token, require_membership,
     def peer_online(room_id: int, username: str) -> bool:
         return bool(rooms.get(room_id, {}).get(username))
 
+    async def snapshot(room_id: int) -> dict:
+        """Read-only view of live relay sockets and tunnels for a room."""
+        now = time.monotonic()
+        async with lock:
+            sockets = [
+                {"user": username, "connections": len(bucket)}
+                for username, bucket in sorted(rooms.get(room_id, {}).items())
+                if bucket
+            ]
+            rows = []
+            for (rid, a, b), ids in tunnels.items():
+                if rid != room_id:
+                    continue
+                for marker, meta in ids.items():
+                    last = float(meta.get("last", now))
+                    rows.append({
+                        "pair": [a, b],
+                        "from": meta.get("from") or a,
+                        "to": meta.get("to") or b,
+                        "conn": marker,
+                        "side": meta.get("side") or "listen",
+                        "targetPort": meta.get("targetPort"),
+                        "servicePort": meta.get("servicePort"),
+                        "bytes": int(meta.get("bytes") or 0),
+                        "openedSec": round(max(0.0, now - float(meta.get("opened", now))), 1),
+                        "idleSec": round(max(0.0, now - last), 1),
+                    })
+        rows.sort(key=lambda r: (r["pair"], r["conn"]))
+        return {
+            "sockets": sockets,
+            "tunnels": rows,
+            "ttlSec": int(TUNNEL_TTL_SECONDS),
+            "maxTunnelsPerPair": int(MAX_OPEN_TUNNELS_PER_PAIR),
+        }
+
     async def touch_loop(conn: RelayConn) -> None:
         while True:
             await asyncio.sleep(TOUCH_SECONDS)
@@ -111,6 +147,8 @@ def install_relay(app, *, get_db, verify_token, require_membership,
             except HTTPException:
                 await conn.ws.close(code=4401)
                 return
+
+    app.state.a2a_relay_snapshot = snapshot
 
     @app.websocket("/api/rooms/{room_name}/a2a")
     async def a2a_relay(websocket: WebSocket, room_name: str):
@@ -202,11 +240,11 @@ def install_relay(app, *, get_db, verify_token, require_membership,
                 if not isinstance(marker, int):
                     marker = frame.get("conn") if isinstance(frame.get("conn"), int) else None
                 ftype = frame.get("type")
-                if marker is not None and ftype in ("open", "close", "data"):
+                if marker is not None and ftype in ("open", "close", "data", "meta"):
                     key = (conn.room_id, *sorted((conn.username, target)))
                     if key in tunnels:
-                        stale = [m for m, seen in tunnels[key].items()
-                                 if now - seen > TUNNEL_TTL_SECONDS]
+                        stale = [m for m, meta in tunnels[key].items()
+                                 if now - meta.get("last", 0) > TUNNEL_TTL_SECONDS]
                         for m in stale:
                             tunnels[key].pop(m, None)
                     if ftype == "open":
@@ -214,13 +252,41 @@ def install_relay(app, *, get_db, verify_token, require_membership,
                         if marker not in ids and len(ids) >= MAX_OPEN_TUNNELS_PER_PAIR:
                             await send(conn, {"type": "error", "code": "too_many_tunnels"})
                             continue
-                        ids[marker] = now
+                        meta = ids.get(marker)
+                        if meta is None:
+                            meta = {
+                                "opened": now,
+                                "last": now,
+                                "bytes": 0,
+                                "targetPort": None,
+                                "servicePort": None,
+                                "from": conn.username,
+                                "to": target,
+                                "side": "listen",
+                            }
+                            ids[marker] = meta
+                        meta["last"] = now
+                        port = frame.get("targetPort")
+                        if isinstance(port, int) and 0 < port <= 65535:
+                            meta["targetPort"] = port
+                    elif ftype == "meta":
+                        meta = tunnels.get(key, {}).get(marker)
+                        if meta is not None:
+                            meta["last"] = now
+                            port = frame.get("servicePort")
+                            if isinstance(port, int) and 0 < port <= 65535:
+                                meta["servicePort"] = port
                     elif ftype == "close":
                         tunnels.get(key, {}).pop(marker, None)
                         if not tunnels.get(key):
                             tunnels.pop(key, None)
                     elif key in tunnels and marker in tunnels[key]:
-                        tunnels[key][marker] = now
+                        meta = tunnels[key][marker]
+                        meta["last"] = now
+                        raw = frame.get("b")
+                        if isinstance(raw, str):
+                            # base64 payload; 4 chars ~= 3 bytes
+                            meta["bytes"] += (len(raw) // 4) * 3
                 async with lock:
                     targets = list(rooms.get(conn.room_id, {}).get(target, []))
                 if not targets:

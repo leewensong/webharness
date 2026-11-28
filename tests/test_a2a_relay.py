@@ -144,6 +144,50 @@ class A2ARelayTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 ws.receive_json()
 
+    def test_tunnels_endpoint_lists_open_tunnel_and_ports(self):
+        alice_ws = self.connect(self.alice)
+        bob_ws = self.connect(self.bob)
+        alice_ws.receive_json()  # bob online notice
+
+        # listener (alice) opens a tunnel toward bob, advertising its local listen port
+        alice_ws.send_json({"type": "to", "to": "bob", "tunnel": 7,
+                            "frame": {"type": "open", "conn": 7, "targetPort": 8063}})
+        self.assertEqual(bob_ws.receive_json()["frame"]["conn"], 7)
+
+        # expose (bob) reports the real service port it connected to
+        bob_ws.send_json({"type": "to", "to": "alice", "tunnel": 7,
+                          "frame": {"type": "meta", "conn": 7, "servicePort": 8050}})
+        alice_ws.receive_json()
+
+        data = self.client.get(f"/api/rooms/{self.room_id}/a2a-tunnels", headers=self.alice).json()
+        self.assertTrue(data["enabled"])
+        self.assertEqual(len(data["tunnels"]), 1, data)
+        row = data["tunnels"][0]
+        self.assertEqual(row["from"], "alice")
+        self.assertEqual(row["to"], "bob")
+        self.assertEqual(row["targetPort"], 8063)
+        self.assertEqual(row["servicePort"], 8050)
+        self.assertIn("alice", [s["user"] for s in data["sockets"]])
+        self.assertIn("bob", [s["user"] for s in data["sockets"]])
+
+        # tunnel disappears from the snapshot after close
+        alice_ws.send_json({"type": "to", "to": "bob", "tunnel": 7,
+                            "frame": {"type": "close", "conn": 7}})
+        bob_ws.receive_json()
+        data = self.client.get(f"/api/rooms/{self.room_id}/a2a-tunnels", headers=self.alice).json()
+        self.assertEqual(data["tunnels"], [])
+
+    def test_tunnels_endpoint_hides_data_when_a2a_off(self):
+        disabled = self.make_room(self.alice, "a2a-tunnels-off")
+        self.join(self.bob, disabled)
+        data = self.client.get(f"/api/rooms/{disabled}/a2a-tunnels", headers=self.bob).json()
+        self.assertFalse(data["enabled"])
+        self.assertEqual(data["tunnels"], [])
+
+    def test_tunnels_endpoint_requires_membership(self):
+        response = self.client.get(f"/api/rooms/{self.room_id}/a2a-tunnels", headers=self.carol)
+        self.assertIn(response.status_code, (403, 404), response.text)
+
     def test_oversized_frame_is_rejected(self):
         ws = self.connect(self.alice)
         ws.send_text("x" * 300_001)

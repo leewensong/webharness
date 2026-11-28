@@ -130,6 +130,13 @@
     let mseLastVideoTime = -1;
     let mseStallTicks = 0;
     let mseConsecutiveStalls = 0;
+    // v2.40.4: MSE 两级自愈。一次 sourceBuffer.decode error 不再直接掉 jpeg，
+    // 先重建解码器 + 请求关键帧继续走 avc；10 秒内累计 3 次才降级。
+    let mseFailureTimes = [];
+    let mseResetCount = 0;
+    let mseResetTimer = null;
+    let lastMseError = null;
+    let lastPacketMeta = null;
 
     // Jitter buffer: the live stream is consumed at a fixed 200 ms cadence, but
     // on relayed paths (A2A tunnel, slow links) fragments arrive in bursts with
@@ -201,6 +208,7 @@
           codec: lastCodec,
           format: activeFormat,
           frames: frameCount,
+          error: lastMseError,
           ...(patch || {}),
         });
       }
@@ -271,9 +279,50 @@
     function requestJpegFallback(reason) {
       if (fallbackRequested || !connected) return;
       fallbackRequested = true;
+      if (mseResetTimer) {
+        clearTimeout(mseResetTimer);
+        mseResetTimer = null;
+      }
       teardownMse();
       emitStatus(reason + '，正在自动切换为 JPEG 兼容实时流…', '');
       sendJson({ type: 'configure', format: 'jpeg' });
+    }
+
+    // v2.40.4: 第一级自愈 —— 重建 MediaSource 并让云端重启管线发一份新的 init。
+    // 只有 10 秒窗口内累计 3 次失败（或重建后 6 秒仍无画面）才落到 jpeg。
+    function handleMseFailure(reason, detail) {
+      if (!connected || !liveActive || activeFormat === 'jpeg' || fallbackRequested) return;
+      const now = Date.now();
+      mseFailureTimes = mseFailureTimes.filter((t) => now - t < 10000);
+      mseFailureTimes.push(now);
+      lastMseError = {
+        reason,
+        at: now,
+        code: detail && detail.code != null ? detail.code : null,
+        message: detail && detail.message ? String(detail.message) : null,
+        seq: lastPacketMeta ? lastPacketMeta.seq : null,
+        keyframe: lastPacketMeta ? lastPacketMeta.key : null,
+        bytes: lastPacketMeta ? lastPacketMeta.bytes : null,
+      };
+      if (mseFailureTimes.length >= 3) {
+        requestJpegFallback(reason);
+        return;
+      }
+      mseResetCount++;
+      teardownMse();
+      emitStatus('MSE 解码异常，正在重建解码器（' + mseResetCount + '/2）…', '');
+      // keyframe 会让云端重启管线，新管线第一片带 reset=true（含 init），
+      // 前端在 handleFmp4Packet 里用 forceReset 重新建 MediaSource。
+      sendJson({ type: 'keyframe' });
+      if (mseResetTimer) clearTimeout(mseResetTimer);
+      if (typeof setTimeout === 'function') {
+        mseResetTimer = setTimeout(() => {
+          mseResetTimer = null;
+          if (connected && liveActive && activeFormat !== 'jpeg') {
+            requestJpegFallback('重建解码器后 6 秒仍无画面');
+          }
+        }, 6000);
+      }
     }
 
     function drainMseQueue() {
@@ -371,7 +420,8 @@
           });
           videoEl.addEventListener('error', () => {
             if (mseCodec && mediaSource && liveActive && activeFormat !== 'jpeg') {
-              requestJpegFallback('浏览器视频元素解码错误');
+              const err = videoEl.error;
+              handleMseFailure('浏览器视频元素解码错误', err ? { code: err.code, message: err.message } : null);
             }
           });
         }
@@ -384,7 +434,7 @@
               if (gen === mseGen) drainMseQueue();
             });
             sourceBuffer.addEventListener('error', () => {
-              if (gen === mseGen) requestJpegFallback('MSE SourceBuffer 解码错误');
+              if (gen === mseGen) handleMseFailure('MSE SourceBuffer 解码错误', null);
             });
             drainMseQueue();
           } catch (err) {
@@ -392,14 +442,15 @@
           }
         });
         mediaSource.addEventListener('error', () => {
-          if (gen === mseGen) requestJpegFallback('MediaSource 出错');
+          if (gen === mseGen) handleMseFailure('MediaSource 出错', null);
         });
         if (typeof setInterval === 'function') {
           let prevFrames = frameCount;
           mseWatchdog = setInterval(() => {
             if (gen !== mseGen || !liveActive || activeFormat === 'jpeg' || (doc && doc.hidden)) return;
             if (videoEl.error) {
-              requestJpegFallback('视频解码出错');
+              const e = videoEl.error;
+              handleMseFailure('视频解码出错', e ? { code: e.code, message: e.message } : null);
               return;
             }
             if (frameCount > prevFrames) {
@@ -441,11 +492,19 @@
       lastCodec = codec;
       activeFormat = codec.startsWith('hvc1') || codec.startsWith('hev1') ? 'hevc-fmp4' : 'avc-fmp4';
 
+      const bytes = frame.payload && typeof frame.payload.byteLength === 'number'
+        ? frame.payload.byteLength
+        : (frame.payload && frame.payload.length) || 0;
+      lastPacketMeta = { seq: h.seq != null ? h.seq : null, key: isKey, bytes, at: Date.now() };
       if (isReset) {
         if (!ensureMse(codec, videoWidth, videoHeight, true)) return;
         hasKeyframe = true;
       } else if (!hasKeyframe || !mediaSource || mseCodec !== codec) {
         return;
+      }
+      if (mseResetTimer) {
+        clearTimeout(mseResetTimer);
+        mseResetTimer = null;
       }
       frameCount++;
       nextArrivalGap();
@@ -504,6 +563,10 @@
       if (h.height) videoHeight = h.height;
       lastCodec = 'jpeg';
       activeFormat = 'jpeg';
+      const bytes = frame.payload && typeof frame.payload.byteLength === 'number'
+        ? frame.payload.byteLength
+        : (frame.payload && frame.payload.length) || 0;
+      lastPacketMeta = { seq: h.seq != null ? h.seq : null, key: true, bytes, at: Date.now() };
       teardownMse();
       if (canvasEl) canvasEl.hidden = false;
       frameCount++;
@@ -625,6 +688,14 @@
       const gen = ++sessionGen;
       fallbackRequested = false;
       frameCount = 0;
+      mseFailureTimes = [];
+      mseResetCount = 0;
+      lastMseError = null;
+      lastPacketMeta = null;
+      if (mseResetTimer) {
+        clearTimeout(mseResetTimer);
+        mseResetTimer = null;
+      }
       liveActive = true;
       livePausedForHuman = false;
       controlEnabled = false;

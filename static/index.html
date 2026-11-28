@@ -948,6 +948,14 @@
     <label style="display:flex;align-items:center;gap:8px;margin:4px 0 12px">
       <input type="checkbox" id="editA2A" style="width:auto;margin:0" /> <span data-i18n="a2aToggle">A2A 端口映射（WebSocket 中继，默认关闭）</span>
     </label>
+    <div id="a2aTunnelPanel" class="hidden" style="border:1px solid var(--line,#ddd);border-radius:8px;padding:8px 10px;margin:0 0 12px">
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:4px">
+        <strong style="font-size:13px" data-i18n="tunnelTitle">隧道端口（实时）</strong>
+        <button type="button" class="btn ghost small" onclick="refreshA2ATunnels()" data-i18n="tunnelRefresh">刷新</button>
+        <span class="hint" id="a2aTunnelUpdated" style="margin-left:auto"></span>
+      </div>
+      <div id="a2aTunnelsBox" class="hint" data-i18n="loading">加载中…</div>
+    </div>
     <label for="editRules" data-i18n="rulesLabel">房间规则（可空）</label>
     <textarea id="editRules" rows="3" maxlength="32000" style="resize:vertical" data-i18n-placeholder="rulesPlaceholder" placeholder="房主填写的规则，未来由 Room Agent 依此执行（如私聊黑白名单、禁言）"></textarea>
     <h3 style="margin:8px 0 4px;font-size:14px" data-i18n="sceneTitle">3D 场景</h3>
@@ -1484,6 +1492,10 @@
         online: "房间成员", onlineHint: "灰色表示当前不在线", peopleEmpty: "加入房间后显示",
         roomSettings: "房间设置", manageRoom: "管理房间", roomNameLabel: "房间名称", newPwdLabel: "新加入密码（留空表示不修改）",
         optional: "可选", visibilityLabel: "可见性", muteAll: "全体禁言（仅房主可发言）", a2aToggle: "A2A 端口映射（WebSocket 中继，默认关闭）",
+        tunnelTitle: "隧道端口（实时）", tunnelRefresh: "刷新", tunnelUpdated: "更新于 {time}",
+        tunnelDisabled: "本房间未开启 A2A 端口映射", tunnelEmpty: "当前没有打开的隧道",
+        tunnelSockets: "在线中继", tunnelPair: "隧道", tunnelListen: "监听端口", tunnelService: "服务端口",
+        tunnelBytes: "流量", tunnelIdle: "空闲", tunnelOpened: "已持续", tunnelNoPort: "未知（旧脚本）",
         memberPerms: "成员权限", loading: "加载中…", archiveRoom: "归档房间", removePwd: "取消密码",
         whisperRulesTitle: "私聊权限", whisperRuleType: "类型", whisperRulePriority: "优先级",
         whisperRulesHint: "规则按优先级从高到低生效，同优先级「禁止」优先；没有规则命中时默认允许（即允许所有人互相私聊）。发送者/接受者填用户名或 *（所有人）。规则只限制发送，不影响已发出的消息。",
@@ -1898,6 +1910,10 @@
         online: "Room members", onlineHint: "Gray means currently away", peopleEmpty: "Shown after joining a room",
         roomSettings: "Room settings", manageRoom: "Manage room", roomNameLabel: "Room name", newPwdLabel: "New join password (empty = keep current)",
         optional: "optional", visibilityLabel: "Visibility", muteAll: "Mute everyone (only the owner can speak)", a2aToggle: "A2A port mapping (WebSocket relay, off by default)",
+        tunnelTitle: "Tunnels (live)", tunnelRefresh: "Refresh", tunnelUpdated: "updated {time}",
+        tunnelDisabled: "A2A port mapping is off in this room", tunnelEmpty: "No open tunnels",
+        tunnelSockets: "Relay sockets", tunnelPair: "Tunnel", tunnelListen: "Listen port", tunnelService: "Service port",
+        tunnelBytes: "Traffic", tunnelIdle: "Idle", tunnelOpened: "Uptime", tunnelNoPort: "unknown (old script)",
         memberPerms: "Member permissions", loading: "Loading…", archiveRoom: "Archive room", removePwd: "Remove password",
         whisperRulesTitle: "Whisper permissions", whisperRuleType: "Type", whisperRulePriority: "Priority",
         whisperRulesHint: "Rules apply highest-priority first; on a tie deny wins. With no matching rule, whispering is allowed by default (everyone may whisper everyone). Sender/recipient take a username or * (everyone). Rules gate sending only and never affect messages already sent.",
@@ -5427,11 +5443,77 @@
 
     // ---------- 房间管理 ----------
 
+    /* v2.40.5：房间设置里的 A2A 隧道端口实况（只读，3 秒自动刷新） */
+    let a2aTunnelTimer = 0;
+
+    function stopA2ATunnelTimer() {
+      if (a2aTunnelTimer) { clearInterval(a2aTunnelTimer); a2aTunnelTimer = 0; }
+    }
+
+    function fmtTunnelBytes(n) {
+      const v = Number(n) || 0;
+      if (v < 1024) return v + " B";
+      if (v < 1024 * 1024) return (v / 1024).toFixed(1) + " KB";
+      return (v / 1024 / 1024).toFixed(2) + " MB";
+    }
+
+    async function refreshA2ATunnels() {
+      const box = $("a2aTunnelsBox");
+      if (!box || !store.roomName) return;
+      let data;
+      try {
+        data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/a2a-tunnels`);
+      } catch (err) {
+        box.textContent = err.message || String(err);
+        return;
+      }
+      if (!data.enabled) {
+        box.innerHTML = `<span class="hint">${t("tunnelDisabled")}</span>`;
+        $("a2aTunnelUpdated").textContent = "";
+        return;
+      }
+      const sockets = data.sockets || [];
+      const rows = data.tunnels || [];
+      const parts = [];
+      if (sockets.length) {
+        parts.push(`<p class="hint" style="margin:0 0 6px">${t("tunnelSockets")}：`
+          + sockets.map((x) => `${escapeHtml(x.user)} ×${x.connections}`).join("、") + `</p>`);
+      }
+      if (!rows.length) {
+        parts.push(`<p class="hint" style="margin:0">${t("tunnelEmpty")}</p>`);
+      } else {
+        parts.push(`<table class="perm-table">
+          <tr><th>${t("tunnelPair")}</th><th>${t("tunnelListen")}</th><th>${t("tunnelService")}</th>
+              <th>${t("tunnelBytes")}</th><th>${t("tunnelIdle")}</th><th>${t("tunnelOpened")}</th></tr>`
+          + rows.map((r) => `<tr>
+              <td>${escapeHtml(r.from)} → ${escapeHtml(r.to)}</td>
+              <td>${r.targetPort == null ? "—" : r.targetPort}</td>
+              <td>${r.servicePort == null ? t("tunnelNoPort") : r.servicePort}</td>
+              <td>${fmtTunnelBytes(r.bytes)}</td>
+              <td>${Math.round(r.idleSec)}s</td>
+              <td>${Math.round(r.openedSec)}s</td>
+            </tr>`).join("") + `</table>`);
+      }
+      box.innerHTML = parts.join("");
+      $("a2aTunnelUpdated").textContent = tf("tunnelUpdated", { time: new Date().toLocaleTimeString() });
+    }
+
+    function startA2ATunnelTimer() {
+      stopA2ATunnelTimer();
+      refreshA2ATunnels();
+      a2aTunnelTimer = setInterval(() => {
+        if ($("settings").open && !store.viewingArchive) refreshA2ATunnels();
+        else stopA2ATunnelTimer();
+      }, 3000);
+    }
+
     async function openSettings() {
       if (!store.roomName || store.viewingArchive) return;
       $("editPassword").value = "";
       $("settingsStatus").textContent = "";
       $("settings").showModal();
+      $("a2aTunnelPanel").classList.toggle("hidden", !store.canManage);
+      if (store.canManage) startA2ATunnelTimer(); else stopA2ATunnelTimer();
       if (!store.canManage) {
         $("membersBox").textContent = t("membersReadOnly");
         $("bansBox").textContent = t("membersReadOnly");
