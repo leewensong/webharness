@@ -9,14 +9,12 @@ import * as THREE from "three";
 import { modelFormatOf, parseModel } from "../model-loaders.js";
 import { buildPicture, createMediaPlayer } from "./xr-world-objects.js";
 import { buildDocScrollbox } from "./xr-file-doc.js";
-import { createDesk, parseDeskConfig } from "./xr-desk.js";
+import { createXRPropHost } from "./xr-prop-host.js";
 
 const EDITABLE_KINDS = new Set(["markdown", "text", "svg"]);
-/* 可摆入房间的 kind（需求 13，与服务端 PLACEABLE_KIND_GROUP 一致）。
-   文本/富文本摆入后是「文档卷轴」：渲染结果 + 右侧滚行条，和模型一样可拖放调整。 */
-const PLACEABLE_KINDS = new Set(["model", "image", "svg", "video", "audio", "markdown", "text", "desk"]);
+/* 核心类型保留在底层；扩展 kind 由 propHost 注册，新增道具不再改这里。 */
+const CORE_PLACEABLE_KINDS = new Set(["model", "image", "svg", "video", "audio", "markdown", "text"]);
 const DOC_KINDS = new Set(["markdown", "text"]);
-const isPlaceable = (f) => !!f && PLACEABLE_KINDS.has(f.kind);
 const isDoc = (f) => !!f && DOC_KINDS.has(f.kind);
 /* 临时预览走聊天 3D 附件管线，只接 glTF 家族 */
 const canTempPreview = (f) => !!f && f.kind === "model" && modelFormatOf(f.name, f.mime) === "gltf";
@@ -33,7 +31,7 @@ const LIST_W = 400, ROW_H = 52, LIST_HEAD = 46, LIST_ROWS = 8, LIST_PAD = 12;
 const PV_W = 520, PV_HEAD = 46, PV_BAR = 60, PV_MAX_CONTENT = 900;
 const KIND_ICON = {
   markdown: "📝", mermaid: "📊", text: "📄", svg: "🖼",
-  image: "🖼", audio: "🎵", video: "🎬", model: "🧊", other: "📎", desk: "🖥",
+  image: "🖼", audio: "🎵", video: "🎬", model: "🧊", other: "📎",
 };
 
 export function createXRFiles(opts) {
@@ -54,7 +52,10 @@ export function createXRFiles(opts) {
   const pxPerM = opts.pxPerM || 1.12 / 356;
   const disposeObjectTree = opts.disposeObjectTree || (() => {});
   const hud = opts.hud;
-  const relay = opts.relay || null; /* A2A 中继（xr-a2a.js）：desk 道具用 */
+  const relay = opts.relay || null; /* 通用网络能力：由具体插件决定是否使用 A2A */
+  const propHost = opts.propHost || createXRPropHost(opts.xrPropPlugins || []);
+  const isPlaceable = (f) => !!f && (CORE_PLACEABLE_KINDS.has(f.kind) || propHost.has(f.kind));
+  const kindIcon = (kind) => propHost.has(kind) ? propHost.icon(kind) : (KIND_ICON[kind] || "📎");
 
   const group = new THREE.Group();
   const worldGroup = new THREE.Group();
@@ -295,7 +296,7 @@ export function createXRFiles(opts) {
         g2.fillRect(6, y, wCss - 12, ROW_H - 4);
       }
       g2.font = "19px system-ui, sans-serif";
-      g2.fillText(KIND_ICON[f.kind] || "📎", 15, y + 18);
+      g2.fillText(kindIcon(f.kind), 15, y + 18);
       g2.fillStyle = "#eef3f9";
       g2.font = "14px system-ui, sans-serif";
       let name = f.name || "";
@@ -317,7 +318,7 @@ export function createXRFiles(opts) {
         g2.fillStyle = "rgba(120,180,255,0.9)";
         g2.font = "11px system-ui, sans-serif";
         g2.textAlign = "right";
-        g2.fillText(`${KIND_ICON[f.kind] || "📎"} ${t("filePlaced")}`, wCss - 16, y + 43);
+        g2.fillText(`${kindIcon(f.kind)} ${t("filePlaced")}`, wCss - 16, y + 43);
         g2.textAlign = "left";
       } else if (placeable && f.world && f.world.pose) {
         /* 摆过但已收起：标出来，便于知道哪些能在动作菜单里「再显示」 */
@@ -444,7 +445,7 @@ export function createXRFiles(opts) {
       g2.textAlign = "center";
       const msg = curFile && (curFile.kind === "audio" || curFile.kind === "video" || curFile.kind === "other")
         ? t("xrFileView2d")
-        : `${KIND_ICON[curFile.kind] || "📎"}  ${curFile.name}`;
+        : `${kindIcon(curFile.kind)}  ${curFile.name}`;
       g2.fillText(msg, wCss / 2, r.y + r.h / 2);
       g2.textAlign = "left";
     }
@@ -687,24 +688,11 @@ export function createXRFiles(opts) {
         if (disposed || curFile !== file) return;
         const lines = wrapText(text, PV_W - 40);
         pv = { state: "ok", type: "lines", lines, scrollLine: 0, contentH: Math.min(lines.length * 22, 700), bg: "#10151d" };
-      } else if (file.kind === "desk") {
-        /* 实时桌面道具：预览只给配置摘要（不连接），摆入房间后才连 */
+      } else if (propHost.has(file.kind)) {
+        /* 插件预览只返回文本摘要；只有摆入世界时才 create，避免预览触发网络/媒体资源。 */
         let lines;
-        try {
-          const c = parseDeskConfig(await fetchText(file.contentUrl));
-          lines = [
-            `🖥  ${t("deskKindLabel")}`,
-            "",
-            `${t("deskPeer")}: ${c.peer}:${c.port}`,
-            `${t("deskAccessCode")}: ${c.accessCode ? "••••••" : t("deskNoCode")}`,
-            `${t("deskQuality")}: ${c.maxWidth === 1280 ? "1280×720" : "1920×1080"} @ ${c.fps}fps`,
-            ...(c.title ? ["", c.title] : []),
-            "",
-            t("deskPlaceHint"),
-          ];
-        } catch (e) {
-          lines = [t("deskBadConfig")];
-        }
+        try { lines = await propHost.preview(file.kind, { file, fetchText, fetchBlob, t, tf }); }
+        catch (e) { lines = [t("xrFileLoadFail")]; }
         if (disposed || curFile !== file) return;
         pv = { state: "ok", type: "lines", lines, scrollLine: 0, contentH: Math.min(lines.length * 22, 700), bg: "#10151d" };
       } else if (file.kind === "video") {
@@ -888,7 +876,7 @@ export function createXRFiles(opts) {
       rec.mixer = null;
     }
     if (rec.media) { try { rec.media.dispose(); } catch (e) {} rec.media = null; }
-    if (rec.desk) { try { rec.desk.dispose(); } catch (e) {} rec.desk = null; }
+    if (rec.prop) { try { rec.prop.dispose(); } catch (e) {} rec.prop = null; }
     if (saveTimers.has(id)) { clearTimeout(saveTimers.get(id)); saveTimers.delete(id); }
     worldGroup.remove(rec.holder);
     disposeObjectTree(rec.holder);
@@ -962,18 +950,18 @@ export function createXRFiles(opts) {
           rec.media = media;
           model = media.object;
           box = media.box.clone();
-        } else if (kind === "desk") {
-          const desk = await createDesk({
-            file: rec.file, fetchText, relay, t, hud,
+        } else if (propHost.has(kind)) {
+          const prop = await propHost.create(kind, {
+            file: rec.file, fetchText, fetchBlob, token, relay, t, tf, hud, camera,
             isPresenting: opts.isPresenting || (() => false),
             onStatus: (text, kind2) => {
-              if (statusEl && kind2 === "error" && text) statusEl.textContent = `${KIND_ICON.desk} ${text}`;
+              if (statusEl && kind2 === "error" && text) statusEl.textContent = `${kindIcon(kind)} ${text}`;
             },
           });
-          if (!currentWorldRec(rec)) { desk.dispose(); return; }
-          rec.desk = desk;
-          model = desk.object;
-          box = desk.box.clone();
+          if (!currentWorldRec(rec)) { prop.dispose(); return; }
+          rec.prop = prop;
+          model = prop.object;
+          box = prop.box.clone();
         } else if (isDoc(rec.file)) {
           /* 文本 / 富文本 → 文档卷轴（渲染结果 + 滚行条），和模型一样可拖放调整 */
           const doc = await buildDocScrollbox({
@@ -1652,17 +1640,16 @@ export function createXRFiles(opts) {
       }
       return true;
     }
-    /* 播放器 / 实时桌面控制条：直接播放控制，不进入摆放调整（调整中也可用） */
+    /* 插件自行决定是否消费点击；未消费时沿用通用摆放调整。 */
     const mp = worldPick(ray);
+    if (mp) {
+      const rec = worldRecs.get(mp.fileId);
+      if (rec && rec.prop && rec.prop.pick(mp)) return true;
+    }
+    /* 核心播放器控制条：直接播放控制，不进入摆放调整（调整中也可用） */
     if (mp && mp.part === "controls") {
       const rec = worldRecs.get(mp.fileId);
-      if (rec && rec.desk && mp.uv) { rec.desk.pickControls(mp.uv); return true; }
       if (rec && rec.media && mp.uv) { rec.media.pickControls(mp.uv); return true; }
-    }
-    /* 实时桌面已接管：屏幕点击归远端电脑（按下→拖拽由 beginDrag 接管），不进入摆放调整 */
-    if (mp && mp.part === "screen") {
-      const rec = worldRecs.get(mp.fileId);
-      if (rec && rec.desk && rec.desk.isControlling()) return true;
     }
     /* 文档卷轴滚行条：点击 = 跳转，不进入摆放调整（点正文仍可选中拖动） */
     const docHit = docAtRay(ray);
@@ -1680,13 +1667,14 @@ export function createXRFiles(opts) {
   /* 按下 → 可能成为拖拽（模型移动 / 面板滚动 / 文档滚行条）；返回拖拽对象或 null */
   function beginDrag(ray) {
     if (disposed) return null;
-    /* 实时桌面屏幕（已接管）：按下 = 远端鼠标按下，拖动 = 移动 */
+    /* 插件可接管按下/拖动；返回非 false 的拖拽状态即进入插件输入路由。 */
     {
       const w0 = worldPick(ray);
-      if (w0 && w0.part === "screen" && w0.uv) {
+      if (w0) {
         const rec0 = worldRecs.get(w0.fileId);
-        if (rec0 && rec0.desk && rec0.desk.isControlling() && rec0.desk.pointerDown(w0.uv)) {
-          return { kind: "xrfile-desk", fileId: w0.fileId };
+        if (rec0 && rec0.prop) {
+          const propState = rec0.prop.pointerDown(w0);
+          if (propState !== false && propState != null) return { kind: "xrfile-prop", fileId: w0.fileId, propState };
         }
       }
     }
@@ -1787,11 +1775,11 @@ export function createXRFiles(opts) {
       }
       return;
     }
-    if (drag.kind === "xrfile-desk") {
+    if (drag.kind === "xrfile-prop") {
       const rec = worldRecs.get(drag.fileId);
-      if (rec && rec.desk) {
-        const w = worldPick(ray);
-        if (w && w.fileId === drag.fileId && w.uv) rec.desk.pointerMove(w.uv);
+      if (rec && rec.prop) {
+        const hit = worldPick(ray);
+        rec.prop.pointerMove(hit && hit.fileId === drag.fileId ? hit : null, drag.propState);
       }
       return;
     }
@@ -1847,9 +1835,9 @@ export function createXRFiles(opts) {
   }
   function dragEnd(drag) {
     if (!drag) return;
-    if (drag.kind === "xrfile-desk") {
+    if (drag.kind === "xrfile-prop") {
       const rec = worldRecs.get(drag.fileId);
-      if (rec && rec.desk) rec.desk.pointerUp(null);
+      if (rec && rec.prop) rec.prop.pointerUp(null, drag.propState);
       return;
     }
     if (drag.kind === "xrfile-model") flushSave(drag.fileId);
@@ -1934,12 +1922,12 @@ export function createXRFiles(opts) {
   /* 滚轮指着世界里的文档卷轴 = 滚动正文（优先于摄像机推进/升降）；返回 true 表示已消费 */
   function scrollWorldBy(ray, deltaY) {
     if (disposed) return false;
-    /* 实时桌面屏幕（已接管）：滚轮 → 远端滚轮 */
+    /* 插件优先消费世界滚轮（例如远程桌面），否则走核心文档卷轴。 */
     {
       const w = worldPick(ray);
-      if (w && w.part === "screen" && w.uv) {
+      if (w) {
         const rec = worldRecs.get(w.fileId);
-        if (rec && rec.desk && rec.desk.wheel(w.uv, deltaY)) return true;
+        if (rec && rec.prop && rec.prop.wheel(w, deltaY)) return true;
       }
     }
     const docHit = docAtRay(ray);
@@ -1947,26 +1935,29 @@ export function createXRFiles(opts) {
     return docHit.doc.scrollBy(deltaY * 0.55);
   }
 
-  /* Esc 分级退出：编辑 → 调整 → 动作菜单 → 面板；都没命中返回 false（交给 3D 全局逻辑） */
-  function deskKey(ev, down) {
+  /* 通用插件键盘/悬停路由：只有声明键盘焦点的实例接收按键。 */
+  function propKey(ev, down) {
     if (disposed) return false;
     for (const rec of worldRecs.values()) {
-      if (rec.desk && rec.desk.isFocused()) return rec.desk.key(ev, down);
+      if (rec.prop && rec.prop.isFocused()) return rec.prop.key(ev, down);
     }
     return false;
   }
-  function deskHover(ray) {
+  function propHover(ray) {
     if (disposed) return false;
     const w = worldPick(ray);
-    if (!w || w.part !== "screen" || !w.uv) return false;
+    if (!w) return false;
     const rec = worldRecs.get(w.fileId);
-    return !!(rec && rec.desk && rec.desk.pointerMove(w.uv));
+    return !!(rec && rec.prop && rec.prop.hover(w));
   }
   function escStack() {
     if (edit) { endEdit(); return true; }
     for (const rec of worldRecs.values()) {
-      /* 实时桌面键盘焦点：先退出（Esc 不发给远端，也不退 3D） */
-      if (rec.desk && rec.desk.isFocused()) { rec.desk.key({ code: "Escape" }, true); return true; }
+      /* 插件键盘焦点先于 3D 全局 Esc；插件可自行清理按键/接管状态。 */
+      if (rec.prop && rec.prop.isFocused()) {
+        if (rec.prop.escape) { if (rec.prop.escape()) return true; }
+        else if (rec.prop.key({ code: "Escape" }, true)) return true;
+      }
     }
     if (adjust) { exitAdjust(); return true; }
     if (menu) { closeMenu(); return true; }
@@ -2009,7 +2000,7 @@ export function createXRFiles(opts) {
       }
       if (rec.mixer && rec.state === "ready" && !rec.animPaused) rec.mixer.update(dt);
       if (rec.media && rec.state === "ready") rec.media.tick(dt);
-      if (rec.desk && rec.state === "ready") rec.desk.tick(dt);
+      if (rec.prop && rec.state === "ready") rec.prop.tick(dt);
     }
   }
 
@@ -2045,7 +2036,7 @@ export function createXRFiles(opts) {
     group, openPanel, closePanel, isOpen,
     handlePick, beginDrag, dragMove, dragEnd, xrJoystick,
     scrollPanelContentBy, hoverPanel, scrollWorldBy, adjusting, exitAdjust, escStack, liftByWheel,
-    deskKey, deskHover,
+    propKey, propHover,
     tick, dispose,
     /* __xrDebug 验证面：构造射线 / 读内部状态（不进正式交互路径） */
     _dbg: {
@@ -2058,9 +2049,12 @@ export function createXRFiles(opts) {
         adjust: adjust ? adjust.submode : null,
         panelW: cssW(), panelH: cssH(),
       }),
-      /* 实时桌面道具（验证用）：每个已摆入 desk 的连接状态 / 接管态 */
-      desks: () => [...worldRecs.values()].filter((r) => r.desk).map((r) => ({
-        id: r.file.id, status: r.desk.status(), state: r.desk.state(), controlling: r.desk.isControlling(), focused: r.desk.isFocused(),
+      /* 通用插件验证面；desks 保留为旧 E2E 的兼容投影，不再参与正式交互。 */
+      props: () => [...worldRecs.values()].filter((r) => r.prop).map((r) => ({
+        id: r.file.id, kind: r.file.kind, debug: r.prop.debug ? r.prop.debug() : null,
+      })),
+      desks: () => [...worldRecs.values()].filter((r) => r.prop && r.file.kind === "desk").map((r) => ({
+        id: r.file.id, ...(r.prop.debug ? r.prop.debug() : {}),
       })),
       openById: (id) => {
         const f = filesCache.find((x) => String(x.id) === String(id));

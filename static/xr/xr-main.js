@@ -15,6 +15,8 @@ import { HAND_ORIENTATION, readXRHands } from "./xr-hand-pose.js";
 import { BodyTracker } from "./xr-body-tracking.js";
 import { createXRFiles } from "./xr-files.js";
 import { createA2ARelay } from "./xr-a2a.js";
+import { createXRPropHost } from "./xr-prop-host.js";
+import { fxgDeskPropPlugin } from "./xr-desk-plugin.js";
 import { createXRWorldUI } from "./xr-world-ui.js";
 import { buildRoomScene, sceneKeyOf } from "./xr-rooms.js";
 import { createTouchControls } from "./xr-touch-controls.js";
@@ -740,7 +742,7 @@ export async function createXR(ctx) {
   /* ---------- 房间共同文件（需求 8/10）：列表面板 + 分类型预览 + 世界摆放 + 文本编辑。
      自包含系统模块，初始化失败降级为 no-op 存根（3D 故障不影响 2D 的架构不变量）。 */
   let files;
-  /* A2A 中继客户端（实时桌面道具用）：惰性——没有 desk 道具时不建连接 */
+  /* A2A 中继客户端：惰性能力，只有插件真正 openStream 时才建连接 */
   let a2aRelay = null;
   const getA2ARelay = () => {
     if (!a2aRelay && ctx.roomName && ctx.roomName()) {
@@ -749,11 +751,13 @@ export async function createXR(ctx) {
     return a2aRelay;
   };
   try {
+    const propHost = createXRPropHost([fxgDeskPropPlugin, ...(ctx.xrPropPlugins || [])]);
     files = createXRFiles({
       t, tf,
       scene, camera,
       api: ctx.api,
       token: ctx.token,
+      propHost,
       relay: { openStream: (peer, port) => getA2ARelay().openStream(peer, port), isPeerOnline: (peer) => (a2aRelay ? a2aRelay.isPeerOnline(peer) : null) },
       roomName: ctx.roomName,
       canEdit: ctx.filesCanEdit,
@@ -1187,7 +1191,7 @@ export async function createXR(ctx) {
   renderer.domElement.addEventListener("pointermove", (e) => {
     if (dragInfo) return;
     hoverLog = rayPointingAtLog(pointerRay(e));
-    if (!hoverLog) { try { if (files.deskHover && files.deskHover(pointerRay(e))) { refreshSbActive(); return; } } catch (err) {} }
+    if (!hoverLog) { try { if (files.propHover && files.propHover(pointerRay(e))) { refreshSbActive(); return; } } catch (err) {} }
     refreshSbActive();
   });
   renderer.domElement.addEventListener("contextmenu", (e) => e.preventDefault());
@@ -1379,7 +1383,7 @@ export async function createXR(ctx) {
       return;
     }
     const k = e.key.toLowerCase();
-    try { if (files.deskKey && files.deskKey(e, true)) return; } catch (err) {} /* 实时桌面键盘焦点：按键发远端 */
+    try { if (files.propKey && files.propKey(e, true)) return; } catch (err) {} /* 插件键盘焦点：按键交给当前插件 */
     if (k === "f") { toggleFollow(); return; }
     if ("wasd".includes(k) || k.startsWith("arrow")) {
       keys.add(k);
@@ -1388,7 +1392,7 @@ export async function createXR(ctx) {
   }
   function onKeyUp(e) {
     keys.delete(e.key.toLowerCase());
-    try { if (files.deskKey) files.deskKey(e, false); } catch (err) {}
+    try { if (files.propKey) files.propKey(e, false); } catch (err) {}
   }
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("keyup", onKeyUp);
