@@ -47,6 +47,17 @@ function ensureWebStyles() {
     .tb-chip.est { background:#33415a; color:#bcd2f2; }
     .tb-chip.progress { background:#2c4a3b; color:#a9e6c3; }
     .tb-chip.progress.all { background:#3f5a2c; color:#d5f0a8; }
+    .tb-tpl-box { border:1px solid #2f3b4b; border-radius:9px; padding:10px 11px; background:#131b25;
+      display:flex; flex-direction:column; gap:8px; }
+    .tb-tpl-row { display:flex; gap:6px; align-items:center; }
+    .tb-tpl-row .tb-tool { white-space:nowrap; }
+    .tb-tpl-row select { flex:1; min-width:0; border:1px solid #435168; border-radius:7px; background:#101823;
+      color:#eef4fc; padding:7px 8px; font:inherit; font-size:13px; }
+    .tb-tpl-name { border:1px solid #435168; border-radius:7px; background:#101823; color:#eef4fc;
+      padding:7px 8px; font:inherit; font-size:12px; width:150px; }
+    .tb-tpl-io { width:100%; min-height:66px; border:1px solid #435168; border-radius:7px; background:#0c131c;
+      color:#c9d8ea; padding:7px 8px; font:12px/1.45 ui-monospace,monospace; resize:vertical; }
+    .tb-tpl-hint { color:#8494aa; font-size:11px; }
     .tb-sub-box { border:1px solid #2f3b4b; border-radius:9px; padding:10px 11px; background:#131b25; }
     .tb-sub-head { display:flex; align-items:center; gap:8px; color:#b7c4d5; font-size:12px; margin-bottom:7px; }
     .tb-sub-head b { color:#dbe7f6; font-weight:600; }
@@ -110,6 +121,13 @@ function webText(key, lang) {
     subtasks: ["子任务", "Subtasks"], noSubtasks: ["还没有子任务", "No subtasks yet"],
     addSubtask: ["添加子任务", "Add subtask"], subtaskPlaceholder: ["子任务标题，回车添加", "Subtask title, press Enter"],
     progress: ["进度", "Progress"], pts: ["点", "pts"],
+    templates: ["模板", "Templates"], saveTemplate: ["存为模板", "Save as template"],
+    applyTemplate: ["套用", "Apply"], deleteTemplate: ["删除模板", "Delete template"],
+    templateName: ["模板名（可空）", "Template name (optional)"],
+    exportTemplate: ["导出", "Export"], importTemplate: ["导入", "Import"],
+    importHint: ["把别的房间导出的 JSON 贴到这里", "Paste a template exported from another room"],
+    noTemplates: ["还没有模板", "No templates yet"], templateApplied: ["已套用模板", "Template applied"],
+    deleteTemplateConfirm: ["删除这个模板？", "Delete this template?"],
   };
   return (dict[key] || [key, key])[zh ? 0 : 1];
 }
@@ -280,6 +298,88 @@ export function mountTaskBoard(container, options) {
     await invoke("moveTask", { taskId, toStatus, toIndex, blockedReason });
   }
   /* 栏位：改列名 + 上下移。status id 不动（任务状态机依赖它），只动 label 与 columns 顺序。 */
+  /* 模板区：存当前列定义 / 套用 / 删除 / 导出粘到别的房间 / 从别的房间导入。
+     模板只搬列名与列顺序，状态 id 固定，跨房间不会把状态机搞乱。 */
+  function templatePanel() {
+    const box = el("div", "tb-tpl-box tb-wide");
+    box.appendChild(el("div", "tb-sub-head", webText("templates", lang)));
+    const templates = () => data.templates || [];
+    const row = el("div", "tb-tpl-row");
+    const select = el("select");
+    const applyBtn = el("button", "tb-tool", webText("applyTemplate", lang)); applyBtn.type = "button";
+    const delBtn = el("button", "tb-tool", webText("deleteTemplate", lang)); delBtn.type = "button";
+    row.append(select, applyBtn, delBtn);
+
+    const saveRow = el("div", "tb-tpl-row");
+    const nameInput = el("input", "tb-tpl-name");
+    nameInput.placeholder = webText("templateName", lang); nameInput.maxLength = 40;
+    const saveBtn = el("button", "tb-tool", webText("saveTemplate", lang)); saveBtn.type = "button";
+    saveRow.append(nameInput, saveBtn);
+
+    const ioRow = el("div", "tb-tpl-row");
+    const exportBtn = el("button", "tb-tool", webText("exportTemplate", lang)); exportBtn.type = "button";
+    const importBtn = el("button", "tb-tool", webText("importTemplate", lang)); importBtn.type = "button";
+    ioRow.append(exportBtn, importBtn);
+    const area = el("textarea", "tb-tpl-io");
+    area.placeholder = webText("importHint", lang);
+    area.style.display = "none";
+
+    function fill() {
+      select.replaceChildren();
+      const list = templates();
+      if (!list.length) {
+        const option = el("option", "", webText("noTemplates", lang)); option.value = "";
+        select.appendChild(option);
+        applyBtn.disabled = delBtn.disabled = true;
+        return;
+      }
+      applyBtn.disabled = delBtn.disabled = false;
+      list.forEach((item) => {
+        const option = el("option", "", item.name || item.id); option.value = item.id;
+        select.appendChild(option);
+      });
+    }
+    applyBtn.addEventListener("click", async () => {
+      const templateId = select.value;
+      if (!templateId) return;
+      const result = await invoke("applyTemplate", { templateId });
+      if (result && dialog) { dialog.close(); dialog.remove(); dialog = null; }
+    });
+    delBtn.addEventListener("click", async () => {
+      const templateId = select.value;
+      if (!templateId) return;
+      if (!window.confirm(webText("deleteTemplateConfirm", lang))) return;
+      await invoke("deleteTemplate", { templateId });
+      fill();
+    });
+    saveBtn.addEventListener("click", async () => {
+      const result = await invoke("saveTemplate", { name: nameInput.value.trim() });
+      if (result) nameInput.value = "";
+      fill();
+    });
+    exportBtn.addEventListener("click", async () => {
+      const templateId = select.value;
+      // invoke() 回来的是 {ok, result, file…}，真正的返回值在 result 里
+      const payload = await invoke("exportTemplate", templateId ? { templateId } : {});
+      const result = payload && (payload.result || payload);
+      if (!result) return;
+      area.style.display = "block";
+      area.value = JSON.stringify({ name: result.name, columns: result.columns }, null, 1);
+      area.select();
+      if (navigator.clipboard) navigator.clipboard.writeText(area.value).catch(() => {});
+    });
+    importBtn.addEventListener("click", async () => {
+      if (area.style.display === "none") { area.style.display = "block"; area.focus(); return; }
+      let payload;
+      try { payload = JSON.parse(area.value); } catch (_) { showError({ detail: { message: "JSON 解析失败" } }); return; }
+      const result = await invoke("importTemplate", { name: payload.name || "", columns: payload.columns });
+      if (result && dialog) { dialog.close(); dialog.remove(); dialog = null; }
+    });
+    box.append(row, saveRow, ioRow, area);
+    fill();
+    return box;
+  }
+
   function openColumnsDialog() {
     if (dialog) dialog.remove();
     dialog = el("dialog", "tb-dialog");
@@ -304,6 +404,7 @@ export function mountTaskBoard(container, options) {
       box.appendChild(row);
     }
     form.appendChild(box);
+    form.appendChild(templatePanel());
     const actions = el("div", "tb-form-actions");
     const cancel = el("button", "tb-tool", webText("cancel", lang));
     cancel.type = "button";

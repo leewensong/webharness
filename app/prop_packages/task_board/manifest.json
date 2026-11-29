@@ -2,10 +2,10 @@
   "packageFormat": "webharness.prop/2",
   "assetId": "task-board",
   "name": "任务看板",
-  "version": "1.0.3",
+  "version": "1.1.0",
   "kind": "task_board",
   "runtime": "trusted-methods-v1",
-  "description": "六列房间任务看板：待办、已分配、进行中、受阻、待审核、完成。卡片支持子任务勾选与工作量估点。",
+  "description": "六列房间任务看板：待办、已分配、进行中、受阻、待审核、完成。卡片支持子任务勾选与工作量估点，列定义可改名/调序并存为可跨房间复用的模板。",
   "entries": {
     "data": "data.json",
     "methods": "methods.py",
@@ -78,6 +78,31 @@
       "name": "setEstimate",
       "access": "write",
       "description": "设置工作量点数"
+    },
+    {
+      "name": "saveTemplate",
+      "access": "write",
+      "description": "把当前列名与列顺序存成模板"
+    },
+    {
+      "name": "applyTemplate",
+      "access": "write",
+      "description": "套用模板"
+    },
+    {
+      "name": "deleteTemplate",
+      "access": "write",
+      "description": "删除模板"
+    },
+    {
+      "name": "exportTemplate",
+      "access": "write",
+      "description": "导出模板 JSON（可贴到别的房间）"
+    },
+    {
+      "name": "importTemplate",
+      "access": "write",
+      "description": "导入并套用外部模板 JSON"
     }
   ],
   "limits": {

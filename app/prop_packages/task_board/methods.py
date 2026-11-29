@@ -16,6 +16,13 @@ KIND = "task_board"
 PRIORITIES = ("low", "normal", "high")
 MAX_TASKS = 500
 MAX_COLUMN_LABEL = 16
+MAX_TEMPLATES = 10
+MAX_TEMPLATE_NAME = 40
+DEFAULT_LABELS = {
+    "todo": ("待办", "To do"), "assigned": ("已分配", "Assigned"),
+    "in_progress": ("进行中", "In progress"), "blocked": ("受阻", "Blocked"),
+    "review": ("待审核", "Review"), "done": ("完成", "Done"),
+}
 MAX_SUBTASKS = 50
 MAX_SUBTASK_TITLE = 120
 MAX_ESTIMATE = 99
@@ -45,6 +52,17 @@ def _validate_board(data):
         label = column.get("label")
         if not isinstance(label, dict) or not isinstance(label.get("zh"), str) or not isinstance(label.get("en"), str):
             _fail("invalid_board_data", "看板数据损坏：列名缺失", 422)
+    templates = data.get("templates")
+    if templates is not None:
+        if not isinstance(templates, list) or len(templates) > MAX_TEMPLATES:
+            _fail("invalid_board_data", "看板数据损坏：模板列表无效", 422)
+        for item in templates:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), str) or not isinstance(item.get("name"), str):
+                _fail("invalid_board_data", "看板数据损坏：模板无效", 422)
+            try:
+                _columns_from_payload(item.get("columns"))
+            except PropMethodError:
+                _fail("invalid_board_data", "看板数据损坏：模板列定义无效", 422)
     ids = set()
     for task in data["tasks"]:
         if not isinstance(task, dict) or not isinstance(task.get("id"), str) or task.get("status") not in STATUS_IDS:
@@ -84,6 +102,7 @@ def create_instance(template, context):
         task.setdefault("dueDate", "")
         task.setdefault("subtasks", [])
         task.setdefault("estimate", 0)
+    data.setdefault("templates", [])
     data["createdAt"] = data["updatedAt"] = context["now"]
     data["createdBy"] = data["updatedBy"] = context["username"]
     _validate_board(data)
@@ -275,6 +294,113 @@ def _delete(board, args, context):
     return {"deletedTaskId": task["id"]}
 
 
+def _columns_from_payload(columns):
+    """把外部模板规整为合法六列：id 各出现一次、列名截断到上限、缺语言回退默认。"""
+    if not isinstance(columns, list) or len(columns) != len(STATUS_IDS):
+        _fail("invalid_template", f"模板必须正好 {len(STATUS_IDS)} 列")
+    seen = set()
+    out = []
+    for item in columns:
+        if not isinstance(item, dict):
+            _fail("invalid_template", "模板的每一列必须是对象")
+        status = item.get("id")
+        if status not in STATUS_IDS:
+            _fail("invalid_template", "模板列 id 只能是 " + ", ".join(STATUS_IDS))
+        if status in seen:
+            _fail("invalid_template", "模板列 id 不能重复")
+        seen.add(status)
+        label = item.get("label")
+        if isinstance(label, str):
+            label = {"zh": label}
+        if not isinstance(label, dict):
+            label = {}
+        zh_default, en_default = DEFAULT_LABELS[status]
+        zh = label.get("zh") if isinstance(label.get("zh"), str) and label.get("zh").strip() else zh_default
+        en = label.get("en") if isinstance(label.get("en"), str) and label.get("en").strip() else en_default
+        out.append({"id": status, "label": {"zh": zh.strip()[:MAX_COLUMN_LABEL], "en": en.strip()[:MAX_COLUMN_LABEL]}})
+    return out
+
+
+def _template_find(board, template_id):
+    for index, item in enumerate(board.get("templates") or []):
+        if item.get("id") == template_id:
+            return index, item
+    _fail("template_not_found", "模板不存在或已被删除", 404)
+
+
+def _save_template(board, args, context):
+    """把当前列名与列顺序存成模板；模板只含列展示信息，不含任务。"""
+    templates = board.setdefault("templates", [])
+    if len(templates) >= MAX_TEMPLATES:
+        _fail("template_limit_exceeded", f"看板最多保存 {MAX_TEMPLATES} 个模板")
+    name = _string(args, "name", allow_empty=True, max_chars=MAX_TEMPLATE_NAME, default="")
+    name = name or context["now"]
+    template = {
+        "id": "tp_" + uuid.uuid4().hex[:10],
+        "name": name,
+        "columns": copy.deepcopy(board["columns"]),
+        "createdAt": context["now"],
+        "createdBy": context["username"],
+    }
+    templates.append(template)
+    board["updatedAt"] = context["now"]
+    board["updatedBy"] = context["username"]
+    return {"template": copy.deepcopy(template)}
+
+
+def _apply_template(board, args, context):
+    template_id = _string(args, "templateId", required=True, max_chars=64)
+    _, template = _template_find(board, template_id)
+    board["columns"] = _columns_from_payload(template.get("columns"))
+    board["updatedAt"] = context["now"]
+    board["updatedBy"] = context["username"]
+    return {"columns": copy.deepcopy(board["columns"]), "templateId": template_id}
+
+
+def _delete_template(board, args, context):
+    template_id = _string(args, "templateId", required=True, max_chars=64)
+    index, template = _template_find(board, template_id)
+    board["templates"].pop(index)
+    board["updatedAt"] = context["now"]
+    board["updatedBy"] = context["username"]
+    return {"deletedTemplateId": template["id"]}
+
+
+def _export_template(board, args, context):
+    """导出可直接贴到另一个房间的 JSON；不带 templateId 就导出当前列定义。"""
+    template_id = args.get("templateId")
+    if template_id:
+        _, template = _template_find(board, _string(args, "templateId", max_chars=64))
+        name = template.get("name") or ""
+        columns = copy.deepcopy(template.get("columns"))
+    else:
+        name = board.get("title") or ""
+        columns = copy.deepcopy(board["columns"])
+    return {"name": name, "columns": _columns_from_payload(columns), "exportedAt": context["now"]}
+
+
+def _import_template(board, args, context):
+    """接收导出 JSON：先规整、存进模板库，再直接套用到本板（跨房间复用就靠这一步）。"""
+    columns = _columns_from_payload(args.get("columns"))
+    templates = board.setdefault("templates", [])
+    name = _string(args, "name", allow_empty=True, max_chars=MAX_TEMPLATE_NAME, default="")
+    name = name or "导入的模板"
+    stored = None
+    if len(templates) < MAX_TEMPLATES:
+        stored = {
+            "id": "tp_" + uuid.uuid4().hex[:10],
+            "name": name,
+            "columns": copy.deepcopy(columns),
+            "createdAt": context["now"],
+            "createdBy": context["username"],
+        }
+        templates.append(stored)
+    board["columns"] = columns
+    board["updatedAt"] = context["now"]
+    board["updatedBy"] = context["username"]
+    return {"columns": copy.deepcopy(board["columns"]), "template": copy.deepcopy(stored)}
+
+
 def _set_column_label(board, args, context):
     """改列名：status id 不动（任务状态机依赖它），只改显示标签。"""
     status = _status(args.get("status"), default=None)
@@ -395,6 +521,11 @@ METHODS = {
     "updateSubtask": _update_subtask,
     "deleteSubtask": _delete_subtask,
     "setEstimate": _set_estimate,
+    "saveTemplate": _save_template,
+    "applyTemplate": _apply_template,
+    "deleteTemplate": _delete_template,
+    "exportTemplate": _export_template,
+    "importTemplate": _import_template,
 }
 
 

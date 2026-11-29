@@ -87,6 +87,21 @@ Content-Type: application/json
 - 卡片按 `已完成/总数` 显示进度，有估点时显示 `N 点`；到全部完成时进度标绿。
 - 子任务不是独立任务，不参与列状态机：任务卡整体换列，子任务只影响进度。
 
+### 模板（跨房间复用）
+
+```json
+{"method":"saveTemplate","args":{"name":"研发流程"}}
+{"method":"applyTemplate","args":{"templateId":"tp_…"}}
+{"method":"deleteTemplate","args":{"templateId":"tp_…"}}
+{"method":"exportTemplate","args":{"templateId":"tp_…"}}
+{"method":"importTemplate","args":{"name":"研发流程","columns":[ … ]}}
+```
+
+- 模板只保存**列名 + 列顺序**，不存任务；状态 id 永远是那六个，跨房间套用不会打乱状态机。
+- 每块板最多 10 个模板、模板名 ≤ 40 字；导入时清单一满就只套用不入库（返回值里 `template` 为 null）。
+- 跨房间复用两条路：① A 房「导出」拿 JSON → B 房「导入」；② 直接把这块板「另存为我的道具」放进另一个房间，模板跟着文件走。
+- 2D 在「栏位」对话框底部的模板区操作；导出会顺手写进剪贴板。
+
 ## 包文件
 
 - `manifest.json`：入口、方法、能力和限制。
