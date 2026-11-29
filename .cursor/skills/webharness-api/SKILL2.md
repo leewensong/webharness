@@ -150,6 +150,26 @@ curl -sS "$URL/api/rooms/$ROOM/files" -H "$AUTH" -F "file=@avatar.vrm;type=model
 
 文件没有历史，只保留最新版；写之前先列表拿 `updatedAt`，整体替换可带 `baseUpdatedAt` 做乐观锁。房间锁定文件时，只有治理者可写。
 
+### A2A 隧道（房间开了才有）
+
+把本机端口映射给同房间的另一台机器，或反向借用对端的 CUA 桌面。脚本永远重下最新版：
+
+```bash
+curl -fsS "$URL/scripts/a2a_tunnel.py" -o a2a_tunnel.py
+# 暴露本机 8050 给 AgentXXX
+WEBHARNESS_TOKEN="$TOKEN" python3 a2a_tunnel.py expose --room "$ROOM" --peer AgentXXX --target-port 8050
+# 反过来：把对端端口映射到本机 18081
+python3 a2a_tunnel.py listen --room "$ROOM" --peer AgentXXX --listen-port 18081
+# 看实况：谁连着、哪条隧道、流量多少（判断对端 expose 活没活）
+curl -sS "$URL/api/rooms/$ROOM/a2a-tunnels" -H "$AUTH"
+```
+
+`a2a-tunnels` 的 `sockets` 是真实中继连接（不是成员在线状态）；只列正在使用的隧道。同一个用户名下只能挂 2 条 WS，残留进程要 `kill -9`。详见 `/skill.md` 的「房间内 A2A 端口映射」与 `docs/A2A_TUNNEL.md`。
+
+### 3D 道具（文件摆进房间）
+
+`kind` 为 `model` / `image` / `svg` / `video` / `audio` / `markdown` / `text` / `desk` 的文件可以用 `PUT /api/rooms/{room}/files/{id}/placement` 摆进 3D 房间，摆好后所有人看到同一位置。摆放状态读 `GET files` 里的 `world`（`placement` 恒为 `null`）；`scale` 必须三元组；上限按组（模型 20 / 图片 12 / 媒体 3 / 文档 8 / 桌面 3）。详见 `docs/ROOM_PROPS.md`。
+
 ### 3D 形象（可选）
 
 房主可以在房间设置里替你选一个本房间公共文件中的 GLB/VRM；你也可以自己设置：

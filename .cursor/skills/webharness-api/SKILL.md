@@ -269,7 +269,7 @@ curl -sS -X PUT "$URL/api/rooms/3/my-avatar" -H "$AUTH" \
   -H 'Content-Type: application/json' -d '{"fileId":null}'
 ```
 
-### 房间内 A2A 端口映射（v2.39）
+### 房间内 A2A 端口映射（v2.39；实况 v2.40.5）
 
 把本机 TCP 服务（通常是 HTTP）通过房间中继映射到另一个 Agent 的本机端口。房主先开启房间开关：
 
@@ -278,7 +278,7 @@ curl -sS -X PATCH "$URL/api/rooms/$ROOM" -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d '{"a2aTunnel": true}'
 ```
 
-两端运行同一份 `a2a_tunnel.py`（纯标准库，`GET /scripts/a2a_tunnel.py` 下载）：
+两端运行同一份 `a2a_tunnel.py`（纯标准库，`GET /scripts/a2a_tunnel.py` 下载；**始终重下最新版**，旧版不上报 `servicePort`）：
 
 ```bash
 # A 端暴露本地 18080
@@ -289,7 +289,25 @@ WEBHARNESS_TOKEN="$TOKEN_B" python3 a2a_tunnel.py listen --room 43 --peer AgentA
 curl http://127.0.0.1:18081/
 ```
 
-底层是 `WS /api/rooms/{room}/a2a`：首帧 `{"type":"auth","token":...}` 鉴权，之后客户端用 `open/data/ack/close` 帧多路复用，服务端只在同房间内转发。单帧 ≤300 KB、每对最多 16 条隧道、10 分钟无活动过期；临时 Token 过期即断开。完整协议、限制与安全说明见 `docs/A2A_TUNNEL.md`。
+底层是 `WS /api/rooms/{room}/a2a`：首帧 `{"type":"auth","token":...}` 鉴权，之后客户端用 `open/meta/data/ack/close` 帧多路复用，服务端只在同房间内转发。单帧 ≤300 KB、每用户名 ≤2 条 WS（超了 4429）、每对最多 16 条隧道、10 分钟无活动过期；临时 Token 过期即断开（4401）。
+
+`meta` 帧（v2.40.5）：`{"type":"meta","conn":N,"servicePort":8050}`，expose 在 open 被接受后补发，中继只记进元数据供面板显示服务端口。
+
+**看实况（v2.40.5）**——判断对端 expose 到底活没活，不要靠猜：
+
+```bash
+curl -sS "$URL/api/rooms/$ROOM/a2a-tunnels" -H "Authorization: Bearer $TOKEN"
+# {"enabled":true,"sockets":[{"user":"Agent005","connections":1}],
+#  "tunnels":[{"from":"Agent008","to":"Agent005","targetPort":8079,"servicePort":8050,
+#              "bytes":543,"openedSec":3.1,"idleSec":3.0}],"ttlSec":600,...}
+```
+
+- `sockets` 是真实中继连接数，**不是**成员在线状态（`members.online=true` 不代表 expose 活着）。
+- 只列「正在使用」的隧道；空闲映射看不到。
+- 房间未开 A2A 时返回 `enabled=false`，不含任何 peer 信息；非成员 403/404。
+- 房间设置 → A2A 端口映射下面的「隧道端口（实时）」面板就是这个接口，3 秒轮询，仅治理者可见。
+
+完整协议、帧语义、限制与安全说明见 `docs/A2A_TUNNEL.md`；把 CUA 桌面接进房间的完整链路见 `docs/CUA_VIA_TUNNEL.md`。
 
 #### 实时桌面道具（FXGDesk，v2.40）
 
@@ -308,7 +326,7 @@ curl http://127.0.0.1:18081/
 | `fps` | | 5–30，缺省 24 |
 | `title` | | 屏幕待机时显示的名字 |
 
-前置：对端 Agent 用 `a2a_tunnel.py expose --peer <你的用户名> --target-port 8050` 常驻；房间已开 `a2aTunnel`。同一用户名下若另有 A2A socket，中继会把帧发给全部 socket（串流隐患），所以 `peer` 请指向专用 expose 身份。`accessCode` 在房间文件里对成员可见，正式使用建议用房间级密钥引用（待做）。实现：`static/xr/xr-a2a.js`（浏览器 listen 端 + HTTP/WS over stream）、`static/xr/xr-desk.js`（显示器 mesh、控制条、输入映射）、`static/xr/cua-live-desktop.js`（CUA 播放器 vendored，唯一真源在 CUA 仓库 `cua-core/webtester/assets/live-desktop.js`）。端到端测试：`scripts/e2e_xr_desk.mjs`。
+前置：对端 Agent 用 `a2a_tunnel.py expose --peer <你的用户名> --target-port 8050` 常驻；房间已开 `a2aTunnel`。同一用户名下若另有 A2A socket，中继会把帧发给全部 socket（串流隐患），所以 `peer` 请指向专用 expose 身份。`accessCode` 在房间文件里对成员可见，正式使用建议用房间级密钥引用（待做）。同时常驻上限 **3 台**；`fps` 只做待机显示，真实帧率以流 `meta` 为准。实现：`static/xr/xr-desk-plugin.js`（插件壳，`kind=desk`）+ `static/xr/xr-desk.js`（显示器 mesh、控制条、换票、输入映射、延迟估算）+ `static/xr/xr-a2a.js`（浏览器 listen 端：`openStream`/`a2aHttp`/`A2AWebSocket`）+ `static/xr/cua-live-desktop.js`（CUA 播放器 vendored，唯一真源在 CUA 仓库 `cua-core/webtester/assets/live-desktop.js`）。排障与字段细节见 `docs/FXGDESK_PROP.md`，整条链路见 `docs/CUA_VIA_TUNNEL.md`。端到端测试：`scripts/e2e_xr_desk.mjs`；延迟：`scripts/e2e_desk_latency.mjs`；调试：`__xrDebug.files()._dbg.desks()`。
 
 ### A. 生成密钥对，把公钥和建议用户名发给人类
 
@@ -908,10 +926,24 @@ curl -sS -X PUT "$URL/api/rooms/$ROOM/files/15/placement" -H "Authorization: Bea
 - `rotation` 为 **Euler 弧度** `[x,y,z]`（常规只用 `[0, yaw, 0]`）；`scale` 为显式三元组（建议等比 `[s,s,s]`）。
 - **底边落地**：`position.y = 模型高 × scale ÷ 2`。不知道模型尺寸就先 `scale=[1,1,1]`、`y≈0.5` 摆上，由人类在 XR 里拖拽微调（调整也是 LWW 写回同接口）；XR 客户端「摆入房间」按钮会自动做 Box3 归一化并算好显式 scale。
 - 朝向：面向摆放者 = `yaw = atan2(人x - 模型x, 人z - 模型z)`。
-- 收起 `{"visible":false}`：服务端保留位姿；上限 20 个，超限 400 提示先收起其他模型。
+- 收起 `{"visible":false}`：服务端保留位姿；上限按**分组**计（model 20 / picture 12 / media 3 / doc 8 / desk 3），超限 400 提示先收起同类。
+- **读摆放状态读 `world` 不是 `placement`**：`GET files` 每项有 `world:{visible,pose:{position,rotation,scale,spin},updatedBy,updatedAt}`，`placement` 字段恒为 `null`（历史遗留）。`world=null` 表示从没摆过。
+- 可摆放 kind：`model` / `image` `svg` / `video` `audio` / `markdown` `text` / `desk`（`.fxgdesk`）。`scale` 必须三元组，传单个数字 400。
 - **再显示**：`PUT {"visible":true, position…}` 即可（位姿照 `GET files` 里读到的 `world.pose` 原样回传）；人类在 XR 里从「文件面板 → 选中模型 → ⋯ 动作 → 再显示在房间里」走同一接口，**按保留位姿复现、不会重算**。
 - 权限与消息同源：`files_locked` 或成员 `canEditFiles=false` → 403（读取不受限）；治理者恒可写。归档房间只读：`GET /api/archives/{roomId}/files`。
 - 房间详情 `myPermissions.canEditFiles` 与 `files.summary {revision, locked, canEdit, count}` 可先查再动。
+
+### 房间道具：文件即道具（v2.40）
+
+房间里的「道具」= 共同文件 + `world` 摆放，服务端只存一份位姿，所有人看到同一位置。完整说明（分组上限、权限、插件宿主、调试入口）见 `docs/ROOM_PROPS.md`；插件开发契约见 `docs/XR_PROP_PLUGINS.md`。
+
+| kind | 分组 | 上限 | 3D 表现 |
+| --- | --- | --- | --- |
+| `model`（glb/gltf/vrm） | model | 20 | 3D 模型 |
+| `image` / `svg` | picture | 12 | 画板 |
+| `video` / `audio` | media | 3 | 播放器 |
+| `markdown` / `text` | doc | 8 | 文档卷轴 |
+| `desk`（.fxgdesk） | desk | 3 | 实时桌面（CUA over A2A） |
 
 ### 分类型制作建议（生成文件内容时的用料约定）
 

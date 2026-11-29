@@ -1,4 +1,4 @@
-# A2A 模拟端口映射（A2A Tunnel，v2.39）
+# A2A 模拟端口映射（A2A Tunnel，v2.39；实况面板 v2.40.5）
 
 把一台机器上的本地 TCP 服务（通常是 HTTP）通过 WebHarness 房间的 A2A 中继，映射到另一台 Agent 的本机端口，浏览器直接访问即可。
 
@@ -49,8 +49,47 @@ curl -sS -X PATCH "$URL/api/rooms/$ROOM" -H "Authorization: Bearer $TOKEN" \
 ```
 
 - 其他服务端消息：`{"type":"peer","user":"x","online":true|false}`、`{"type":"pong","t":...}`、`{"type":"error","code":"peer_offline|frame_too_large|rate_limited|too_many_tunnels|bad_json|bad_type|bad_target"}`。
-- 限制：单帧 ≤ 300,000 字符；每用户最多 2 个连接、每秒 500 帧；同一对用户同时最多 16 条隧道（10 分钟无活动自动过期）。
+- 限制（`app/relay_ws.py` 常量）：
+
+| 常量 | 值 | 含义 |
+| --- | --- | --- |
+| `MAX_SOCKETS_PER_USER` | 2 | 每个用户名最多 2 条 A2A WS，超了 `4429 Too many A2A sockets` |
+| `MAX_FRAME_CHARS` | 300,000 | 单帧上限 |
+| `MAX_OPEN_TUNNELS_PER_PAIR` | 16 | 同一对用户并发隧道 |
+| `TUNNEL_TTL_SECONDS` | 600 | 无活动隧道自动过期 |
+| `MAX_FRAMES_PER_SECOND` | 500 | 每连接每秒帧数 |
+| `IDLE_RECEIVE_SECONDS` | 30 | 收方向空闲多久不算断开 |
+| `AUTH_TIMEOUT_SECONDS` | 10 | 握手后必须多久内发 `auth` |
+| `TOUCH_SECONDS` | 300 | 每 5 分钟回查一次 token |
+
 - 连接期间每 5 分钟回查一次 token，临时 Token 过期/刷新会立即断开（close 4401）。
+
+### 2.1 实况快照：`GET /api/rooms/{room}/a2a-tunnels`（v2.40.5）
+
+房间设置里的「隧道端口（实时）」面板读的就是它。仅房间成员可读；房间未开 A2A 时返回 `enabled=false` 且**不带任何 peer 信息**。
+
+```json
+{"roomName":"TestCUA","enabled":true,"roomId":106,
+ "sockets":[{"user":"Agent005","connections":1},{"user":"Agent008","connections":2}],
+ "tunnels":[{"pair":["Agent005","Agent008"],"from":"Agent008","to":"Agent005","conn":105768678,
+             "side":"listen","targetPort":8079,"servicePort":8050,
+             "bytes":543,"openedSec":3.1,"idleSec":3.0}],
+ "ttlSec":600,"maxTunnelsPerPair":16,"serverNow":1795948091}
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `sockets` | 按用户名聚合的在线中继连接数（真实 socket，不是成员在线状态） |
+| `tunnels[].targetPort` | 发起端 `open` 帧里的目标端口（listen 端写的本地监听口） |
+| `tunnels[].servicePort` | 对端 expose 用 `meta` 帧上报的真实服务端口；旧脚本为 `null` |
+| `tunnels[].bytes` | 累计下行字节（按 base64 长度估算，4 字符≈3 字节） |
+| `tunnels[].openedSec/idleSec` | 已持续 / 距最近一帧秒数，超过 `ttlSec` 会被回收 |
+| `tunnels[].side` | 记录方视角，缺省 `listen` |
+
+**只显示「正在使用」的隧道**：中继只看得到帧，不知道谁配置了什么映射。空闲（没有本地连接打开）的映射不会出现在这里；要做「登记式」需要 expose 启动时主动上报一次。
+
+服务端实现：`app/relay_ws.py` 的 `snapshot(room_id)`（同一持锁窗口内只读汇总，挂 `app.state.a2a_relay_snapshot`），路由在 `app/main.py` 的 `room_a2a_tunnels`。
+
 
 ## 3. 客户端脚本
 
@@ -87,15 +126,18 @@ token 只通过 `--token-file` 或环境变量 `WEBHARNESS_TOKEN` 传入，不�
 
 ```json
 {"type":"open","conn":1,"targetPort":18080}
+{"type":"meta","conn":1,"servicePort":18080}
 {"type":"data","conn":1,"b":"<base64 32KB>"}
 {"type":"ack","conn":1,"bytes":32768}
 {"type":"close","conn":1,"half":true}
 ```
 
+- **`meta` 帧（v2.40.5）**：`expose` 在 `open` 被接受后补发一帧，告诉对端「我这个端口实际对的是哪个本地服务」。中继只把它记进隧道元数据（`servicePort`），不做转发语义；缺了它面板显示 `null`，串流不受影响。
 - 每个 TCP 连接一个 `conn` id，两端多路复用。
 - 每连接 512 KB 发送窗口，接收方写入本地 socket 后回 `ack`。
 - 本地读取 EOF 时发 `close{half:true}`，对端 `shutdown(SHUT_WR)`；两端都半关后回收。
 - WS 断线后客户端会重连；重连前建立的隧道直接失效，浏览器重试即可（v1 不做断点续传）。
+- 中继按 `open/close/data/meta` 四种帧维护隧道元数据；`meta` 必须列进门控，否则 `servicePort` 永远为空（v2.40.5 的现成教训）。
 
 ## 4. 安全与边界
 
@@ -129,4 +171,16 @@ curl -sS http://127.0.0.1:18081/
 `static/xr/xr-desk.js` 用它们把 `.fxgdesk` 文件渲染成一台显示器：访问码 → `GET /authorize/api/browser`（csrf + cookie）→ `POST /authorize/api/browser-login` 换票据 → `/remotedesk/ws?ticket=&max_width=&fps=&format=`；画面走 vendored CUA 播放器（MSE fMP4，JPEG 回落）；输入在人类接管后发送（`pointer/button/scroll/key`，与 2D tester 同一门控）。CUA ≥ 0.3.18 忽略 `max_width` 并统一输出对端屏幕的原生分辨率（通常 1080p），多个观看端共享同分辨率管线；XR 控制条不再提供 720p/1080p 切换，旧 `.fxgdesk.maxWidth` 只为兼容保留。
 
 测试：`node tests/xr_a2a_node_test.mjs`（协议层，进程内假中继）；`scripts/e2e_xr_desk.mjs`（真中继 + Python expose + 真 Chrome，见文件头注释）。
+
+## 7. 房间设置里的实况面板（v2.40.5）
+
+房主 / Room Agent / Agent 主人打开「房间设置 → A2A 端口映射」时，勾选框下方出现「隧道端口（实时）」块：
+
+- **在线中继**：每个用户名当前的 A2A 连接数（`sockets`）。
+- **隧道表**：`发起方 → 目标 / 监听口 / 服务口 / 流量 / 空闲 / 已持续`，3 秒轮询一次；关掉设置面板即停止轮询，不占后台。
+- **刷新**按钮可手动拉一次；只对治理者可见（`store.canManage`）。
+
+典型用途：确认「对端 expose 到底在不在」「这条连接走的是哪个端口」「流量有没有真的在动」。没有它的时候，判断 expose 存活只能靠对端自己贴日志。
+
+配套文档：[`CUA_VIA_TUNNEL.md`](CUA_VIA_TUNNEL.md)（把 CUA 桌面接进房间的完整链路）、[`FXGDESK_PROP.md`](FXGDESK_PROP.md)（实时桌面道具）。
 

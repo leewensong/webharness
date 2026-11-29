@@ -2,6 +2,8 @@
 
 XR 文件摆放层只负责通用位姿、射线、拖拽、滚轮、键盘焦点和销毁；具体渲染与网络逻辑放在插件包。新增插件无需修改 `xr-files.js` 或 `xr-main.js` 的事件路由。
 
+房间侧的能力（哪些 kind 能摆、分组上限、摆放 API、`world` 字段）见 [`ROOM_PROPS.md`](ROOM_PROPS.md)；内置的实时桌面插件见 [`FXGDESK_PROP.md`](FXGDESK_PROP.md)。
+
 ## 注入
 
 内置 FXGDesk 通过 `fxgDeskPropPlugin` 注册。第三方插件由 `createXR` 的组合入口注入：
