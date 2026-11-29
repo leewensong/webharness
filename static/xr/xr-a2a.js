@@ -417,6 +417,7 @@ export function createA2ARelay(opts) {
   let closed = false;
   let pingTimer = 0;
   let lastPong = 0;
+  let lastClose = null;           /* 最近一次 relay socket 关闭的 {code, reason, at}，诊断用 */
   let status = "idle";              /* idle | connecting | ready | error | closed */
   const statusListeners = new Set();
 
@@ -446,7 +447,7 @@ export function createA2ARelay(opts) {
           clearInterval(pingTimer);
           pingTimer = setInterval(() => {
             if (!ws || ws.readyState !== 1) return;
-            if (Date.now() - lastPong > PONG_TIMEOUT_MS) { sock.close(); return; }
+            if (Date.now() - lastPong > PONG_TIMEOUT_MS) { sock.close(4001, "pong timeout 75s"); return; }
             try { ws.send(JSON.stringify({ type: "ping", t: Date.now() })); } catch (e) {}
           }, PING_EVERY_MS);
           resolve();
@@ -484,14 +485,19 @@ export function createA2ARelay(opts) {
           if (frame.half) { if (st.onHalfClose) st.onHalfClose(); } else { streams.delete(frame.conn); st._close("peer closed"); }
         }
       };
-      sock.onclose = () => {
+      sock.onclose = (ev) => {
         clearInterval(pingTimer);
         if (ws === sock) ws = null;
         ready = null;
+        /* 死因必须留痕：code/reason 进状态与 console，否则"9 秒断流"永远查不出是哪侧关的
+           （1011=服务端 keepalive 判死 / 4001=本端 pong 超时自杀 / 4002=同身份顶替 / 1006=网络断）。 */
+        const closeInfo = `code=${ev && ev.code != null ? ev.code : "?"}${ev && ev.reason ? " " + ev.reason : ""}`;
+        lastClose = { code: ev && ev.code, reason: (ev && ev.reason) || "", at: Date.now() };
+        console.warn(`[a2a] relay socket closed ${closeInfo}`);
         for (const st of streams.values()) { st._close("relay disconnected"); }
         streams.clear();
         if (closed) { setStatus("closed"); return; }
-        setStatus("error", "relay socket closed");
+        setStatus("error", `relay socket closed ${closeInfo}`);
         const delay = Math.min(10000, 1000 * Math.pow(2, retries++));
         setTimeout(() => { if (!closed) connect().catch(() => {}); }, delay);
         reject(new Error("relay socket closed"));
@@ -514,6 +520,7 @@ export function createA2ARelay(opts) {
     onStatus(fn) { statusListeners.add(fn); return () => statusListeners.delete(fn); },
     onPeer(fn) { peerListeners.add(fn); return () => peerListeners.delete(fn); },
     isPeerOnline(peer) { return peers.has(peer); },
+    lastClose: () => lastClose,
     peers: () => Array.from(peers),
     async openStream(peer, port) {
       await connect();
