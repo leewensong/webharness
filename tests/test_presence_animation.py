@@ -60,13 +60,14 @@ class PresenceAnimationTests(unittest.TestCase):
         self.assertEqual(pose["animation"]["id"], "wave-005")
         self.assertEqual(level, 3)
 
-    def test_explicit_level_downgrade_clears_carried_animation(self):
+    def test_explicit_level_one_heartbeat_still_keeps_animation(self):
+        """005 12244：Host 心跳重申基线 level 1 不是「停止挥手」——清除只认显式 stop/replace。"""
         prev = self._wave_pose()
         hb = main.PresenceUpdate(level=1, p=[1.2, 1.6, -0.4], yaw=1.57)
         pose = main._presence_validate(hb)
         level = main._presence_carry_animation(pose, prev, hb, main._presence_level(hb))
-        self.assertNotIn("animation", pose)
-        self.assertEqual(level, 1)
+        self.assertEqual(pose["animation"]["id"], "wave-005")
+        self.assertEqual(level, 3)
 
     def test_carried_animation_does_not_set_dirty_bit(self):
         """保留的动画不是新命令：心跳不得让渲染端从头重播。"""

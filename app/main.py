@@ -8946,18 +8946,19 @@ def _presence_dirty(prev: dict | None, cur: dict, animation_sent: bool = True) -
 
 
 def _presence_carry_animation(pose: dict, prev_pose: dict | None, body: "PresenceUpdate", level: int) -> int:
-    """animation 是控制事件（replace/append/stop），生命周期由命令自己管理：
-    不带 animation 的普通心跳不把它擦掉（005 12233：挥手被 5 秒心跳覆盖成站尸）。
+    """animation 是控制事件（replace/append/stop），生命周期**只由命令管理**：
+    不带 animation 的上报一律保留上一条命令（005 12233/12244：挥手先被整段替换清掉，
+    后被「显式 level<3 清除」误伤——Host 心跳重申基线 level 1 不是「我不挥了」）。
 
-    - 显式声明 level<3 视为主动降级，清掉保留的动画；
-    - 保留时能力档至少为 3（动画本身需要 level 3 语义）；
+    - 清除动画只有两条路：显式 animation=stop（或 replace 换一段），或 presence/leave；
+    - level 是本次上报载荷的能力声明，不承载「停止动画」意图，重申 1 不清除；
+    - 保留期间能力档至少为 3（快照里的 pose 实际含动画内容）；
     - stop 命令同样被保留：渲染端只在增量里消费一次，快照读到 stop 不会重播。
     返回调整后的 level。
     """
     if body.animation is None and prev_pose and prev_pose.get("animation"):
-        if body.level is None or body.level >= 3:
-            pose["animation"] = prev_pose["animation"]
-            return max(level, 3)
+        pose["animation"] = prev_pose["animation"]
+        return max(level, 3)
     return level
 
 
