@@ -6440,7 +6440,7 @@
       }
       box.innerHTML = items.map((p) => `
         <div class="prop-card" data-asset="${escapeHtml(p.assetId)}">
-          <img src="${escapeHtml(p.thumbnailUrl)}" alt="" loading="lazy" onerror="this.style.display='none'">
+          <img src="${escapeHtml(p.thumbnailUrl)}" alt="" onerror="this.style.display='none'">
           <div class="pc-name">${escapeHtml(p.name)}${p.isDefault ? ` <span class="badge">${t("propDefault")}</span>` : ""}</div>
           <div class="pc-desc">${escapeHtml(p.description || "")}</div>
           <div class="pc-meta">v${escapeHtml(p.version)}${p.minClient ? ` · ≥${escapeHtml(p.minClient)}` : ""}</div>
@@ -6468,11 +6468,18 @@
       $("propConfigDlg").showModal();
       try {
         const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/members`);
-        const agents = (data.members || []).filter((m) => m.kind === "agent");
+        const agents = (data.members || [])
+          .filter((m) => m.kind === "agent")
+          .sort((a, b) => (b.online === true) - (a.online === true));
         $("propPeerList").innerHTML = agents
           .map((m) => `<option value="${escapeHtml(m.username)}">${m.online ? t("propPeerOnline") : t("propPeerOffline")}</option>`)
           .join("");
-        if (agents.length === 1) $("propPeer").value = agents[0].username;
+        // 默认选中一个在线的、不是自己的 Agent，省掉手打拼错。
+        const pick = agents.find((m) => m.online && m.username !== store.username)
+          || agents.find((m) => m.online)
+          || agents.find((m) => m.username !== store.username)
+          || agents[0];
+        if (pick && !$("propPeer").value.trim()) $("propPeer").value = pick.username;
         setTimeout(() => $("propPeer").focus(), 0);
       } catch (err) { /* 候选拉不到也能手填 */ }
     }
