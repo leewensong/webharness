@@ -8,15 +8,16 @@ import * as THREE from "three";
 import { a2aHttp, A2AWebSocket } from "./xr-a2a.js";
 import "./cua-live-desktop.js";
 
-/* 尺寸（米）：显示器以宽为最长边 = 1.0；下方留控制条（状态 + 3 个按钮） */
-const FW = 1.0, FD = 0.045, BEZEL = 0.03;
-const SW = 0.94, SH = +(SW * 9 / 16).toFixed(5);          // 0.52875
-const CH = 0.075;                                          // 控制条高
-const FH = +(SH + BEZEL * 2 + CH).toFixed(5);              // 0.66375
-const SCREEN_Y = +(FH / 2 - BEZEL - SH / 2).toFixed(5);
-const CTRL_Y = -(FH / 2 - BEZEL - CH / 2);
-const NECK_W = 0.08, NECK_H = 0.16, BASE_H = 0.02, BASE_D = 0.22, BASE_W = 0.4;
-const CTRL_PX_W = 1024, CTRL_PX_H = Math.round(CTRL_PX_W * CH / SW);
+import { DESK_SHAPES, deskMetrics } from "./xr-desk-shape.js";
+export { DESK_SHAPES, deskMetrics };
+
+const DEFAULT_METRICS = deskMetrics("desktop");
+const FW = DEFAULT_METRICS.FW, FD = DEFAULT_METRICS.FD, BEZEL = DEFAULT_METRICS.BEZEL;
+const SW = DEFAULT_METRICS.SW, SH = DEFAULT_METRICS.SH, CH = DEFAULT_METRICS.CH, FH = DEFAULT_METRICS.FH;
+const SCREEN_Y = DEFAULT_METRICS.SCREEN_Y, CTRL_Y = DEFAULT_METRICS.CTRL_Y;
+const NECK_W = DEFAULT_METRICS.NECK_W, NECK_H = DEFAULT_METRICS.NECK_H;
+const BASE_H = DEFAULT_METRICS.BASE_H, BASE_D = DEFAULT_METRICS.BASE_D, BASE_W = DEFAULT_METRICS.BASE_W;
+const CTRL_PX_W = DEFAULT_METRICS.CTRL_PX_W, CTRL_PX_H = DEFAULT_METRICS.CTRL_PX_H;
 const BTN_W = 150, BTN_GAP = 14, BTN_X0 = 10;
 const FRAME_COLOR = 0x1c2230;
 const RETRY_MS = [3000, 5000, 8000, 10000];
@@ -35,6 +36,9 @@ export function parseDeskConfig(text) {
     maxWidth: [1280, 1920].includes(Number(raw.maxWidth)) ? Number(raw.maxWidth) : 1280,
     fps: Math.min(30, Math.max(5, Number(raw.fps) || 30)), /* 仅显示兜底：真实 fps 以 meta 为准 */
     title: typeof raw.title === "string" ? raw.title.trim().slice(0, 40) : "",
+    /* 屏形：desktop|laptop|tablet|phone；aspect 是宽/高，给了就以它为准（手机竖屏 0.46 左右） */
+    shape: DESK_SHAPES[raw.shape] ? raw.shape : "desktop",
+    aspect: Number(raw.aspect) > 0 ? Math.min(4, Math.max(0.25, Number(raw.aspect))) : 0,
   };
   if (!cfg.peer || !Number.isInteger(cfg.port) || cfg.port < 1 || cfg.port > 65535) {
     throw new Error("fxgdesk: peer/port invalid");
@@ -45,6 +49,12 @@ export function parseDeskConfig(text) {
 export async function createDesk(opts) {
   const t = opts.t || ((k) => k);
   const cfg = opts.config || parseDeskConfig(await opts.fetchText(opts.file.contentUrl));
+  /* 几何按这张桌自己的屏形算：手机竖屏、平板 4:3、笔记本 16:10 都各是各的形状。
+     下面解构即遮蔽模块级默认值，函数内部的绘制与命中测试都自动跟着走。 */
+  const {
+    FW, FD, BEZEL, SW, SH, CH, FH, SCREEN_Y, CTRL_Y,
+    NECK_W, NECK_H, BASE_H, BASE_D, BASE_W, CTRL_PX_W, CTRL_PX_H,
+  } = deskMetrics(cfg.shape, cfg.aspect);
   const relay = opts.relay;
   const Cua = globalThis.CuaLiveDesktop;
   if (!relay || !Cua) throw new Error("desk: relay/player unavailable");
@@ -202,18 +212,32 @@ export async function createDesk(opts) {
       { id: "keyboard", label: t("deskKeyboard") + (focused ? " ●" : "") },
     ];
   }
+  /* 控制条排版：手机/平板的屏窄，三个 150px 的按钮会撞在一起，就平均分宽度。
+     画与命中都用这一份，别各算一遍。 */
+  const narrowBar = SW < 0.6;
+  function ctrlLayout() {
+    const list = btnList();
+    if (!narrowBar) return list.map((b, i) => ({ ...b, x: BTN_X0 + i * (BTN_W + BTN_GAP), w: BTN_W, fs: 26 }));
+    const pad = 10, gap = 10;
+    const w = Math.floor((CTRL_PX_W - pad * 2 - gap * (list.length - 1)) / list.length);
+    return list.map((b, i) => ({ ...b, x: pad + i * (w + gap), w, fs: Math.min(30, Math.round(CTRL_PX_H * 0.42)) }));
+  }
   function drawControls() {
     const g = ctrlCanvas.getContext("2d");
     g.fillStyle = "#111827"; g.fillRect(0, 0, CTRL_PX_W, CTRL_PX_H);
-    const list = btnList();
+    const list = ctrlLayout();
     for (let i = 0; i < list.length; i++) {
-      const x = BTN_X0 + i * (BTN_W + BTN_GAP);
+      const { x, w, fs } = list[i];
       const active = (list[i].id === "control" && controlling) || (list[i].id === "keyboard" && focused);
       g.fillStyle = active ? "#2f6fed" : "#1f2a3d";
-      roundRect(g, x, 8, BTN_W, CTRL_PX_H - 16, 10); g.fill();
-      g.fillStyle = "#e6edf7"; g.font = "600 26px system-ui, sans-serif"; g.textAlign = "center";
-      g.fillText(list[i].label, x + BTN_W / 2, CTRL_PX_H / 2 + 9);
+      roundRect(g, x, 8, w, CTRL_PX_H - 16, 10); g.fill();
+      g.fillStyle = "#e6edf7"; g.textAlign = "center";
+      let size = fs;
+      g.font = `600 ${size}px system-ui, sans-serif`;
+      while (size > 12 && g.measureText(list[i].label).width > w - 16) { size -= 2; g.font = `600 ${size}px system-ui, sans-serif`; }
+      g.fillText(list[i].label, x + w / 2, CTRL_PX_H / 2 + size * 0.35);
     }
+    if (narrowBar) { ctrlTex.needsUpdate = true; return; }   /* 窄屏没地方放分辨率那行 */
     /* 右侧：状态行（分辨率 / 帧率 / 编码 / 端到端延迟估算） */
     g.textAlign = "right"; g.fillStyle = "#9fb0cc";
     let info = "";
@@ -404,10 +428,9 @@ export async function createDesk(opts) {
   /* 控制条点击（uv ∈ [0,1]²，v 向上） */
   function pickControls(uv) {
     const px = uv.x * CTRL_PX_W;
-    const list = btnList();
+    const list = ctrlLayout();
     for (let i = 0; i < list.length; i++) {
-      const x = BTN_X0 + i * (BTN_W + BTN_GAP);
-      if (px >= x && px <= x + BTN_W) { act(list[i].id); return true; }
+      if (px >= list[i].x && px <= list[i].x + list[i].w) { act(list[i].id); return true; }
     }
     return true; /* 空白处也吃掉 */
   }

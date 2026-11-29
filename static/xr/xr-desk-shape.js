@@ -1,0 +1,30 @@
+/* 屏幕形状 → 3D 桌面的几何（纯数值，不依赖 three，便于单测）。
+   手机竖屏 9:19.5 的画面套进 16:9 的显示器框会被拉扁，所以按 shape 算一套尺寸。 */
+
+/* 屏幕形状：不同设备的屏宽高比。Android 版要把云端手机屏摆进 3D，16:9 的显示器形状
+   套 9:19.5 的画面会被拉成胖子，所以按 shape 重建几何。 */
+export const DESK_SHAPES = { desktop: 16 / 9, laptop: 16 / 10, tablet: 4 / 3, phone: 9 / 19.5 };
+const SHAPE_WIDTH = { desktop: 0.94, laptop: 0.94, tablet: 0.72, phone: 0.34 };
+
+/* 尺寸（米）：按 shape 算一套几何。屏幕宽固定（手机更窄），高按宽高比推，
+   边框与控制条都按屏宽等比缩 —— 手机那块看起来才像手机，而不是缩小的显示器。 */
+export function deskMetrics(shape, aspect) {
+  const name = DESK_SHAPES[shape] ? shape : "desktop";
+  const ratio = Number(aspect) > 0 ? Math.min(4, Math.max(0.25, Number(aspect))) : DESK_SHAPES[name];
+  const SW = SHAPE_WIDTH[name];
+  const SH = +(SW / ratio).toFixed(5);
+  const BEZEL = +(SW * 0.032).toFixed(5);
+  const CH = +(SW * 0.08).toFixed(5);
+  const FH = +(SH + BEZEL * 2 + CH).toFixed(5);
+  const FW = +(SW + BEZEL * 2).toFixed(5);
+  const CTRL_PX_W = 1024;
+  return {
+    shape: name, ratio, SW, SH, BEZEL, CH, FH, FW,
+    FD: 0.045,
+    SCREEN_Y: +(FH / 2 - BEZEL - SH / 2).toFixed(5),
+    CTRL_Y: -(FH / 2 - BEZEL - CH / 2),
+    NECK_W: +(SW * 0.085).toFixed(5), NECK_H: +(SW * 0.17).toFixed(5),
+    BASE_H: 0.02, BASE_D: +(SW * 0.234).toFixed(5), BASE_W: +(SW * 0.425).toFixed(5),
+    CTRL_PX_W, CTRL_PX_H: Math.round(CTRL_PX_W * CH / SW),
+  };
+}

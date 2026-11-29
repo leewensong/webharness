@@ -1467,6 +1467,13 @@
     <input id="propCode" class="prop-desk-only" maxlength="64" autocomplete="off" />
     <label for="propTitle" class="prop-desk-only" data-i18n="propTitleLabel">屏幕标题（可空）</label>
     <input id="propTitle" class="prop-desk-only" maxlength="40" />
+    <label for="propShape" class="prop-desk-only" data-i18n="propShapeLabel">屏幕形状</label>
+    <select id="propShape" class="prop-desk-only">
+      <option value="desktop" data-i18n="propShapeDesktop">桌面显示器 16:9</option>
+      <option value="laptop" data-i18n="propShapeLaptop">笔记本 16:10</option>
+      <option value="tablet" data-i18n="propShapeTablet">平板 4:3</option>
+      <option value="phone" data-i18n="propShapePhone">手机竖屏 9:19.5</option>
+    </select>
     <p class="msg-status" id="propCfgStatus"></p>
     <div class="dialog-actions">
       <button type="button" class="btn ghost" onclick="document.getElementById('propConfigDlg').close()" data-i18n="cancel">取消</button>
@@ -1957,6 +1964,11 @@
         propPortLabel: "端口（CUA 缺省 8050）",
         propCodeLabel: "访问码（对端要求授权时填）",
         propTitleLabel: "屏幕标题（可空）",
+        propShapeLabel: "屏幕形状",
+        propShapeDesktop: "桌面显示器 16:9",
+        propShapeLaptop: "笔记本 16:10",
+        propShapeTablet: "平板 4:3",
+        propShapePhone: "手机竖屏 9:19.5",
         propAddToRoom: "添加到房间",
         propNeedPeer: "先选一个对端 Agent。",
         propAdded: "已加入房间：{{name}}（可在 3D 里摆入）",
@@ -2417,6 +2429,11 @@
         propPortLabel: "Port (CUA default 8050)",
         propCodeLabel: "Access code (if the peer requires one)",
         propTitleLabel: "Screen title (optional)",
+        propShapeLabel: "Screen shape",
+        propShapeDesktop: "Desktop 16:9",
+        propShapeLaptop: "Laptop 16:10",
+        propShapeTablet: "Tablet 4:3",
+        propShapePhone: "Phone 9:19.5",
         propAddToRoom: "Add to room",
         propNeedPeer: "Pick a peer Agent first.",
         propAdded: "Added to room: {{name}} (place it in 3D)",
@@ -6641,6 +6658,7 @@
       $("propPort").value = "8050";
       $("propCode").value = "";
       $("propTitle").value = "";
+      $("propShape").value = "desktop";
       $("propCfgStatus").textContent = "";
       $("propConfigDlg").showModal();
       if (!isDesk) return;
@@ -6677,6 +6695,7 @@
       $("propPort").value = Number(cfg.port) || 8050;
       $("propCode").value = cfg.accessCode || "";
       $("propTitle").value = cfg.title || "";
+      $("propShape").value = cfg.shape || "desktop";
       $("propConfigDlg").showModal();
       try {
         const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/members`);
@@ -6699,6 +6718,7 @@
           port: Number($("propPort").value) || 8050,
           accessCode: $("propCode").value.trim(),
           title: $("propTitle").value.trim(),
+          shape: $("propShape").value || "desktop",
         };
         $("propCfgSubmit").disabled = true;
         try {
@@ -6724,6 +6744,7 @@
           port: Number($("propPort").value) || 8050,
           accessCode: $("propCode").value.trim(),
           title: $("propTitle").value.trim(),
+          shape: $("propShape").value || "desktop",
         });
       }
       $("propCfgSubmit").disabled = true;

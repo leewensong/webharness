@@ -227,6 +227,45 @@ class SystemPropsTests(unittest.TestCase):
         empty_peer = self.client.patch(url, headers=self.owner, json={"peer": "  "})
         self.assertEqual(empty_peer.status_code, 400)
 
+    # ---------- 屏形（v2.48.0）：手机/平板不被拉成显示器 ----------
+
+    def test_desk_shape_defaults_desktop_and_accepts_phone(self):
+        plain = self._desk_cfg(self._make_desk())
+        self.assertNotIn("shape", plain)          # 老文件不写 shape，3D 端按 desktop 兜底
+        phone = self._desk_cfg(self._make_desk(shape="phone"))
+        self.assertEqual(phone["shape"], "phone")
+        self.assertNotIn("aspect", phone)          # 没给 aspect 就不写，端上按 9/19.5
+        tablet = self._desk_cfg(self._make_desk(shape="tablet", aspect=1.6))
+        self.assertEqual(tablet["shape"], "tablet")
+        self.assertEqual(tablet["aspect"], 1.6)
+
+    def test_desk_config_switches_shape_in_place(self):
+        file = self._make_desk(shape="phone")
+        response = self.client.patch(
+            f"/api/rooms/{self.room_id}/files/{file['id']}/desk-config",
+            headers=self.owner, json={"shape": "tablet"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        cfg = self._desk_cfg(response.json()["file"])
+        self.assertEqual(cfg["shape"], "tablet")
+        self.assertEqual(cfg["peer"], "Agent005")  # 其余字段保留
+
+    def test_desk_shape_rejects_unknown_and_bad_aspect(self):
+        url = f"/api/rooms/{self.room_id}/files/{self._make_desk()['id']}/desk-config"
+        bad = self.client.patch(url, headers=self.owner, json={"shape": "watch"})
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("shape 只能是", bad.json()["detail"])
+        wide = self.client.patch(url, headers=self.owner, json={"shape": "phone", "aspect": 9})
+        self.assertEqual(wide.status_code, 400)
+        self.assertIn("0.25–4", wide.json()["detail"])
+        tiny = self.client.patch(url, headers=self.owner, json={"shape": "phone", "aspect": 0.1})
+        self.assertEqual(tiny.status_code, 400)
+        from_prop = self.client.post(
+            f"/api/rooms/{self.room_id}/files/from-prop", headers=self.owner,
+            json={"assetId": "fxgdesk", "peer": "Agent005", "shape": "pda"},
+        )
+        self.assertEqual(from_prop.status_code, 400)
+
     def test_desk_config_rejects_non_desk_file(self):
         created = self.client.post(
             f"/api/rooms/{self.room_id}/files", headers=self.owner,
