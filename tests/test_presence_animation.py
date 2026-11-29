@@ -43,6 +43,54 @@ class PresenceAnimationTests(unittest.TestCase):
         current["animation"] = {"action": "stop"}
         self.assertTrue(main._presence_dirty(previous, current) & main.P_DIRTY_ANIMATION)
 
+    def _wave_pose(self):
+        return main._presence_validate(self._body({
+            "action": "replace", "id": "wave-005",
+            "keyframes": [{"t": 0, "bones": {"rightUpperArm": [0, 0, 0, 1]}},
+                          {"t": 0.8, "bones": {"rightUpperArm": [0, 0.3, 0, 0.95]}}],
+        }))
+
+    def test_plain_heartbeat_keeps_last_animation(self):
+        """005 12233：不带 animation 的 5 秒心跳不得把手勢清掉。"""
+        prev = self._wave_pose()
+        hb = main.PresenceUpdate(p=[1.2, 1.6, -0.4], yaw=1.57)  # 不带 level、不带 animation
+        pose = main._presence_validate(hb)
+        self.assertNotIn("animation", pose)
+        level = main._presence_carry_animation(pose, prev, hb, main._presence_level(hb))
+        self.assertEqual(pose["animation"]["id"], "wave-005")
+        self.assertEqual(level, 3)
+
+    def test_explicit_level_downgrade_clears_carried_animation(self):
+        prev = self._wave_pose()
+        hb = main.PresenceUpdate(level=1, p=[1.2, 1.6, -0.4], yaw=1.57)
+        pose = main._presence_validate(hb)
+        level = main._presence_carry_animation(pose, prev, hb, main._presence_level(hb))
+        self.assertNotIn("animation", pose)
+        self.assertEqual(level, 1)
+
+    def test_carried_animation_does_not_set_dirty_bit(self):
+        """保留的动画不是新命令：心跳不得让渲染端从头重播。"""
+        prev = self._wave_pose()
+        hb = main.PresenceUpdate(p=[1.3, 1.6, -0.4], yaw=1.57)
+        pose = main._presence_validate(hb)
+        main._presence_carry_animation(pose, prev, hb, 1)
+        mask = main._presence_dirty(prev, pose, animation_sent=False)
+        self.assertFalse(mask & main.P_DIRTY_ANIMATION)
+        self.assertTrue(mask & main.P_DIRTY_POS)
+        # 反向守卫：真正的新命令（哪怕内容相同）必须置脏位
+        self.assertTrue(main._presence_dirty(prev, pose, animation_sent=True) & main.P_DIRTY_ANIMATION)
+
+    def test_stop_command_is_carried_but_not_replayed(self):
+        prev = self._wave_pose()
+        stop_body = self._body({"action": "stop"})
+        stop_pose = main._presence_validate(stop_body)
+        self.assertEqual(stop_pose["animation"]["action"], "stop")
+        hb = main.PresenceUpdate(p=[1.2, 1.6, -0.4], yaw=1.57)
+        pose = main._presence_validate(hb)
+        main._presence_carry_animation(pose, stop_pose, hb, 1)
+        self.assertEqual(pose["animation"]["action"], "stop")
+        self.assertFalse(main._presence_dirty(stop_pose, pose, animation_sent=False) & main.P_DIRTY_ANIMATION)
+
     def test_animation_requires_level_three(self):
         with self.assertRaises(main.HTTPException):
             main._presence_level(main.PresenceUpdate(

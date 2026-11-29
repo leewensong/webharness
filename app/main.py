@@ -8910,11 +8910,15 @@ def _presence_hands_dirty(ph, ch) -> bool:
     return False
 
 
-def _presence_dirty(prev: dict | None, cur: dict) -> int:
+def _presence_dirty(prev: dict | None, cur: dict, animation_sent: bool = True) -> int:
     """对比上一次位姿得出脏位掩码；没有上一次（首次/全量重来）视为全脏。
 
     注意这里必须包含 BONES/FACE：漏了它们的话，Agent 的**首次**骨骼上报不会被标记为脏，
     而后续上报骨骼没变也不算脏 ⇒ 骨骼永远发不出去（静默失效）。
+
+    animation_sent=False 表示 cur 里的 animation 是从上一次保留下来的（见
+    _presence_carry_animation），不是新命令——不置脏位，否则每次心跳都会让
+    渲染端把同一段动画从头重播。
     """
     if not prev:
         return (P_DIRTY_POS | P_DIRTY_ORIENT | P_DIRTY_HANDS | P_DIRTY_STATE
@@ -8935,10 +8939,26 @@ def _presence_dirty(prev: dict | None, cur: dict) -> int:
     if json.dumps(prev.get("state"), sort_keys=True) != json.dumps(cur.get("state"), sort_keys=True):
         bits |= P_DIRTY_STATE
     # animation 是一次性命令：即使两个命令内容相同，也必须各自发出去，不能被
-    # 100ms presence 合并窗口吞掉（例如 replace 后紧接 stop）。
-    if "animation" in cur:
+    # 100ms presence 合并窗口吞掉（例如 replace 后紧接 stop）。保留下来的不算新命令。
+    if "animation" in cur and animation_sent:
         bits |= P_DIRTY_ANIMATION
     return bits
+
+
+def _presence_carry_animation(pose: dict, prev_pose: dict | None, body: "PresenceUpdate", level: int) -> int:
+    """animation 是控制事件（replace/append/stop），生命周期由命令自己管理：
+    不带 animation 的普通心跳不把它擦掉（005 12233：挥手被 5 秒心跳覆盖成站尸）。
+
+    - 显式声明 level<3 视为主动降级，清掉保留的动画；
+    - 保留时能力档至少为 3（动画本身需要 level 3 语义）；
+    - stop 命令同样被保留：渲染端只在增量里消费一次，快照读到 stop 不会重播。
+    返回调整后的 level。
+    """
+    if body.animation is None and prev_pose and prev_pose.get("animation"):
+        if body.level is None or body.level >= 3:
+            pose["animation"] = prev_pose["animation"]
+            return max(level, 3)
+    return level
 
 
 def _presence_lod_bits(dist: float) -> int:
@@ -9296,6 +9316,8 @@ def update_presence(room_name: str, body: PresenceUpdate, user: CurrentUser):
                 prev_pose = json.loads(prev["pose"])
             except ValueError:
                 prev_pose = None
+        # 普通心跳不擦除上一条动画命令（按字段保留，见 _presence_carry_animation）。
+        level = _presence_carry_animation(pose, prev_pose, body, level)
         clamped = False
         if prev_pose:
             # 自然运动：水平位移按「允许速度 × 间隔 + 容差」裁剪，而不是拒绝——人类滚轮
@@ -9320,7 +9342,7 @@ def update_presence(room_name: str, body: PresenceUpdate, user: CurrentUser):
         state_json = json.dumps(pose["state"], ensure_ascii=False) if pose["state"] is not None else None
         # 脏位：这次相比上次动了哪些字段。静止的人（位置/朝向/手/状态都没变）在增量帧里
         # 一个字节都不占，这是二进制帧省带宽的主要来源。
-        dirty = _presence_dirty(prev_pose, pose)
+        dirty = _presence_dirty(prev_pose, pose, animation_sent=animation_sent)
         conn.execute(
             """
             INSERT INTO room_presence (room_id, user_id, pose, state, level, updated_at)
