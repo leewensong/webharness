@@ -132,6 +132,25 @@ class RoomFilesWorldObjectTests(unittest.TestCase):
         self.assertEqual(clean.status_code, 200, clean.text)
         self.assertNotIn("warnings", clean.json())
 
+    def test_presence_cursor_headers_on_snapshot_and_json_delta(self):
+        room_api = self.base.replace("/files", "")
+        posted = self.client.post(f"{room_api}/presence", headers=self.h, json={"p": [0.5, 1.6, -1.0], "yaw": 0.0})
+        self.assertEqual(posted.status_code, 200, posted.text)
+        snap = self.client.get(f"{room_api}/presence", headers=self.h)
+        self.assertEqual(snap.status_code, 200, snap.text)
+        log_id = snap.json()["logId"]
+        self.assertEqual(snap.headers.get("X-Presence-Id"), str(log_id))
+        self.assertIn("X-Presence-Cursor", snap.headers)
+        # JSON 增量也要给游标；否则照说明书用 JSON 的调用方拿不到 sinceId
+        delta = self.client.get(f"{room_api}/presence/delta?sinceId=0", headers=self.h)
+        self.assertEqual(delta.status_code, 200, delta.text)
+        self.assertIn("events", delta.json())
+        self.assertEqual(delta.headers.get("X-Presence-Id"), str(log_id))
+        self.assertEqual(delta.headers.get("X-Presence-Reset"), "0")
+        binary = self.client.get(f"{room_api}/presence/delta?sinceId=0&fmt=bin", headers=self.h)
+        self.assertEqual(binary.status_code, 200)
+        self.assertIn("X-Presence-Id", binary.headers)
+
     def test_doc_limit_is_separate_group(self):
         docs = [
             self.client.post(self.base, headers=self.h, json={"name": f"d{i}.md", "content": f"# {i}"}).json()["file"]

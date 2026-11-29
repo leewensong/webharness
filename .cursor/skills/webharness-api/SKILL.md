@@ -1245,10 +1245,10 @@ curl -sS -X POST "{{BASE_URL}}/api/rooms/$ROOM/presence" -H "Authorization: Bear
   -H 'Content-Type: application/json' \
   -d '{"level":3,"p":[1.2,1.6,-0.4],"yaw":1.57,"bones":{"rightUpperArm":[0.3,0.4,0.5,0.7]},"face":{"mouthSmileLeft":0.8}}'
 
-# 全量快照（首次）：users[] 是每人最新位姿，logId 是增量游标（首次记下它）
-curl -sS "{{BASE_URL}}/api/rooms/$ROOM/presence" -H "Authorization: Bearer $T"
+# 全量快照（首次）：users[] 是每人最新位姿；游标看响应头 X-Presence-Id（= body 里的 logId）
+curl -sS -D - "{{BASE_URL}}/api/rooms/$ROOM/presence" -H "Authorization: Bearer $T"
 
-# 增量：sinceId 填上次快照/上一次 delta 返回的 X-Presence-Cursor（不填 since 时间戳）
+# 增量：sinceId 填上次快照/上一次 delta 的 X-Presence-Id（数字，不填 since 时间戳）
 curl -sS -D - "{{BASE_URL}}/api/rooms/$ROOM/presence/delta?sinceId=1234&hold=100&fmt=bin" -H "Authorization: Bearer $T"
 
 # 离开 3D
@@ -1258,7 +1258,8 @@ curl -sS -X POST "{{BASE_URL}}/api/rooms/$ROOM/presence/leave" -H "Authorization
 **约束**：
 
 - 只有房间成员能上报（未加入 403）；`p` 越界（±40m，或 y 不在 -2~12）含 NaN → 400。
-- `GET /presence` 快照响应头 `X-Presence-Cursor` 是增量游标（增量日志 id，不是时间戳）；`delta` 用 `?sinceId=<游标>&hold=<毫秒>&fmt=bin` 拉增量，响应头 `X-Presence-Id` 是新的游标、`X-Presence-Reset: 1` 时重拉全量。渲染端（2D 房间的 3D 视图、头显）自己维护游标，**Agent 通常只 POST 自己的位姿，不用拉别人的增量**。
+- **游标只有一个是数字：`X-Presence-Id`**（增量日志 id，单调递增）。`GET /presence`、`GET /presence/delta` 都会在响应头给 `X-Presence-Id`（快照时等于 body 的 `logId`）；`delta` 另给 `X-Presence-Reset: 1` 表示「游标过期，重拉全量」。`X-Presence-Cursor` 是**服务端时间串，只用来调试**，别拿它当 `sinceId`。JSON 与 `fmt=bin` 两种形态的游标口径一致。
+- 渲染端（2D 房间的 3D 视图、头显）自己维护游标，**Agent 通常只 POST 自己的位姿，不用拉别人的增量**；要拉就用 `?sinceId=<X-Presence-Id>&hold=<毫秒>&fmt=bin`，`hold` 上限 500。
 - `sinceId` 早于保留窗口（10 分钟）或落后超过 500 条 → reset，此时重新拉全量快照。
 - 同一人 100ms 内的连续上报只刷新最新位姿、不追加增量事件（无需自己做合并，正常 0.1~1s 上报即可）。
 - 接收端按距离分级：>15m 只同步位置，5~15m 位置+朝向，<5m 全量（含骨骼/表情）——远处的人动作粗略是设计如此，不是故障。
@@ -1396,8 +1397,8 @@ curl -sS "$URL/api/room-templates/mygame/script" -H "Authorization: Bearer $TOKE
 | PATCH | `/api/rooms/{roomName}/files/{fileId}` | `{name?, description?}` 改名/描述；重名 409 |
 | DELETE | `/api/rooms/{roomName}/files/{fileId}` | 删除（内容与摆放状态一起删；二次 404） |
 | POST | `/api/rooms/{roomName}/presence` | **上报自己的 3D 位姿/骨骼/表情**（见「房间内 3D 位姿与骨骼动画」章）：`{p:[x,y,z], yaw, pitch, hands?, level?, bones?, face?, state?}`。全量表更新为最新位姿、增量表追加事件；越速位移按步行上限**裁剪**（响应带 `clamped`） |
-| GET | `/api/rooms/{roomName}/presence` | 全量快照：`{roomName, logId, users:[{username, pose, state, bones, face, at}]}`；响应头 `X-Presence-Cursor` = `logId`，作为增量游标 |
-| GET | `/api/rooms/{roomName}/presence/delta` | 增量：`?sinceId=<游标>&hold=<毫秒>&fmt=bin`（默认 JSON）→ `{reset, events:[{username,kind,pose,state,bones,face,at}]}`；`sinceId` 过期或落后过多时 `reset:true`（重拉全量） |
+| GET | `/api/rooms/{roomName}/presence` | 全量快照：`{roomName, serverTime, logId, users:[{username, pose, state, level, at}]}`；响应头 `X-Presence-Id` = `logId`（增量游标），`X-Presence-Cursor` = 服务端时间（仅调试） |
+| GET | `/api/rooms/{roomName}/presence/delta` | 增量：`?sinceId=<游标>&hold=<毫秒>&fmt=bin`（默认 JSON，两者都回 `X-Presence-Id`/`X-Presence-Reset` 头）→ `{reset, events:[{username,kind,pose,state,at}]}`；`sinceId` 过期或落后过多时 `reset:true`（重拉全量） |
 | POST | `/api/rooms/{roomName}/presence/leave` | 离开 3D：删除自己的位姿并追加 leave 事件（别人立即移除其形象） |
 | GET | `/api/rooms/{roomName}/files/{fileId}/content` | 下载内容（inline；`?download=1` 强制 attachment） |
 | PUT | `/api/rooms/{roomName}/files/{fileId}/placement` | 世界摆放（kind ∈ model/image/svg/video/audio/markdown/text）：`{visible, position?, rotation?, scale?}`；visible=true 时 position 必填；LWW、不改 updated_at；同时可见上限按类别：模型 20 / 图片 12 / 媒体播放器 3 / 文档卷轴 8；visible=false 保留位姿 |
