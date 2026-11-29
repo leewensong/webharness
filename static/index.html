@@ -1928,6 +1928,10 @@
         propAddToRoom: "添加到房间",
         propNeedPeer: "先选一个对端 Agent。",
         propAdded: "已加入房间：{{name}}（可在 3D 里摆入）",
+        propEditParams: "参数",
+        propEditParamsHint: "修改这台显示器的连接参数，保存后 3D 里自动重连。",
+        propSaveParams: "保存参数",
+        propParamsSaved: "桌面参数已更新",
         propUpload: "上传 .prop",
         propUploadHint: "manifest.json + model.glb（≤600KB）+ 缩略图，整包 ≤4MB",
         propUploading: "正在校验并上传…",
@@ -2374,6 +2378,10 @@
         propAddToRoom: "Add to room",
         propNeedPeer: "Pick a peer Agent first.",
         propAdded: "Added to room: {{name}} (place it in 3D)",
+        propEditParams: "Params",
+        propEditParamsHint: "Edit this monitor's connection params; the 3D desk reconnects on save.",
+        propSaveParams: "Save params",
+        propParamsSaved: "Desk params updated",
         propUpload: "Upload .prop",
         propUploadHint: "manifest.json + model.glb (≤600KB) + thumbnail; package ≤4MB",
         propUploading: "Validating…",
@@ -6348,6 +6356,7 @@
             <div class="file-ops">
               <button type="button" class="btn ghost small" data-act="preview">${t("filePreview")}</button>
               ${editable && canEdit ? `<button type="button" class="btn ghost small" data-act="edit">${t("edit")}</button>` : ""}
+              ${f.kind === "desk" && canEdit ? `<button type="button" class="btn ghost small" data-act="deskcfg">${t("propEditParams")}</button>` : ""}
               <button type="button" class="btn ghost small" data-act="download">${t("fileDownload")}</button>
               ${canEdit ? `<button type="button" class="btn ghost small" data-act="rename">${t("rename")}</button>
               <button type="button" class="btn ghost small" data-act="delete">${t("del")}</button>` : ""}
@@ -6365,6 +6374,7 @@
       const act = btn.dataset.act;
       if (act === "preview") openFilePreview(f);
       else if (act === "edit") openFileEditor(f);
+      else if (act === "deskcfg") openDeskConfig(f);
       else if (act === "download") downloadFile(f);
       else if (act === "rename") openFileRename(f);
       else if (act === "delete") deleteRoomFile(f);
@@ -6441,6 +6451,7 @@
     let propCatalog = { official: [], mine: [] };
     let propTab = "official";
     let propPickAsset = null;
+    let propEditFile = null;   /* 非空＝正在编辑已摆入 desk 的参数（区别于从目录加入） */
 
     async function openPropPicker() {
       $("propStatus").textContent = "";
@@ -6543,6 +6554,7 @@
     async function openPropConfig(asset) {
       if (!filesCanEdit()) { $("propStatus").textContent = t("propNoEdit"); return; }
       propPickAsset = asset;
+      propEditFile = null;
       const isDesk = asset.kind === "desk";
       $("propCfgTitle").textContent = asset.name;
       let desc = asset.description || "";
@@ -6580,7 +6592,57 @@
       } catch (err) { /* 候选拉不到也能手填 */ }
     }
 
+    async function openDeskConfig(f) {
+      if (!filesCanEdit()) { setHint(t("propNoEdit")); return; }
+      propPickAsset = null;
+      propEditFile = f;
+      $("propCfgTitle").textContent = f.name;
+      $("propCfgDesc").textContent = t("propEditParamsHint");
+      document.querySelectorAll(".prop-desk-only").forEach((el) => el.classList.remove("hidden"));
+      $("propCfgSubmit").textContent = t("propSaveParams");
+      $("propCfgStatus").textContent = "";
+      let cfg = {};
+      try { cfg = JSON.parse(await authFetchText(f.contentUrl)) || {}; } catch (e) { /* 内容读不到也能手填 */ }
+      $("propPeer").value = cfg.peer || "";
+      $("propPort").value = Number(cfg.port) || 8050;
+      $("propCode").value = cfg.accessCode || "";
+      $("propTitle").value = cfg.title || "";
+      $("propConfigDlg").showModal();
+      try {
+        const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/members`);
+        const agents = (data.members || [])
+          .filter((m) => m.kind === "agent")
+          .sort((a, b) => (b.online === true) - (a.online === true));
+        $("propPeerList").innerHTML = agents
+          .map((m) => `<option value="${escapeHtml(m.username)}">${m.online ? t("propPeerOnline") : t("propPeerOffline")}</option>`)
+          .join("");
+      } catch (err) { /* 候选拉不到也能手填 */ }
+      setTimeout(() => $("propPeer").focus(), 0);
+    }
+
     async function submitProp() {
+      if (propEditFile) {
+        const peer = $("propPeer").value.trim();
+        if (!peer) { $("propCfgStatus").textContent = t("propNeedPeer"); return; }
+        const body = {
+          peer,
+          port: Number($("propPort").value) || 8050,
+          accessCode: $("propCode").value.trim(),
+          title: $("propTitle").value.trim(),
+        };
+        $("propCfgSubmit").disabled = true;
+        try {
+          await api(`/api/rooms/${encodeURIComponent(store.roomName)}/files/${propEditFile.id}/desk-config`, {
+            method: "PATCH", body: JSON.stringify(body),
+          });
+          $("propConfigDlg").close();
+          voiceToast(t("propParamsSaved"));
+          propEditFile = null;
+          await refreshFiles(true);
+        } catch (err) { $("propCfgStatus").textContent = err.message; }
+        $("propCfgSubmit").disabled = false;
+        return;
+      }
       if (!propPickAsset) return;
       const isDesk = propPickAsset.kind === "desk";
       const body = { assetId: propPickAsset.assetId };

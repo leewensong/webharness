@@ -170,5 +170,87 @@ class SystemPropsTests(unittest.TestCase):
         self.assertEqual(blocked.status_code, 403, blocked.text)
 
 
+    # ---------- 摆入后改参数（v2.41.9） ----------
+
+    def _make_desk(self, **kw):
+        body = {"assetId": "fxgdesk", "peer": "Agent005", "port": 8050}
+        body.update(kw)
+        response = self.client.post(
+            f"/api/rooms/{self.room_id}/files/from-prop", headers=self.owner, json=body,
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["file"]
+
+    def _desk_cfg(self, file):
+        return self.client.get(file["contentUrl"], headers=self.owner).json()
+
+    def test_desk_config_updates_params_and_bumps_updated_at(self):
+        file = self._make_desk(accessCode="123456", title="云沙箱")
+        before = file["updatedAt"]
+        response = self.client.patch(
+            f"/api/rooms/{self.room_id}/files/{file['id']}/desk-config",
+            headers=self.owner, json={"peer": "Agent005", "port": 9000, "title": "新桌面"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        updated = response.json()["file"]
+        self.assertEqual(updated["kind"], "desk")
+        self.assertNotEqual(updated["updatedAt"], before)  # bump → 3D 端据此重建重连
+        cfg = self._desk_cfg(updated)
+        self.assertEqual(cfg["port"], 9000)
+        self.assertEqual(cfg["title"], "新桌面")
+        self.assertEqual(cfg["peer"], "Agent005")
+
+    def test_desk_config_partial_keeps_unspecified_fields(self):
+        file = self._make_desk(accessCode="secret", title="保留我")
+        response = self.client.patch(
+            f"/api/rooms/{self.room_id}/files/{file['id']}/desk-config",
+            headers=self.owner, json={"port": 8060},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        cfg = self._desk_cfg(response.json()["file"])
+        self.assertEqual(cfg["port"], 8060)
+        self.assertEqual(cfg["accessCode"], "secret")  # 没提供的保留
+        self.assertEqual(cfg["title"], "保留我")
+        self.assertEqual(cfg["peer"], "Agent005")
+
+    def test_desk_config_validates_peer_and_port(self):
+        file = self._make_desk()
+        url = f"/api/rooms/{self.room_id}/files/{file['id']}/desk-config"
+        missing = self.client.patch(url, headers=self.owner, json={"peer": "Agent999"})
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn("不在这个房间", missing.json()["detail"])
+        human = self.client.patch(url, headers=self.owner, json={"peer": "owner"})
+        self.assertEqual(human.status_code, 400)
+        self.assertIn("必须是 Agent", human.json()["detail"])
+        bad_port = self.client.patch(url, headers=self.owner, json={"port": 70000})
+        self.assertEqual(bad_port.status_code, 400)
+        empty_peer = self.client.patch(url, headers=self.owner, json={"peer": "  "})
+        self.assertEqual(empty_peer.status_code, 400)
+
+    def test_desk_config_rejects_non_desk_file(self):
+        created = self.client.post(
+            f"/api/rooms/{self.room_id}/files", headers=self.owner,
+            json={"name": "note.md", "content": "hello"},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        fid = created.json()["file"]["id"]
+        response = self.client.patch(
+            f"/api/rooms/{self.room_id}/files/{fid}/desk-config",
+            headers=self.owner, json={"port": 9000},
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("实时桌面", response.json()["detail"])
+
+    def test_desk_config_requires_edit_permission(self):
+        file = self._make_desk()
+        self.client.put(f"/api/rooms/{self.room_id}/permissions/Agent005", headers=self.owner,
+                        json={"canEditFiles": False})
+        blocked = self.client.patch(
+            f"/api/rooms/{self.room_id}/files/{file['id']}/desk-config",
+            headers=self.agent, json={"port": 9000},
+        )
+        self.assertEqual(blocked.status_code, 403, blocked.text)
+
+
 if __name__ == "__main__":
     unittest.main()
