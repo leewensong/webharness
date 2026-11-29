@@ -638,6 +638,15 @@ export async function createXRTaskBoard(ctx) {
      阈值用画布像素而不是米，避免走近/退远时手感不一样。 */
   const DRAG_MIN_PX = 26;
   let dragState = null;
+  /* 列内分页：一列最多画 5 张，第 6 张起原来只写一行「+ N more」且没有热点，
+     用户既看不到也拖不动。现在改成可点的翻页（每页 5 张），页内卡片照常选中/拖拽。 */
+  const PAGE_SIZE = 5;
+  const colPage = new Map();   /* status → 起始下标 */
+  function pageStart(status, total) {
+    const raw = colPage.get(status) || 0;
+    const start = Math.min(Math.floor(raw / PAGE_SIZE) * PAGE_SIZE, Math.max(0, (Math.ceil(total / PAGE_SIZE) - 1) * PAGE_SIZE));
+    return Math.max(0, start);
+  }
 
   function fitText(text, maxWidth, maxChars = 90) {
     const value = String(text || "").slice(0, maxChars);
@@ -673,7 +682,8 @@ export async function createXRTaskBoard(ctx) {
       g.fillText(columnLabel(status), x + 18, top + 45);
       g.fillStyle = "#94a3b8"; g.font = "23px sans-serif"; g.fillText(String(tasks.length), x + colW - 45, top + 44);
       let y = top + 70;
-      tasks.slice(0, 5).forEach((task) => {
+      const start = pageStart(status, tasks.length);
+      tasks.slice(start, start + PAGE_SIZE).forEach((task) => {
         const cardH = selected === task.id ? 142 : 116;
         const dragging = dragState && dragState.taskId === task.id && dragState.moved >= DRAG_MIN_PX;
         roundRect(x + 12, y, colW - 24, cardH, 10, dragging ? "#2c3d57" : selected === task.id ? "#334a68" : "#222a35");
@@ -693,8 +703,22 @@ export async function createXRTaskBoard(ctx) {
         hotspots.push({ type: "task", taskId: task.id, x: x + 12, y, w: colW - 24, h: cardH });
         y += cardH + 12;
       });
-      if (tasks.length > 5) {
-        g.fillStyle = "#9aabc0"; g.font = "20px sans-serif"; g.fillText(`+ ${tasks.length - 5} more`, x + 25, y + 30);
+      if (tasks.length > PAGE_SIZE) {
+        /* 翻页条：左半「▲」上一页，右半「▼」下一页，中间显示「2–6 / 16」。
+           三块都是热点，点哪块都吃掉这次点击，不会误进「选中整块看板」。 */
+        /* 翻页条固定在列底（不随当页卡片数上下跳，手不用重新找一个位置） */
+        const barY = H - 132, barH = 34, barW = colW - 24;
+        roundRect(x + 12, barY, barW, barH, 8, "#1b2433");
+        const prevOk = start > 0;
+        const nextOk = start + PAGE_SIZE < tasks.length;
+        g.font = "20px sans-serif"; g.textAlign = "center";
+        g.fillStyle = prevOk ? "#9ec1ff" : "#41506a"; g.fillText("▲", x + 12 + 22, barY + 24);
+        g.fillStyle = "#9aabc0";
+        g.fillText(`${start + 1}–${Math.min(start + PAGE_SIZE, tasks.length)} / ${tasks.length}`, x + 12 + barW / 2, barY + 24);
+        g.fillStyle = nextOk ? "#9ec1ff" : "#41506a"; g.fillText("▼", x + 12 + barW - 22, barY + 24);
+        g.textAlign = "left";
+        hotspots.push({ type: "page", status, dir: -1, enabled: prevOk, x: x + 12, y: barY, w: barW / 2, h: barH });
+        hotspots.push({ type: "page", status, dir: 1, enabled: nextOk, x: x + 12 + barW / 2, y: barY, w: barW / 2, h: barH });
       }
       if (ctx.canEdit && ctx.canEdit()) {
         roundRect(x + 12, H - 88, colW - 24, 48, 8, "#242f3e");
@@ -783,6 +807,14 @@ export async function createXRTaskBoard(ctx) {
       lastCardTap = { id: spot.taskId, at: now };
       if (!twice) return false; /* 第一次点击留给宿主选中整块看板 */
       selected = selected === spot.taskId ? null : spot.taskId;
+      draw();
+      return true;
+    }
+    if (spot.type === "page") {
+      if (!spot.enabled) return true;   /* 到头的方向只吃掉点击，不动作 */
+      const total = data.tasks.filter((task) => task.status === spot.status).length;
+      const cur = pageStart(spot.status, total);
+      colPage.set(spot.status, Math.max(0, cur + spot.dir * PAGE_SIZE));
       draw();
       return true;
     }

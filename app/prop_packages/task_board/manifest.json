@@ -2,7 +2,7 @@
   "packageFormat": "webharness.prop/2",
   "assetId": "task-board",
   "name": "任务看板",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "kind": "task_board",
   "runtime": "trusted-methods-v1",
   "description": "六列房间任务看板：待办、已分配、进行中、受阻、待审核、完成。卡片支持子任务勾选与工作量估点，列定义可改名/调序并存为可跨房间复用的模板。",

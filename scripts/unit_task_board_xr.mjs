@@ -39,8 +39,8 @@ server = createServer(async (req, res) => {
 const harness = `<!doctype html><meta charset="utf-8">
 <script type="importmap">{"imports":{"three":"/static/vendor/three/three.module.js"}}</script>
 <script type="module">
-import { boot, uvOf } from '/tb-harness.mjs';
-window.__tb = { boot, uvOf };
+import { boot, uvOf, pageUv } from '/tb-harness.mjs';
+window.__tb = { boot, uvOf, pageUv };
 </script>`;
 
 const tbHarness = `
@@ -49,6 +49,13 @@ import { createXRTaskBoard } from '/app/prop_packages/task_board/render.js';
 const state = { calls: [], board: null, canEdit: true, status: [] };
 window.__state = state;
 function boardData() {
+  if (window.__seedDone) {
+    /* 16 项同列：验证列内分页（v2.48.1） */
+    return {
+      title: '分页测试', columns: [],
+      tasks: Array.from({ length: 16 }, (_, i) => ({ id: 't' + String(i + 1).padStart(2, '0'), title: '第 ' + (i + 1) + ' 项', status: 'done' })),
+    };
+  }
   return {
     title: '拖拽测试', columns: [],
     tasks: [
@@ -67,6 +74,14 @@ window.fetch = async (url, init) => {
   }
   return new Response(JSON.stringify({ file: { updatedAt: '2026-11-30 12:00:0' + state.calls.length, updatedBy: 'test' } }), { status: 200 });
 };
+/* 翻页条热点：列中心、五张卡之后那一条（画布坐标系同 uvOf） */
+export function pageUv(columnIndex, half) {
+  const gap = 12, margin = 24, colW = (2048 - margin * 2 - gap * 5) / 6, top = 120;
+  const colX = margin + columnIndex * (colW + gap);
+  const y = 1152 - 132 + 17;   /* 翻页条固定在列底 */
+  const x = colX + 12 + (half === 'next' ? colW * 0.75 : colW * 0.25);
+  return { x: x / 2048, y: 1 - y / 1152 };
+}
 export async function boot(opts) {
   state.board = boardData();
   const hud = document.createElement('div');
@@ -103,6 +118,7 @@ async function open(canEdit = true, tokenFunction = false) {
   await page.waitForFunction(() => window.__tb);
   await page.evaluate(async ({ editable, tokenFunction }) => {
     window.__uv = window.__tb.uvOf;
+    window.__pageUv = window.__tb.pageUv;
     window.__state.canEdit = editable;
     await window.__tb.boot({ tokenFunction });
   }, { editable: canEdit, tokenFunction });
@@ -183,6 +199,50 @@ test('宿主 token 是函数时 Authorization 仍是字符串（防 401）', asy
   const calls = await page.evaluate(() => window.__state.calls);
   assert.equal(calls.length, 1);
   assert.equal(calls[0].auth, 'Bearer secret-token');
+  await page.close();
+});
+
+test('列内 16 项：翻页条可点，翻过页的卡片仍能拖走（v2.48.1）', async () => {
+  const page = await browser.newPage();
+  await page.goto(origin, { waitUntil: 'load' });
+  await page.waitForFunction(() => window.__tb);
+  await page.evaluate(async () => {
+    window.__uv = window.__tb.uvOf;
+    window.__pageUv = window.__tb.pageUv;
+    window.__seedDone = true;
+    await window.__tb.boot({});
+  });
+  const doneCol = 5;
+  const tap = (half) => page.evaluate(({ half }) => window.__inst.pick({ uv: window.__pageUv(5, half) }), { half });
+  /* 第一页：第 1 项可拖 */
+  const firstPage = await page.evaluate(() => window.__uv(5, 0));
+  let r = await drag(page, firstPage, await page.evaluate(() => window.__uv(4, 0)));
+  assert.equal(r.started, true);
+  let calls = await page.evaluate(() => window.__state.calls.filter((c) => c.body && c.body.method === 'moveTask'));
+  assert.equal(calls[0].body.args.taskId, 't01');
+
+  /* ▼ 一次 → 这一页第 1 张应是第 6 项 */
+  assert.equal(await tap('next'), true);
+  const secondPage = await page.evaluate(() => window.__uv(5, 0));
+  r = await drag(page, secondPage, await page.evaluate(() => window.__uv(4, 0)));
+  calls = await page.evaluate(() => window.__state.calls.filter((c) => c.body && c.body.method === 'moveTask'));
+  assert.equal(calls.length, 2);
+  /* 首张 t01 已被拖走，剩余 15 项 → 第二页首张是第 7 项 */
+  assert.equal(calls[1].body.args.taskId, 't07', '翻页后首张应为第 7 项');
+
+  /* ▼ 到底后再点不动作（仍是第 11–16 项那一页，首张第 11 项） */
+  await tap('next'); await tap('next');
+  const lastPage = await page.evaluate(() => window.__uv(5, 0));
+  r = await drag(page, lastPage, await page.evaluate(() => window.__uv(4, 0)));
+  calls = await page.evaluate(() => window.__state.calls.filter((c) => c.body && c.body.method === 'moveTask'));
+  assert.equal(calls[calls.length - 1].body.args.taskId, 't13', '最后一页首张是第 13 项（前两张已拖走）');
+
+  /* ▲ 回到上一页 */
+  await tap('prev');
+  const backPage = await page.evaluate(() => window.__uv(5, 0));
+  r = await drag(page, backPage, await page.evaluate(() => window.__uv(4, 0)));
+  calls = await page.evaluate(() => window.__state.calls.filter((c) => c.body && c.body.method === 'moveTask'));
+  assert.equal(calls[calls.length - 1].body.args.taskId, 't08');
   await page.close();
 });
 
