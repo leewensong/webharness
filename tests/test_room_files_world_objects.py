@@ -121,6 +121,17 @@ class RoomFilesWorldObjectTests(unittest.TestCase):
         self.assertEqual(default.status_code, 200, default.text)
         self.assertEqual(default.json()["file"]["world"]["pose"]["scale"], [1.0, 1.0, 1.0])
 
+    def test_placement_unknown_fields_are_reported_not_rejected(self):
+        file = self.upload("pic.png", PNG_1PX, "image/png")
+        # 拼错的字段不该 422 打断老客户端，但必须回 warning，否则「没摆上」查不出来
+        r = self.place(file["id"], {"visible": True, "position": [0, 1, -2], "positon": [9, 9, 9]})
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual(r.json().get("warnings"), ["unknown field ignored: positon"])
+        self.assertEqual(r.json()["file"]["world"]["pose"]["position"], [0.0, 1.0, -2.0])
+        clean = self.place(file["id"], {"visible": True, "position": [0, 1, -2]})
+        self.assertEqual(clean.status_code, 200, clean.text)
+        self.assertNotIn("warnings", clean.json())
+
     def test_doc_limit_is_separate_group(self):
         docs = [
             self.client.post(self.base, headers=self.h, json={"name": f"d{i}.md", "content": f"# {i}"}).json()["file"]
