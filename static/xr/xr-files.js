@@ -1535,13 +1535,38 @@ export function createXRFiles(opts) {
     adjust = { fileId, submode: "move", rotRaw: null };
     drawAdjustBar();
     adjBarMesh.visible = true;
+    adjBarMesh.scale.set(1.05, 1.05 * (ADJ_BAR_H / 1000), 1);
+    placeAdjustBar();
+    if (statusEl) statusEl.textContent = t("xrAdjHint");
+  }
+
+  /* 调整条跟手：模型被拖走/拖高/缩小时条跟着走，否则「完成」会留在原地找不到。
+     同时把它钳进画面：看板这类 2.4m 宽的道具贴脸时，物体顶部中心会落在屏幕外，
+     条跟着出屏就等于按钮消失。做法＝取物体顶部在相机空间的位置，z 压到 1.2m，
+     x/y 按 FOV 的安全边距钳制，朝向始终对着相机。 */
+  function placeAdjustBar() {
+    if (!adjust) return;
+    const rec = worldRecs.get(adjust.fileId);
+    if (!rec) return;
     const wp = rec.holder.getWorldPosition(new THREE.Vector3());
     const size = rec.box ? rec.box.getSize(new THREE.Vector3()) : new THREE.Vector3(1, 1, 1);
-    const topY = wp.y + Math.max(0.35, (size.y * rec.holder.scale.y) / 2 + 0.3);
-    adjBarMesh.position.set(wp.x, topY, wp.z);
-    adjBarMesh.rotation.y = Math.atan2(camera.getWorldPosition(new THREE.Vector3()).x - wp.x, camera.getWorldPosition(new THREE.Vector3()).z - wp.z);
-    adjBarMesh.scale.set(1.05, 1.05 * (ADJ_BAR_H / 1000), 1);
-    if (statusEl) statusEl.textContent = t("xrAdjHint");
+    const top = new THREE.Vector3(wp.x, wp.y + Math.max(0.35, (size.y * rec.holder.scale.y) / 2 + 0.3), wp.z);
+    const local = top.clone().applyMatrix4(camera.matrixWorldInverse);
+    const z = local.z < -1.2 ? local.z : -1.2;           /* 物体太近/在身后：退到 1.2m */
+    const tanH = Math.tan((camera.fov * Math.PI) / 360);
+    const halfW = 1.05 / 2;
+    const halfH = (1.05 * (ADJ_BAR_H / 1000)) / 2;
+    const maxX = Math.max(0, Math.abs(z) * tanH * camera.aspect * 0.86 - halfW);
+    const maxY = Math.max(0, Math.abs(z) * tanH * 0.86 - halfH);
+    const inCam = new THREE.Vector3(
+      THREE.MathUtils.clamp(local.x, -maxX, maxX),
+      THREE.MathUtils.clamp(local.y, -maxY, maxY),
+      z,
+    );
+    const world = camera.localToWorld(inCam);
+    adjBarMesh.position.copy(group.worldToLocal(world));
+    const e = new THREE.Euler().setFromQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()), "YXZ");
+    adjBarMesh.rotation.y = e.y;
   }
   function exitAdjust(save) {
     if (adjust && save !== false) {
@@ -1660,11 +1685,13 @@ export function createXRFiles(opts) {
       }
       return true;
     }
-    /* 插件自行决定是否消费点击；未消费时沿用通用摆放调整。 */
+    /* 插件自行决定是否消费点击；未消费时沿用通用摆放调整。
+       严格 `=== true`：插件若误把 pick 写成 async，返回的 Promise 恒为真会吞掉所有点击，
+       让该道具永远选不中、也就改不了位置和大小。宁可当作「没消费」放行给通用摆放。 */
     const mp = worldPick(ray);
     if (mp) {
       const rec = worldRecs.get(mp.fileId);
-      if (rec && rec.prop && rec.prop.pick(mp)) return true;
+      if (rec && rec.prop && rec.prop.pick(mp) === true) return true;
     }
     /* 核心播放器控制条：直接播放控制，不进入摆放调整（调整中也可用） */
     if (mp && mp.part === "controls") {
@@ -2022,6 +2049,7 @@ export function createXRFiles(opts) {
       if (rec.media && rec.state === "ready") rec.media.tick(dt);
       if (rec.prop && rec.state === "ready") rec.prop.tick(dt);
     }
+    if (adjust) placeAdjustBar(); /* 调整条跟手（拖走/拖高/缩放时都得跟着） */
   }
 
   function dispose() {

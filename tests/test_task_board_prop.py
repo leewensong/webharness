@@ -209,6 +209,17 @@ class TaskBoardMethodTests(unittest.TestCase):
         self.assertEqual(result["task"]["status"], "done")
         self.assertEqual([task["title"] for task in self.board["tasks"] if task["status"] == "done"], ["a", "c"])
 
+    def test_xr_pick_is_synchronous_boolean(self):
+        """XR pick 必须是同步布尔：async 返回的 Promise 恒为真，会吞掉所有点击，
+        看板摆进 3D 后人类就选不中它、也就改不了位置和大小。"""
+        root = Path(__file__).resolve().parent.parent
+        renderer = (root / "app/prop_packages/task_board/render.js").read_text(encoding="utf-8")
+        self.assertIn("pick: activate", renderer)
+        self.assertNotIn("async function activate", renderer)
+        self.assertIn("function activate(hit)", renderer)
+        host = (root / "static/xr/xr-files.js").read_text(encoding="utf-8")
+        self.assertIn("rec.prop.pick(mp) === true", host)
+
 
 if __name__ == "__main__":
     unittest.main()

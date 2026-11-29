@@ -453,7 +453,11 @@ export async function createXRTaskBoard(ctx) {
      「＋ 添加到列」按钮单击即生效；卡片需要连点两下才展开详情。
      这样看板与 GLB 的手势一致：点选 → 调整条 → 拖动/旋转/缩放。 */
   let lastCardTap = { id: null, at: 0 };
-  async function activate(hit) {
+  /* pick 必须是同步布尔：宿主按 `if (prop.pick(hit)) return true` 判断是否吞点击。
+     这里若是 async，返回的 Promise 恒为真 → 整块看板每次都吞点击 → 永远进不了
+     宿主的「点选 → 移动/旋转/缩放」流程，表现就是「看板摆上去以后人类改不了位置和大小」。
+     所以同步判定是否消费；只有需要弹表单/写数据时才把异步部分丢出去（fire-and-forget，自行报错）。 */
+  function activate(hit) {
     if (!hit || !hit.uv) return false;
     const x = hit.uv.x * W, y = (1 - hit.uv.y) * H;
     const spot = hotspots.find((item) => x >= item.x && x <= item.x + item.w && y >= item.y && y <= item.y + item.h);
@@ -468,12 +472,14 @@ export async function createXRTaskBoard(ctx) {
       return true;
     }
     if (!ctx.canEdit || !ctx.canEdit()) return true;
-    const title = await askTitle(spot.status);
-    if (title) {
-      try { await invoke("addTask", { title, status: spot.status }); }
-      catch (error) { if (ctx.onStatus) ctx.onStatus(error.message, "error"); }
-    }
+    void addTaskTo(spot.status);
     return true;
+  }
+  async function addTaskTo(status) {
+    const title = await askTitle(status);
+    if (!title) return;
+    try { await invoke("addTask", { title, status }); }
+    catch (error) { if (ctx.onStatus) ctx.onStatus(error.message, "error"); }
   }
   await reload();
   return {
