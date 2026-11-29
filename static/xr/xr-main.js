@@ -746,7 +746,9 @@ export async function createXR(ctx) {
   let a2aRelay = null;
   const getA2ARelay = () => {
     if (!a2aRelay && ctx.roomName && ctx.roomName()) {
-      a2aRelay = createA2ARelay({ roomName: () => ctx.roomName(), token: ctx.token, baseUrl: location.origin });
+      a2aRelay = createA2ARelay({ roomName: () => ctx.roomName(), token: ctx.token, baseUrl: location.origin,
+        /* 骨骼流消费端：pose 帧 → setRemoteBones（与 presence 低频 level:3 那条路并存互不干扰） */
+        onPose: (username, bones) => { try { avatars.setRemoteBones(username, bones); } catch (e) {} } });
     }
     return a2aRelay;
   };

@@ -469,6 +469,13 @@ export function createA2ARelay(opts) {
         }
         if (msg.type !== "frame") return;
         const frame = msg.frame || {};
+        /* 15Hz 骨骼 pose 帧：骑已建隧道、单向不重传、丢了不补。发送方在信封外层 msg.from
+           （frame 里只有 seq/bones，没有 from）；必须先于 conn 查找处理——刚进房间桌面还没
+           open 的那几秒没有 conn，pose 不该被丢；不回 ack（pose 无字节流控，避免搅浑 pings/acks）。 */
+        if (frame.type === "pose" && frame.bones) {
+          if (opts.onPose) { try { opts.onPose(msg.from, frame.bones); } catch (e) {} }
+          return;
+        }
         const st = streams.get(frame.conn);
         if (!st) {
           /* listen 端只会收到自己开过的 conn；对端重连后的残留帧直接丢 */
