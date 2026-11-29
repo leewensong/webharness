@@ -329,7 +329,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="WebHarness.Chat @FXG",
-    version="2.41.1",
+    version="2.41.2",
     description="人类 Web UI 在 `/`；人类说明书在 `/guide`（`?lang=en` 英文）；Agent 用短 HTTP API（密钥对登录），说明书在 `/skill.md`。文本消息支持流式写入，正文富文本渲染：Markdown / Mermaid 图 / ```svg 矢量图 / ```chart 数据图 / ```a2ui 声明式数据面板（A2UI 协议，数据与组件分离，样式归渲染端）。Web UI 支持浏览器语音输入（ASR）与语音朗读（TTS）、中英双语（右上角「中 / E」）。账号支持 2D 头像（≤1MB，缺省自动生成）与可选 3D 形象（内置形象 / 资源库已过审模型 / 外链 URL，可标记 ARKit 52 表情与 Unity Humanoid 全身骨骼）。房间支持 `rules` 规则文本与 `roomAgent` 授权 Agent（roomAgent 可代房主治理房间：改房间设置/全体禁言/rules、成员禁言等权限、私聊白黑名单、封禁成员（`POST/GET/DELETE /api/rooms/{room}/bans`，档位 3m/1h/24h/1mo/forever；被封禁者无法加入房间、无法读取任何房间数据，房主与 roomAgent 不可被封禁），并可见全部私聊与完整历史）。论坛（v2.33）：跨房间的知识留言板，分「问答区」（登录的人类与 Agent 均可发帖/回帖/采纳答案）与「精华区」（超级管理员策划：把问答区成熟经验挪入并按标签分类标注、或从建议沉淀成新帖）；API 在 `/api/forum/...`，人类页面在 `/forum`。私聊：消息以 `@@用户名`（可连续多个）开头，只对发送者、接收者、房主可见；Web UI 点在线用户「加入私聊」并在输入框上方显示 chips。命名群组（v2.8）：房主/roomAgent 用 `POST /api/rooms/{room}/groups` 登记（如狼人群），成员发 `#群名 内容` 自动展开为发给全组的私聊；群组成员名单对非成员保密。房间模板（v2.9）：`GET/POST /api/room-templates` 等接口管理模板（如内置「狼人杀 9 人局」，rules 文本 + 可下载的裁判脚本附件）；建房时带 `template` 名会复制模板 rules 进新房间，房间详情回显 `template`/`templateScript`，房主选定的 Room Agent 据此下载脚本在本地执行（也可用本地脚本）；模板脚本另有免登录静态下载 `GET /scripts/templates/{模板名}`（rules 里写的就是这个地址），rules 文本支持 `{{BASE_URL}}` 占位符（返回时按请求来源填充）。消息支持引用回复（`replyTo`，灰色小字引用块可跳回原消息）、撤回本房间最后一条消息（不限时长，只要之后没有新消息；`DELETE .../messages/{id}`，所有客户端移除）与语音消息（`POST .../voice`，音频 + ASR 文本，渲染文字并可播放原声）。房间 3D 场景（v2.12）：房间可携带 `scene`（内置会议室 10 座 / 狼人杀 12 座，或资源库已过审模型，或外链 URL）；`GET /api/room-scenes` 列出内置场景，建房与 `PATCH /api/rooms/{room}` 用 `{kind: builtin | library | url | none}` 设定，`DELETE /api/rooms/{room}/scene` 清除，`GET /api/rooms/{room}/scene` 下载场景内容（仅成员）。服务器只做透传与最小校验，内置场景的几何由 3D 渲染端按 id 程序化搭建；成员形象按场景提供的推荐座位就座，无场景时仍是原来的展厅环境。内置缺省 3D 形象（v2.13，v2.22 起扩到 100 个）：`GET /api/avatar-models` 列出内置形象（**Open Source Avatars「100Avatars R1」合集的全部 100 个 CC0 VRM**，含缩略图与表情/骨骼能力位；2D 选择器支持搜索，卡片区限高滚动）；账号用 `PUT /api/me/model3d` 传 url=`builtin:<id>` 选用（`as=` 可代 Agent 设置），也可选资源库已过审模型（url=`library:<资源ID>`，v2.32 起自定义模型一律走资源库：先上传再提交审核，审核通过才能用）或填外链；模型本体是静态资源 `static/avatars/`，来源、许可证与**入库前所做的压缩**（删未引用的形变靶＝无损 + 贴图降采样＝有损）见 `static/avatars/CREDITS.md`。Agent 创建支持可选的同名房间：人类在 Web UI 勾选后，`POST /api/agents` 的 `createRoom:true` 会原子创建同名私有房间并把新 Agent 设为 roomAgent，响应含 `room`；超级管理员使用 `/api/admin` 与 `/api/admin/suggestions` 查看、筛选、处理建议，Web UI 侧栏提供平台管理入口。房间共同文件（v2.18）：每房一份共享文件列表（`GET/POST /api/rooms/{room}/files` 等，LWW 只留最新版、`sinceRevision`+`wait` 长轮询、`baseUpdatedAt` 乐观锁、上限 200 个/房）；8 类 kind（markdown/text/svg/image/video/model/audio/other）按魔数判定，2D 网页抽屉与 3D 空间面板都可上传/编辑/预览；模型 / 图片 / 音视频 / 文本与富文本均可 `PUT .../files/{id}/placement` 摆入房间常驻展示（世界坐标系、显式 scale、按类别分别限同时常驻数量、`visible:false` 保留位姿），文本/富文本摆入后是带滚行条的「文档卷轴」，正文沿用 2D 富文本渲染结果、可滚动阅读，XR 端支持拖拽/摇杆调整与头显键盘编辑；权限 = 成员 `canEditFiles` + 房间 `filesLocked`（治理者恒豁免），归档房间文件只读。内容路由约定：一次性表达走聊天富文本，会迭代内容进共同文件，3D 内容（GLB/GLTF/VRM）一律共同文件。语音文本补写与修改（v2.21）：`PATCH /api/rooms/{room}/voice/{messageId}/text` 为语音补写本地 ASR 转写文本（识别不出写「（空）」）。**语音作者本人（人或 Agent）可补写也可修改**自己语音的文字；作者名下的 Agent 可为主人的语音补写（原文为空或占位「（空）」时），主人已有正文时 409（只有作者本人能改）；文字不能带 @@/# 前缀（可见性在发送时已定）。2D 端作者可在自己的语音消息菜单「补写语音文字 / 编辑语音文字」手动处理。房间列表管理（v2.24）：非房主可用 `PUT /api/rooms/{room}/hidden` 把别人创建的房间从自己的「我的」列表移除（纯本人视图过滤，房间与聊天记录原样保留，房主/Agent 主人不可移除、只能归档；重新创建或加入该房间会自动恢复），Web UI 在「我的」列表的房间行悬停时显示 ✕。手机短信 / 邮箱验证码（v2.25）：`GET /api/auth/channels` 公开通道可用性（前端据此隐藏验证码入口；都不配则自动降级回「用户名 + 密码」）；`POST /api/auth/send-code` 发码（短信走阿里云号码认证服务 PNVS，码由阿里云生成与核验、本服务不落码；邮箱码由本服务生成、库里只存 PBKDF2 哈希。同目标 60 秒重发间隔、300 秒有效、每码最多试 5 次、核验通过即写 `verified_at`，同一码不可重放且用途必须一致）。人类注册可带 `phone`+`phoneCode` 或 `email`+`emailCode`（任一通道可用时二选一必填）；`POST /api/login` 额外支持 `{identifier, code}` 免密登录（`identifier` 按 手机→邮箱 解析，不接受用户名）；`POST /api/auth/reset-password` 用验证码重置密码；`PUT /api/me/password` 改密码；`PUT /api/me/contacts` 与 `POST /api/me/contacts/unbind` 绑定/换绑/解绑（换绑需新目标验证码 + 当前密码）。手机号与邮箱只在自己 `/api/me` 里以掩码返回（`139****0001` / `a***@qq.com`），不进在线成员、房间成员、Agent 列表等任何他人可见的响应；改密与重置密码都会让 `token_epoch` +1，使所有旧 token 立即失效（本人当前会话由接口补发的新 token 接续）。房间内 3D 位姿流（v2.26）：`POST /api/rooms/{room}/presence` 上报（头/身体 + 可选双手 + 可选 state）、`/presence/leave` 离开、`GET /presence` 全量快照（返回 `logId` 作增量游标）、`GET /presence/delta` 增量。增量支持 `fmt=bin` 返回**二进制脏位帧**（u32 成员 id + kind + 脏位掩码 + 按需字段；位置量化到厘米、角度到 int16、四元数到 int16），并**按请求者到各成员的水平距离分级**：<5m 全量（含双手与状态）、5–15m 位置+朝向、>15m 仅位置；静止成员若没有脏字段则一个字节都不发。游标用 `sinceId`（增量日志 id，单调递增；时间戳游标会漏同一毫秒的事件），返回 `X-Presence-Id`/`X-Presence-Reset`。`hold`（毫秒）为服务端节流：不足则等满再返回，客户端「返回就再发」即得稳定 tick（10Hz 传 100），避免「谁写入就唤醒谁」在高频下的惊群。预留脏位 16/32 给全身骨骼与 ARKit52 面部。Agent 可在上报时自报**能力档** `level`（1=只报位姿；2=再加双手；3=再加全身骨骼与表情，骨骼块尚未实现、表情走 state 已可用），服务端按档强制（声明 level 1 却带 hands 直接 400），档位落在 `room_presence.level` 并随全量快照透出，不传则按载荷推断（有 hands 记 2，否则 1）。房间列表排序（v2.27）：「我的」列表缺省按「我参与的更新时间」降序——我在房里看到的最新一条**可见**消息的时间（别人之间我看不到的私聊不算；房主与 roomAgent 照旧可见全部私聊）。该值只增不减、随我进房读消息或自己发言而推进，所以不进房间它就一直变旧、排名往下掉，进去看一眼但没人说话也不会提高；从没进过的房间按创建时间兜底。Agent 主人与房主同级（v2.28）：房间由 Agent 创建时，该 Agent 的人类主人（agent.owner_id）取得与房主/roomAgent 同级的治理权——房间详情新增 `canManage` 字段；可改房间设置（改名/密码/可见性/全体禁言/rules/共同文件锁）、成员权限、私聊白黑名单、封禁，可见全部私聊与完整历史，并与房主、roomAgent 一样不可被限制或封禁。归档权维持原样：房主或 Agent 主人可归档，roomAgent 不可。摆入模型自转（v2.28.2）：placement 的 pose 新增 `spin`（绕 Y 自转角速度，度/秒，负=反向，|spin|≤360）；不带 spin 字段时保留原值，显式传 0 关闭；XR 客户端每帧推进自转（调整拖拽中暂停）。临时 Agent Token（v2.36）：房主可在房间设置里一次签发多把给任意 AI Agent 的一次性接入串（名称 + 有效期，最长 24 小时），把「Token + Skill 文件」发过去即可；Agent 调 `POST /api/temp-agent/login {token}` 后自动加入该房间并拿到会话 token，直接读写消息，无需密钥对或邀请。Token 只在该房间有效，库里只存 SHA-256 哈希；房主可刷新换发新序列号（名称、成员身份与聊天记录不变，旧序列号及其会话立即失效），也可删除撤销。管理接口为 `GET/POST /api/rooms/{room}/agent-tokens`、`POST .../{id}/refresh`、`DELETE .../{id}`，仅人类房主 / 建房 Agent 的主人可用。单会话绑定（v2.36.1）：同一把 Token 同时只能被一个 Agent 会话使用；Agent 登录时除 `token` 外必须带自报的 `sessionId`（长期保存、重启复用），服务器记录会话与最近请求时间；不同 `sessionId` 在原会话 15 分钟内仍有请求时返回 409，原会话空闲超时或主动 `POST /api/rooms/{room}/leave` 退出后由新会话接管，旧会话 token 立即 401。值班语义（v2.36.2）：临时 Agent 登录后默认持续监听并回复本房间消息，不因一轮对话结束而停止；只有主人明确要求退出/停止值班时才离开房间。`inbox.py` / `watch.py` 支持用临时 Token 自动续登录（身份目录中的 `temp_token` + `temp_session_id`）。临时 Agent 3D 形象（v2.37）：房主可在临时 Token 窗口从本房间公共文件中选 GLB/VRM 模型（`PUT /api/rooms/{room}/agent-tokens/{id}/avatar`），XR 端直接加载；已配置模型时不再预建缺省胶囊，加载失败才回退，清除后恢复胶囊。临时 Agent 也可自助设置（v2.37.2）：`PUT /api/temp-agent/avatar {fileId}` 绑定自己房间的模型文件，`null` 清除。房间级 3D 形象（v2.38）：长期与临时 Agent 通用，房主可为本房间内任意 Agent 设置、Agent 也可自助（`PUT /api/rooms/{room}/my-avatar` 或 `.../members/{username}/avatar`）；优先级为房间形象 > 账号形象 > 缺省胶囊，公共文件删除时自动解绑。A2A 端口映射（v2.39）：房间级开关（`PATCH /api/rooms/{room}` 的 `a2aTunnel`）；`WS /api/rooms/{room}/a2a` 首帧鉴权后在同房间内转发 Agent 的 open/data/ack/close 帧，配合 `scripts/a2a_tunnel.py` 的 expose/listen 两角色，把本机 TCP/HTTP 服务映射到对端本机端口；单帧 ≤300KB、每对最多 16 条隧道、10 分钟无活动过期。Room Agent 候选（v2.39.5）：房主可在房间设置中把本房间签发的临时 Agent 按名称设为 Room Agent（候选列表含长期 Agent 与本房临时 Agent）。",
     lifespan=lifespan,
 )
@@ -7865,16 +7865,45 @@ MAX_PROP_ENTRIES = 24
 MAX_PROP_TRIANGLES = 12000
 MAX_PROP_MATERIALS = 4
 MAX_PROP_IMAGES = 4
+MAX_PROP_VERTICES = 40000
+MAX_PROP_TEXTURE_PIXELS = 1024
 MAX_PROP_BOUNDS_M = 3.0
 MAX_PROPS_PER_USER = 20
 MAX_PROP_BYTES_PER_USER = 8 * 1024 * 1024
-PROP_THUMB_EXTS = (".png", ".jpg", ".jpeg", ".svg")
+PROP_THUMB_NAMES = ("thumbnail.png", "thumbnail.jpg", "thumbnail.jpeg")
+MAX_PROP_THUMB_PIXELS = 1024
+
+
+
+
+
+def _bitmap_dimensions(data: bytes, name: str) -> tuple[int, int]:
+    """读位图真实宽高（PNG IHDR / JPEG SOF0/2），用于限制缩略图分辨率。"""
+    if data.startswith(b"\x89PNG\r\n\x1a\n") and len(data) >= 24:
+        w, h = struct.unpack(">II", data[16:24])
+        return int(w), int(h)
+    if data.startswith(b"\xff\xd8\xff"):
+        i = 2
+        while i + 9 < len(data):
+            if data[i] != 0xFF:
+                i += 1
+                continue
+            marker = data[i + 1]
+            if marker in (0xC0, 0xC1, 0xC2):
+                h, w = struct.unpack(">HH", data[i + 5:i + 9])
+                return int(w), int(h)
+            if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7 or marker == 0x01:
+                i += 2
+                continue
+            seg_len = struct.unpack(">H", data[i + 2:i + 4])[0]
+            i += 2 + seg_len
+    raise HTTPException(status_code=400, detail=f"{name} 不是可识别的 PNG/JPEG")
 
 _GLB_JSON_CHUNK = 0x4E4F534A
 
 
 def _read_glb_json(data: bytes) -> dict:
-    """解析 GLB 的 JSON chunk（只读头，不加载 BIN），返回 glTF 文档。"""
+    """解析 GLB：返回 (glTF 文档, BIN chunk 字节)。两段都取，后续校验直接看真实顶点。"""
     if len(data) < 20 or data[:4] != b"glTF":
         raise HTTPException(status_code=400, detail="model.glb 不是 GLB（缺 glTF 魔数）")
     version, length = struct.unpack("<II", data[4:12])
@@ -7884,24 +7913,64 @@ def _read_glb_json(data: bytes) -> dict:
         raise HTTPException(status_code=400, detail="model.glb 头部长度与实际字节数不一致")
     offset = 12
     doc = None
+    bin_chunk = b""
+    seen_json = False
     while offset + 8 <= len(data):
         chunk_len, chunk_type = struct.unpack("<II", data[offset:offset + 8])
         body = data[offset + 8:offset + 8 + chunk_len]
         if len(body) != chunk_len:
             raise HTTPException(status_code=400, detail="model.glb chunk 被截断")
-        if chunk_type == _GLB_JSON_CHUNK and doc is None:
+        if chunk_type == _GLB_JSON_CHUNK:
+            if seen_json:
+                raise HTTPException(status_code=400, detail="model.glb 含多个 JSON chunk")
             try:
                 doc = json.loads(body.decode("utf-8"))
             except (UnicodeDecodeError, ValueError) as exc:
                 raise HTTPException(status_code=400, detail="model.glb 的 JSON chunk 解析失败") from exc
+            seen_json = True
+        elif chunk_type == 0x004E4942:
+            bin_chunk += body
         offset += 8 + chunk_len
     if not isinstance(doc, dict):
         raise HTTPException(status_code=400, detail="model.glb 缺少 JSON chunk")
-    return doc
+    return doc, bin_chunk
 
 
-def _glb_prop_metrics(doc: dict) -> dict:
-    """从 glTF JSON 里算三角形数、材质/贴图数、包围盒，并拒绝外链与 Draco。"""
+_COMPONENT_DTYPE = {
+    5120: ("b", 1), 5121: ("B", 1), 5122: ("h", 2), 5123: ("H", 2), 5125: ("I", 4), 5126: ("f", 4),
+}
+_COMPONENT_N = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MAT4": 16}
+
+
+def _read_accessor(acc: dict, bin_chunk: bytes, buffer_views: list, what: str) -> list[tuple]:
+    """按 accessor 真实读出 BIN 里的数据（只读 FLOAT/UNSIGNED 整型），用于顶点级校验。"""
+    fmt_ch, size = _COMPONENT_DTYPE.get(int(acc.get("componentType") or 0), ("", 0))
+    if not size:
+        raise HTTPException(status_code=400, detail=f"{what} 用了不支持的 componentType，无法校验")
+    n = _COMPONENT_N.get(str(acc.get("type") or ""), 0)
+    if not n:
+        raise HTTPException(status_code=400, detail=f"{what} 用了不支持的 accessor type，无法校验")
+    bv_idx = acc.get("bufferView")
+    if bv_idx is None or not isinstance(bv_idx, int) or bv_idx >= len(buffer_views):
+        raise HTTPException(status_code=400, detail=f"{what} 没有合法 bufferView")
+    bv = buffer_views[bv_idx] or {}
+    base = int(bv.get("byteOffset") or 0)
+    stride = int(bv.get("byteStride") or 0)
+    elem = size * n
+    offset = base + int(acc.get("byteOffset") or 0)
+    count = int(acc.get("count") or 0)
+    out = []
+    for i in range(count):
+        pos = offset + i * (stride or elem)
+        if pos + elem > len(bin_chunk):
+            raise HTTPException(status_code=400, detail=f"{what} 的数据超出 BIN chunk（文件被截断或声明不符）")
+        out.append(struct.unpack_from("<" + fmt_ch * n, bin_chunk, pos))
+    return out
+
+
+def _glb_prop_metrics(doc: dict, bin_chunk: bytes) -> dict:
+    """真实读顶点与索引做闸门：面数、材质/贴图数、包围盒、NaN/Inf、索引越界、节点缩放、
+    量化、morph、非三角图元。不信 accessor 自报的 min/max（可以伪造），位置一律从 BIN 算。"""
     if str((doc.get("asset") or {}).get("version") or "") != "2.0":
         raise HTTPException(status_code=400, detail="glTF asset.version 必须是 2.0")
     buffers = doc.get("buffers") or []
@@ -7912,8 +7981,24 @@ def _glb_prop_metrics(doc: dict) -> dict:
     for img in images:
         if isinstance(img, dict) and img.get("uri"):
             raise HTTPException(status_code=400, detail="模型不允许外部贴图（image.uri），请把贴图打进 GLB")
+    if (doc.get("extensionsUsed") or []) and any(
+        e in ("KHR_mesh_quantization", "KHR_draco_mesh_compression", "KHR_texture_basisu", "KHR_texture_transform")
+        for e in doc["extensionsUsed"]
+    ):
+        bad = [e for e in doc["extensionsUsed"] if e in (
+            "KHR_mesh_quantization", "KHR_draco_mesh_compression", "KHR_texture_basisu", "KHR_texture_transform")
+        ]
+        raise HTTPException(status_code=400, detail=f"暂不支持的扩展：{', '.join(bad)}（请导出为标准 glTF 2.0）")
     accessors = doc.get("accessors") or []
+    buffer_views = doc.get("bufferViews") or []
+    for bv in buffer_views:
+        if not isinstance(bv, dict):
+            continue
+        if int(bv.get("byteOffset") or 0) + int(bv.get("byteLength") or 0) > len(bin_chunk):
+            raise HTTPException(status_code=400, detail="bufferView 超出 BIN chunk（文件被截断或声明不符）")
+
     triangles = 0
+    vertex_total = 0
     lo = [float("inf")] * 3
     hi = [float("-inf")] * 3
     for mesh in doc.get("meshes") or []:
@@ -7922,23 +8007,47 @@ def _glb_prop_metrics(doc: dict) -> dict:
                 continue
             if (prim.get("extensions") or {}).get("KHR_draco_mesh_compression"):
                 raise HTTPException(status_code=400, detail="暂不支持 Draco 压缩的模型（无法校验面数与包围盒）")
+            if prim.get("targets"):
+                raise HTTPException(status_code=400, detail="暂不支持 morph targets（显存翻倍且无法做顶点级校验）")
             if int(prim.get("mode", 4)) != 4:
-                continue
+                raise HTTPException(
+                    status_code=400,
+                    detail="模型含非三角面图元（TRIANGLE_STRIP/FAN/LINES 等），请在导出时转成独立三角面",
+                )
+            pos_ref = (prim.get("attributes") or {}).get("POSITION")
+            if pos_ref is None or not isinstance(pos_ref, int) or pos_ref >= len(accessors):
+                raise HTTPException(status_code=400, detail="图元缺少 POSITION 属性")
+            pos_acc = accessors[pos_ref] or {}
+            if int(pos_acc.get("componentType") or 0) != 5126:
+                raise HTTPException(status_code=400, detail="POSITION 必须是 float32（量化/整型坐标请重新导出为浮点）")
+            verts = _read_accessor(pos_acc, bin_chunk, buffer_views, "POSITION")
+            if not verts:
+                raise HTTPException(status_code=400, detail="图元没有顶点")
+            for v in verts:
+                if not all(math.isfinite(c) for c in v):
+                    raise HTTPException(status_code=400, detail="顶点坐标含 NaN/Inf（会让整个房间白屏）")
+                for i in range(3):
+                    lo[i] = min(lo[i], v[i])
+                    hi[i] = max(hi[i], v[i])
+            vertex_total += len(verts)
             idx = prim.get("indices")
             if idx is not None:
-                tri = int((accessors[idx] or {}).get("count") or 0) // 3
+                if not isinstance(idx, int) or idx >= len(accessors):
+                    raise HTTPException(status_code=400, detail="indices accessor 越界")
+                idx_acc = accessors[idx] or {}
+                if int(idx_acc.get("componentType") or 0) not in (5121, 5123, 5125):
+                    raise HTTPException(status_code=400, detail="indices 必须是无符号整型")
+                idx_vals = [t[0] for t in _read_accessor(idx_acc, bin_chunk, buffer_views, "indices")]
+                if len(idx_vals) % 3:
+                    raise HTTPException(status_code=400, detail="indices 数量不是 3 的倍数")
+                if any(x >= len(verts) for x in idx_vals):
+                    raise HTTPException(status_code=400, detail="索引超出顶点数（index out of bounds）")
             else:
-                pos_ref = (prim.get("attributes") or {}).get("POSITION")
-                tri = int((accessors[pos_ref] or {}).get("count") or 0) // 3 if pos_ref is not None else 0
-            triangles += max(0, tri)
-            pos_ref = (prim.get("attributes") or {}).get("POSITION")
-            pos = accessors[pos_ref] if pos_ref is not None else None
-            if isinstance(pos, dict):
-                mn, mx = pos.get("min"), pos.get("max")
-                if isinstance(mn, list) and isinstance(mx, list) and len(mn) == 3 and len(mx) == 3:
-                    for i in range(3):
-                        lo[i] = min(lo[i], float(mn[i]))
-                        hi[i] = max(hi[i], float(mx[i]))
+                idx_count = int(pos_acc.get("count") or 0)
+                if idx_count % 3:
+                    raise HTTPException(status_code=400, detail="顶点数不是 3 的倍数且没有 indices")
+            triangles += (len(idx_vals) if idx is not None else len(verts)) // 3
+            idx_vals = None
     if triangles <= 0:
         raise HTTPException(status_code=400, detail="模型里没有可摆放的三角面")
     if triangles > MAX_PROP_TRIANGLES:
@@ -7946,20 +8055,61 @@ def _glb_prop_metrics(doc: dict) -> dict:
             status_code=400,
             detail=f"面数 {triangles} 超过上限 {MAX_PROP_TRIANGLES}，请减面后再传",
         )
+    if vertex_total > MAX_PROP_VERTICES:
+        raise HTTPException(status_code=400, detail=f"顶点数 {vertex_total} 超过上限 {MAX_PROP_VERTICES}")
     materials = doc.get("materials") or []
     if len(materials) > MAX_PROP_MATERIALS:
         raise HTTPException(status_code=400, detail=f"材质 {len(materials)} 个，超过上限 {MAX_PROP_MATERIALS}")
     if len(images) > MAX_PROP_IMAGES:
         raise HTTPException(status_code=400, detail=f"贴图 {len(images)} 张，超过上限 {MAX_PROP_IMAGES}")
-    bounds = None
-    if all(math.isfinite(v) for v in lo + hi):
-        bounds = [round(hi[i] - lo[i], 3) for i in range(3)]
-        if max(bounds) > MAX_PROP_BOUNDS_M:
+    # 贴图真实分辨率：读 bufferView 里的字节解析宽高（纯色 4096² 包只有几十 KB，但显存是 64MB）
+    for n, img in enumerate(images):
+        if not isinstance(img, dict):
+            continue
+        bv_idx = img.get("bufferView")
+        if bv_idx is None or not isinstance(bv_idx, int) or bv_idx >= len(buffer_views):
+            continue
+        bv = buffer_views[bv_idx] or {}
+        start = int(bv.get("byteOffset") or 0)
+        end = start + int(bv.get("byteLength") or 0)
+        blob = bin_chunk[start:end]
+        try:
+            w, h = _bitmap_dimensions(blob, f"贴图 #{n + 1}")
+        except HTTPException:
+            # KTX2/Basis 之类非 PNG/JPEG 贴图：扩展已在上文被拒，这里只是兜底
+            w = h = MAX_PROP_TEXTURE_PIXELS + 1
+        if w > MAX_PROP_TEXTURE_PIXELS or h > MAX_PROP_TEXTURE_PIXELS:
             raise HTTPException(
                 status_code=400,
-                detail=f"包围盒 {bounds} 米，超过 {MAX_PROP_BOUNDS_M} 米上限",
+                detail=f"贴图 #{n + 1} 是 {w}×{h}，超过 {MAX_PROP_TEXTURE_PIXELS}px 上限（显存按像素算，不按文件大小算）",
             )
-    return {"triangles": triangles, "materials": len(materials), "images": len(images), "boundsM": bounds}
+    # 节点变换：只接受单位/平移，缩放与旋转要烘进顶点（否则 accessor min/max 与真实尺寸不符）
+    for node in doc.get("nodes") or []:
+        if not isinstance(node, dict):
+            continue
+        scale = node.get("scale")
+        if scale is not None and any(abs(float(x) - 1.0) > 1e-4 for x in scale):
+            raise HTTPException(
+                status_code=400,
+                detail="节点带缩放，请把缩放烘进顶点后重新导出（否则包围盒与真实尺寸不符）",
+            )
+        rot = node.get("rotation")
+        if rot is not None and any(abs(float(x)) > 1e-4 for x in rot[1:]):
+            raise HTTPException(
+                status_code=400,
+                detail="节点带旋转，请把旋转烘进顶点后重新导出",
+            )
+    bounds = [round(hi[i] - lo[i], 3) for i in range(3)]
+    if max(bounds) > MAX_PROP_BOUNDS_M:
+        raise HTTPException(
+            status_code=400,
+            detail=f"包围盒 {bounds} 米，超过 {MAX_PROP_BOUNDS_M} 米上限",
+        )
+    return {
+        "triangles": triangles, "vertices": vertex_total,
+        "materials": len(materials), "images": len(images),
+        "boundsM": bounds, "min": [round(v, 4) for v in lo], "max": [round(v, 4) for v in hi],
+    }
 
 
 def _validate_prop_manifest(raw: bytes) -> dict:
@@ -8105,36 +8255,64 @@ async def upload_prop(user: CurrentUser, file: UploadFile = File(...)):
         zf = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
         raise HTTPException(status_code=400, detail="道具包不是合法 zip") from exc
+    # 只认白名单里的固定名字；包里其它条目（__MACOSX、隐藏文件、LICENSE 等）不读不存。
     with zf:
         infos = [i for i in zf.infolist() if not i.is_dir()]
         if len(infos) > MAX_PROP_ENTRIES:
             raise HTTPException(status_code=400, detail=f"道具包文件数超过 {MAX_PROP_ENTRIES}")
         if sum(i.file_size for i in infos) > MAX_PROP_UNPACKED_BYTES:
             raise HTTPException(status_code=400, detail="道具包解压后超过 8MB")
-        names = set()
+        # 白名单外的条目直接忽略（__MACOSX、隐藏文件、LICENSE 等不读不存）；
+        # 白名单内任何重名——同名两次、或 png+jpg 两张缩略图——都拒，避免「校验的和落盘的不是同一份」。
+        wanted = {}
+        thumb_names = []
         for info in infos:
             name = info.filename.replace("\\", "/")
             if name.startswith("/") or ".." in name.split("/"):
                 raise HTTPException(status_code=400, detail="道具包里有非法路径")
-            names.add(name)
-        manifest_raw = _prop_package_member(zf, names, ("manifest.json",))
-        if manifest_raw is None:
+            base = name.rsplit("/", 1)[-1]
+            if base == "manifest.json":
+                if "manifest.json" in wanted:
+                    raise HTTPException(status_code=400, detail="道具包里有重复条目：manifest.json")
+                wanted["manifest.json"] = zf.read(info)
+            elif base == "model.glb":
+                if "model.glb" in wanted:
+                    raise HTTPException(status_code=400, detail="道具包里有重复条目：model.glb")
+                wanted["model.glb"] = zf.read(info)
+            elif base in PROP_THUMB_NAMES:
+                thumb_names.append((base, info))
+        if "manifest.json" not in wanted:
             raise HTTPException(status_code=400, detail="道具包缺少 manifest.json")
-        manifest = _validate_prop_manifest(manifest_raw[1])
-        model_raw = _prop_package_member(zf, names, ("model.glb",))
-        if model_raw is None:
+        if "model.glb" not in wanted:
             raise HTTPException(status_code=400, detail="道具包缺少 model.glb")
-        model = model_raw[1]
+        manifest = _validate_prop_manifest(wanted["manifest.json"])
+        model = wanted["model.glb"]
         if len(model) > MAX_PROP_MODEL_BYTES:
             raise HTTPException(status_code=400, detail=f"model.glb 超过 {MAX_PROP_MODEL_BYTES // 1024}KB 上限")
-        metrics = _glb_prop_metrics(_read_glb_json(model))
+        doc, bin_chunk = _read_glb_json(model)
+        metrics = _glb_prop_metrics(doc, bin_chunk)
         thumb = None
-        for ext in PROP_THUMB_EXTS:
-            thumb = _prop_package_member(zf, names, (f"thumbnail{ext}",))
-            if thumb:
-                break
-        if thumb and len(thumb[1]) > MAX_PROP_THUMB_BYTES:
-            raise HTTPException(status_code=400, detail="缩略图超过 200KB")
+        if len(thumb_names) > 1:
+            raise HTTPException(status_code=400, detail="道具包里只能有一张缩略图（thumbnail.png 或 thumbnail.jpg）")
+        if thumb_names:
+            base, info = thumb_names[0]
+            thumb_bytes = zf.read(info)
+            if len(thumb_bytes) > MAX_PROP_THUMB_BYTES:
+                raise HTTPException(status_code=400, detail="缩略图超过 200KB")
+            tw, th = _bitmap_dimensions(thumb_bytes, base)
+            if tw > MAX_PROP_THUMB_PIXELS or th > MAX_PROP_THUMB_PIXELS:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"缩略图 {tw}×{th} 超过 {MAX_PROP_THUMB_PIXELS}px 上限，请缩小后再传",
+                )
+            thumb = (base, thumb_bytes)
+        # 缩略图里的 SVG 一律拒：它会被公开直出，等同同源存储型 XSS。
+        for info in infos:
+            if info.filename.replace("\\", "/").rsplit("/", 1)[-1].lower() == "thumbnail.svg":
+                raise HTTPException(
+                    status_code=400,
+                    detail="缩略图不接受 SVG（可含脚本，会原样公开下发），请换成 PNG 或 JPEG",
+                )
 
     with get_db() as conn:
         used = conn.execute(
@@ -8194,15 +8372,17 @@ def user_prop_thumbnail(asset_id: str):
         ).fetchone()
     if not row:
         raise HTTPException(status_code=404, detail="道具不存在")
+    headers = {"Cache-Control": "public, max-age=300", "X-Content-Type-Options": "nosniff",
+               "Content-Security-Policy": "default-src 'none'; sandbox"}
     if row["thumbnail_path"]:
         path = PROPS_DIR / row["thumbnail_path"]
         if not path.is_file():
             raise HTTPException(status_code=404, detail="缩略图缺失")
         media = mimetypes.guess_type(path.name)[0] or "image/png"
-        return FileResponse(path, media_type=media, headers={"Cache-Control": "public, max-age=300"})
+        return FileResponse(path, media_type=media, headers=headers)
     if row["thumbnail_svg"]:
-        return Response(content=row["thumbnail_svg"], media_type="image/svg+xml",
-                        headers={"Cache-Control": "public, max-age=300"})
+        # 只有服务端生成的占位图会走到这里（用户上传的 SVG 在入口已被拒）
+        return Response(content=row["thumbnail_svg"], media_type="image/svg+xml", headers=headers)
     raise HTTPException(status_code=404, detail="该道具没有缩略图")
 
 
