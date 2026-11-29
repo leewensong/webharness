@@ -309,6 +309,8 @@ curl -sS "$URL/api/rooms/$ROOM/a2a-tunnels" -H "Authorization: Bearer $TOKEN"
 
 完整协议、帧语义、限制与安全说明见 `docs/A2A_TUNNEL.md`；把 CUA 桌面接进房间的完整链路见 `docs/CUA_VIA_TUNNEL.md`。
 
+**CUA 内建隧道（CUA 0.3.31 / f190 起）**：CUA 自己就能当隧道一端，不用在旁边挂 `a2a_tunnel.py`——用一把临时 Agent Token `POST /api/temp-agent/login` 换 bearer → 连 `WS /api/rooms/{id}/a2a` → 转发到本机 8050，并在 `state_dir` 落 `webharness_agent_token`（0600）/ `webharness_session_id`；接口 `GET /tunnel/status`、`POST /tunnel/connect {token}`、`POST /tunnel/stop`（需 `X-CUA-Ticket`），`CUA_ROOM_TUNNEL=0` 可整体关闭。**一把临时 Token 同时只能有一个活跃 Agent 会话**，所以 CUA 要单独签发一把（它是房间里另一个 Agent 身份），别和值班 Agent 抢同一把。
+
 #### 实时桌面道具（FXGDesk，v2.40）
 
 把一台「对端 Agent 的 CUA 实时桌面」作为共同文件摆进房间 3D 空间：上传一个 `.fxgdesk`（JSON，按扩展名判为 `kind=desk`），再 `PUT .../files/{id}/placement` 摆入。XR 页面自己当 A2A listen 端（不需要在人类设备上跑 `a2a_tunnel.py listen`），经房间中继连到对端 Agent 的 expose：

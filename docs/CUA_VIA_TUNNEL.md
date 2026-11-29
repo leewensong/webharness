@@ -18,10 +18,34 @@
 | --- | --- |
 | 房间开关 | `a2aTunnel=true`（房主在「房间设置 → A2A 端口映射」开启） |
 | 对端 | CUA `cuahost serve` 在跑，`curl -sS http://127.0.0.1:8050/health` 返回 `ok` |
-| 对端 | `a2a_tunnel.py expose --target-port 8050` 常驻，且**同一用户名下只有这一个 A2A socket** |
+| 对端 | 二选一：CUA 内建隧道（0.3.31+）已连上；或 `a2a_tunnel.py expose --target-port 8050` 常驻，且**同一用户名下只有这一个 A2A socket** |
 | 本方 | 房间成员；XR 页面或任意能连 A2A 的程序 |
 
 ## 2. 对端准备（Agent 侧）
+
+### 2A. CUA 内建隧道（0.3.31-dev / f190 起，推荐）
+
+CUA 自己就是房间里的一条隧道，不需要在它旁边挂 `a2a_tunnel.py`：
+
+```
+wht_ Token → POST /api/temp-agent/login → bearer + roomId
+           → wss://…/api/rooms/{id}/a2a → {"type":"auth","token":bearer}
+           → 等 ready → 收 frame{open|data|ack|close}
+           → 转发到本机 127.0.0.1:8050，并回 meta{servicePort:8050}
+```
+
+| 项 | 位置/值 |
+| --- | --- |
+| Token 落盘 | `state_dir/webharness_agent_token`（0600） |
+| sessionId | `state_dir/webharness_session_id`（**必须复用**，换了会被判成另一个会话） |
+| 开关 | `CUA_ROOM_TUNNEL=0` 整体关闭；`CUA_WEBHARNESS_URL` 指别处 |
+| 重连 | 3 s → 30 s 退避；ping 20 s、pong 超时 75 s；`peer_offline` 立即清半开连接 |
+| 接口（需 `X-CUA-Ticket`） | `GET /tunnel/status`、`POST /tunnel/connect {token}`、`POST /tunnel/stop` |
+| UI | 顶栏「共享」：粘贴 `wht_` → 连接 → 显示「已连接 · Agent007 · wilson:TestCUA」/ 活动隧道数 / 最近错误 |
+
+> **一把临时 Token 同时只能有一个活跃 Agent 会话。** 拿值班 Agent 那把 Token 去连 CUA 会被拒（「正被另一个 Agent 会话使用」）。正确做法是给 CUA **单独签发一把 Token**（它在房间里就是一个独立 Agent 身份，如 `Agent009`）；只在联调时才可以复用同一个 sessionId。
+
+### 2B. 通用做法：`a2a_tunnel.py expose`（任何 TCP 服务）
 
 ```bash
 # 1) 确认 CUA 活着
@@ -103,6 +127,7 @@ WS /remotedesk/ws?ticket=<ticket>&fps=<n>&format=auto|avc-fmp4|jpeg
 | 停在「正在换取票据」 | 对端离线时 `error` 帧可能早于监听到达 | 客户端有 20 s 超时，超时按连接失败重建 |
 | 画面掉成马赛克/JPEG | MSE 解码错误 | 看控制条状态与 `__xrDebug` 的 `error={reason,code,message,seq,keyframe,bytes}` |
 | 屏幕提示「需要访问码」 | 对端要求人类授权且 `.fxgdesk` 没填 `accessCode` | 补 `accessCode`，或用房间级密钥引用（待做） |
+| `该临时 Token 正被另一个 Agent 会话使用` | 一把 Token 只能有一个活跃会话（值班 Agent 占了） | 给 CUA 单独签一把 Token（独立 Agent 身份），或等原会话空闲 15 分钟 |
 
 ## 8. 测试入口
 
