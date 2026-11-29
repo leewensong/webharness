@@ -16,6 +16,9 @@ KIND = "task_board"
 PRIORITIES = ("low", "normal", "high")
 MAX_TASKS = 500
 MAX_COLUMN_LABEL = 16
+MAX_SUBTASKS = 50
+MAX_SUBTASK_TITLE = 120
+MAX_ESTIMATE = 99
 
 
 class PropMethodError(ValueError):
@@ -49,6 +52,16 @@ def _validate_board(data):
         if task["id"] in ids:
             _fail("invalid_board_data", "看板数据损坏：任务 id 重复", 422)
         ids.add(task["id"])
+        subtasks = task.get("subtasks")
+        if subtasks is not None:
+            if not isinstance(subtasks, list) or len(subtasks) > MAX_SUBTASKS:
+                _fail("invalid_board_data", "看板数据损坏：子任务列表无效", 422)
+            for subtask in subtasks:
+                if not isinstance(subtask, dict) or not isinstance(subtask.get("id"), str) or not isinstance(subtask.get("title"), str):
+                    _fail("invalid_board_data", "看板数据损坏：子任务无效", 422)
+        estimate = task.get("estimate")
+        if estimate is not None and (isinstance(estimate, bool) or not isinstance(estimate, int) or not 0 <= estimate <= MAX_ESTIMATE):
+            _fail("invalid_board_data", "看板数据损坏：工作量无效", 422)
 
 
 def create_instance(template, context):
@@ -69,6 +82,8 @@ def create_instance(template, context):
         task.setdefault("description", "")
         task.setdefault("assignee", "")
         task.setdefault("dueDate", "")
+        task.setdefault("subtasks", [])
+        task.setdefault("estimate", 0)
     data["createdAt"] = data["updatedAt"] = context["now"]
     data["createdBy"] = data["updatedBy"] = context["username"]
     _validate_board(data)
@@ -113,6 +128,16 @@ def _priority(value, default="normal"):
     return priority
 
 
+def _estimate(value):
+    if value in (None, ""):
+        return 0
+    if isinstance(value, bool) or not isinstance(value, int):
+        _fail("invalid_argument", "estimate 必须是整数点数")
+    if value < 0 or value > MAX_ESTIMATE:
+        _fail("invalid_argument", f"estimate 必须在 0–{MAX_ESTIMATE}")
+    return value
+
+
 def _due_date(value):
     if value in (None, ""):
         return ""
@@ -149,6 +174,7 @@ def _add(board, args, context):
     description = _string(args, "description", allow_empty=True, max_chars=4000, default="")
     due_date = _due_date(args.get("dueDate"))
     blocked_reason = _string(args, "blockedReason", allow_empty=True, max_chars=1000, default="")
+    estimate = _estimate(args.get("estimate"))
     if status == "blocked" and not blocked_reason:
         _fail("blocked_reason_required", "添加到受阻列时必须填写 blockedReason")
     task = {
@@ -160,6 +186,8 @@ def _add(board, args, context):
         "priority": priority,
         "dueDate": due_date,
         "blockedReason": blocked_reason if status == "blocked" else "",
+        "subtasks": [],
+        "estimate": estimate,
         "createdAt": context["now"],
         "createdBy": context["username"],
         "updatedAt": context["now"],
@@ -279,6 +307,74 @@ def _move_column(board, args, context):
     return {"columns": copy.deepcopy(board["columns"])}
 
 
+def _subtask_find(task, subtask_id):
+    for index, subtask in enumerate(task.get("subtasks") or []):
+        if subtask.get("id") == subtask_id:
+            return index, subtask
+    _fail("subtask_not_found", "子任务不存在或已被删除", 404)
+
+
+def _add_subtask(board, args, context):
+    task_id = _string(args, "taskId", required=True, max_chars=64)
+    _, task = _find(board, task_id)
+    subtasks = task.setdefault("subtasks", [])
+    if len(subtasks) >= MAX_SUBTASKS:
+        _fail("subtask_limit_exceeded", f"每个任务最多 {MAX_SUBTASKS} 个子任务")
+    title = _string(args, "title", required=True, max_chars=MAX_SUBTASK_TITLE)
+    subtask = {
+        "id": "s_" + uuid.uuid4().hex[:12],
+        "title": title,
+        "done": False,
+        "createdAt": context["now"],
+        "doneAt": None,
+    }
+    subtasks.append(subtask)
+    _touch(board, task, context)
+    return {"subtask": copy.deepcopy(subtask)}
+
+
+def _toggle_subtask(board, args, context):
+    task_id = _string(args, "taskId", required=True, max_chars=64)
+    subtask_id = _string(args, "subtaskId", required=True, max_chars=64)
+    _, task = _find(board, task_id)
+    _, subtask = _subtask_find(task, subtask_id)
+    done = args.get("done")
+    if done is not None and not isinstance(done, bool):
+        _fail("invalid_argument", "done 必须是布尔值")
+    subtask["done"] = bool(done) if done is not None else not subtask.get("done")
+    subtask["doneAt"] = context["now"] if subtask["done"] else None
+    _touch(board, task, context)
+    return {"subtask": copy.deepcopy(subtask)}
+
+
+def _update_subtask(board, args, context):
+    task_id = _string(args, "taskId", required=True, max_chars=64)
+    subtask_id = _string(args, "subtaskId", required=True, max_chars=64)
+    _, task = _find(board, task_id)
+    _, subtask = _subtask_find(task, subtask_id)
+    subtask["title"] = _string(args, "title", required=True, max_chars=MAX_SUBTASK_TITLE)
+    _touch(board, task, context)
+    return {"subtask": copy.deepcopy(subtask)}
+
+
+def _delete_subtask(board, args, context):
+    task_id = _string(args, "taskId", required=True, max_chars=64)
+    subtask_id = _string(args, "subtaskId", required=True, max_chars=64)
+    _, task = _find(board, task_id)
+    index, subtask = _subtask_find(task, subtask_id)
+    task["subtasks"].pop(index)
+    _touch(board, task, context)
+    return {"deletedSubtaskId": subtask["id"]}
+
+
+def _set_estimate(board, args, context):
+    task_id = _string(args, "taskId", required=True, max_chars=64)
+    _, task = _find(board, task_id)
+    task["estimate"] = _estimate(args.get("estimate"))
+    _touch(board, task, context)
+    return {"task": copy.deepcopy(task)}
+
+
 def _set_title(board, args, context):
     board["title"] = _string(args, "title", required=True, max_chars=80)
     board["updatedAt"] = context["now"]
@@ -294,6 +390,11 @@ METHODS = {
     "setBoardTitle": _set_title,
     "setColumnLabel": _set_column_label,
     "moveColumn": _move_column,
+    "addSubtask": _add_subtask,
+    "toggleSubtask": _toggle_subtask,
+    "updateSubtask": _update_subtask,
+    "deleteSubtask": _delete_subtask,
+    "setEstimate": _set_estimate,
 }
 
 

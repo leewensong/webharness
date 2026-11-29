@@ -2,10 +2,10 @@
   "packageFormat": "webharness.prop/2",
   "assetId": "task-board",
   "name": "任务看板",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "kind": "task_board",
   "runtime": "trusted-methods-v1",
-  "description": "六列房间任务看板：待办、已分配、进行中、受阻、待审核、完成。",
+  "description": "六列房间任务看板：待办、已分配、进行中、受阻、待审核、完成。卡片支持子任务勾选与工作量估点。",
   "entries": {
     "data": "data.json",
     "methods": "methods.py",
@@ -53,6 +53,31 @@
       "name": "moveColumn",
       "access": "write",
       "description": "调整列顺序"
+    },
+    {
+      "name": "addSubtask",
+      "access": "write",
+      "description": "新增子任务"
+    },
+    {
+      "name": "toggleSubtask",
+      "access": "write",
+      "description": "勾选/取消子任务"
+    },
+    {
+      "name": "updateSubtask",
+      "access": "write",
+      "description": "改子任务标题"
+    },
+    {
+      "name": "deleteSubtask",
+      "access": "write",
+      "description": "删除子任务"
+    },
+    {
+      "name": "setEstimate",
+      "access": "write",
+      "description": "设置工作量点数"
     }
   ],
   "limits": {

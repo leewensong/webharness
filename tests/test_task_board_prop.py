@@ -75,6 +75,7 @@ class TaskBoardApiTests(unittest.TestCase):
         self.assertEqual({action["name"] for action in asset["actions"]}, {
             "addTask", "updateTask", "moveTask", "deleteTask", "setBoardTitle",
             "setColumnLabel", "moveColumn",
+            "addSubtask", "toggleSubtask", "updateSubtask", "deleteSubtask", "setEstimate",
         })
         renderer = self.client.get(asset["rendererUrl"])
         self.assertEqual(renderer.status_code, 200, renderer.text)
@@ -238,6 +239,72 @@ class TaskBoardMethodTests(unittest.TestCase):
         with self.assertRaises(methods.PropMethodError) as caught:
             methods.invoke(broken, "addTask", {"title": "x"}, self.context)
         self.assertEqual(caught.exception.code, "invalid_board_data")
+
+    def test_subtasks_and_estimate(self):
+        task = self.call("addTask", {"title": "带子任务", "estimate": 5})["task"]
+        self.assertEqual(task["estimate"], 5)
+        self.assertEqual(task["subtasks"], [])
+        self.call("addSubtask", {"taskId": task["id"], "title": "拆第一步"})
+        second = self.call("addSubtask", {"taskId": task["id"], "title": "拆第二步"})["subtask"]
+        self.assertTrue(second["id"].startswith("s_"))
+        self.assertFalse(second["done"])
+        self.assertEqual([item["title"] for item in self.board["tasks"][0]["subtasks"]], ["拆第一步", "拆第二步"])
+
+        toggled = self.call("toggleSubtask", {"taskId": task["id"], "subtaskId": second["id"], "done": True})["subtask"]
+        self.assertTrue(toggled["done"])
+        self.assertEqual(toggled["doneAt"], self.context["now"])
+        again = self.call("toggleSubtask", {"taskId": task["id"], "subtaskId": second["id"]})["subtask"]
+        self.assertFalse(again["done"])
+        self.assertIsNone(again["doneAt"])
+
+        renamed = self.call("updateSubtask", {"taskId": task["id"], "subtaskId": second["id"], "title": "改过的第二步"})
+        self.assertEqual(renamed["subtask"]["title"], "改过的第二步")
+        deleted = self.call("deleteSubtask", {"taskId": task["id"], "subtaskId": second["id"]})
+        self.assertEqual(deleted["deletedSubtaskId"], second["id"])
+        self.assertEqual(len(self.board["tasks"][0]["subtasks"]), 1)
+
+        self.assertEqual(self.call("setEstimate", {"taskId": task["id"], "estimate": 8})["task"]["estimate"], 8)
+        self.assertEqual(self.call("setEstimate", {"taskId": task["id"], "estimate": 0})["task"]["estimate"], 0)
+
+        with self.assertRaises(methods.PropMethodError) as caught:
+            self.call("toggleSubtask", {"taskId": task["id"], "subtaskId": "s_missing"})
+        self.assertEqual(caught.exception.code, "subtask_not_found")
+        with self.assertRaises(methods.PropMethodError) as caught:
+            self.call("setEstimate", {"taskId": task["id"], "estimate": 100})
+        self.assertEqual(caught.exception.code, "invalid_argument")
+        with self.assertRaises(methods.PropMethodError) as caught:
+            self.call("addSubtask", {"taskId": task["id"], "title": "x" * methods.MAX_SUBTASK_TITLE + "x"})
+        self.assertEqual(caught.exception.code, "argument_too_long")
+
+        self.board["tasks"][0]["subtasks"] = [
+            {"id": f"s_{index}", "title": "满", "done": False} for index in range(methods.MAX_SUBTASKS)
+        ]
+        with self.assertRaises(methods.PropMethodError) as caught:
+            self.call("addSubtask", {"taskId": task["id"], "title": "再塞"})
+        self.assertEqual(caught.exception.code, "subtask_limit_exceeded")
+
+    def test_board_data_validates_subtasks_and_estimate(self):
+        task = self.call("addTask", {"title": "校验"})["task"]
+        bad = copy.deepcopy(self.board)
+        bad["tasks"][0]["subtasks"] = "不是列表"
+        with self.assertRaises(methods.PropMethodError) as caught:
+            methods.invoke(copy.deepcopy(bad), "addSubtask", {"taskId": task["id"], "title": "x"}, self.context)
+        self.assertEqual(caught.exception.code, "invalid_board_data")
+        bad = copy.deepcopy(self.board)
+        bad["tasks"][0]["subtasks"] = [{"id": "s_1", "title": 3}]
+        with self.assertRaises(methods.PropMethodError) as caught:
+            methods.invoke(bad, "setEstimate", {"taskId": task["id"], "estimate": 1}, self.context)
+        self.assertEqual(caught.exception.code, "invalid_board_data")
+        bad = copy.deepcopy(self.board)
+        bad["tasks"][0]["estimate"] = -1
+        with self.assertRaises(methods.PropMethodError) as caught:
+            methods.invoke(bad, "addTask", {"title": "x"}, self.context)
+        self.assertEqual(caught.exception.code, "invalid_board_data")
+        # 老看板（没有 subtasks/estimate 字段）仍可写，create_instance 会补默认值
+        legacy = copy.deepcopy(self.board)
+        legacy["tasks"][0].pop("subtasks", None)
+        legacy["tasks"][0].pop("estimate", None)
+        methods.invoke(legacy, "addTask", {"title": "老板也能加"}, self.context)
 
     def test_xr_pick_is_synchronous_boolean(self):
         """XR pick 必须是同步布尔：async 返回的 Promise 恒为真，会吞掉所有点击，

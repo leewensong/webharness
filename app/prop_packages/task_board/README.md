@@ -72,6 +72,21 @@ Content-Type: application/json
 {"method":"setBoardTitle","args":{"title":"WebHarness 开发看板"}}
 ```
 
+### 子任务与工作量
+
+```json
+{"method":"addSubtask","args":{"taskId":"t_…","title":"补 2D 对话框"}}
+{"method":"toggleSubtask","args":{"taskId":"t_…","subtaskId":"s_…","done":true}}
+{"method":"updateSubtask","args":{"taskId":"t_…","subtaskId":"s_…","title":"新标题"}}
+{"method":"deleteSubtask","args":{"taskId":"t_…","subtaskId":"s_…"}}
+{"method":"setEstimate","args":{"taskId":"t_…","estimate":5}}
+```
+
+- 每个任务最多 50 个子任务，子任务标题 ≤ 120 字；`done` 省略即取反，勾选时写 `doneAt`。
+- `estimate` 是整数点数 0–99，0 表示未估；`addTask` 也可直接带 `estimate`。
+- 卡片按 `已完成/总数` 显示进度，有估点时显示 `N 点`；到全部完成时进度标绿。
+- 子任务不是独立任务，不参与列状态机：任务卡整体换列，子任务只影响进度。
+
 ## 包文件
 
 - `manifest.json`：入口、方法、能力和限制。

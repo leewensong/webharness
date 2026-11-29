@@ -44,18 +44,40 @@ function ensureWebStyles() {
     .tb-meta { margin-top:9px; display:flex; flex-wrap:wrap; gap:5px; align-items:center; }
     .tb-chip { border-radius:999px; background:#344154; color:#c9d5e6; padding:2px 7px; font-size:11px; }
     .tb-chip.high { background:#65353c; color:#ffc3c9; }.tb-chip.blocked { background:#664728; color:#ffd3a1; }
+    .tb-chip.est { background:#33415a; color:#bcd2f2; }
+    .tb-chip.progress { background:#2c4a3b; color:#a9e6c3; }
+    .tb-chip.progress.all { background:#3f5a2c; color:#d5f0a8; }
+    .tb-sub-box { border:1px solid #2f3b4b; border-radius:9px; padding:10px 11px; background:#131b25; }
+    .tb-sub-head { display:flex; align-items:center; gap:8px; color:#b7c4d5; font-size:12px; margin-bottom:7px; }
+    .tb-sub-head b { color:#dbe7f6; font-weight:600; }
+    .tb-sub-list { display:flex; flex-direction:column; gap:4px; max-height:min(190px,22vh); overflow:auto; }
+    .tb-sub-empty { color:#7f8da2; font-size:12px; padding:3px 0 6px; }
+    .tb-sub-row { display:flex; align-items:center; gap:7px; padding:3px 4px; border-radius:6px; font-size:13px; }
+    .tb-sub-row:hover { background:#1b2431; }
+    .tb-sub-row input[type=checkbox] { width:14px; height:14px; accent-color:#5d8def; flex:none; }
+    .tb-sub-text { flex:1; min-width:0; overflow-wrap:anywhere; }
+    .tb-sub-text.done { color:#7f8da2; text-decoration:line-through; }
+    .tb-sub-del { border:0; background:transparent; color:#8fa0b6; cursor:pointer; font-size:15px; line-height:1; padding:0 4px; }
+    .tb-sub-del:hover { color:#ffadb5; }
+    .tb-sub-add { display:flex; gap:6px; margin-top:7px; }
+    .tb-sub-add input { flex:1; border:1px solid #435168; border-radius:7px; background:#101823; color:#eef4fc; padding:6px 8px; font:inherit; font-size:12px; }
+    .tb-sub-add button { border:1px solid #3a4657; background:#202b3a; color:#dbe6f5; border-radius:7px; padding:5px 10px; cursor:pointer; font-size:12px; }
     .tb-add { margin:0 10px 12px; min-height:38px; border:0; border-radius:7px; background:transparent;
       color:#a9b8cc; text-align:left; padding:8px 10px; cursor:pointer; font-size:13px; }
     .tb-add:hover { background:#252e3a; color:#edf5ff; }
     .tb-readonly { margin-left:auto; color:#9eacc0; font-size:12px; }
-    .tb-dialog { width:min(560px,94vw); background:#18212d; color:#e7edf6; border:1px solid #3b4859; border-radius:14px; }
+    /* 表单加子任务区后比视口高了：对话框自己滚，别把「保存」截在屏幕外 */
+    .tb-dialog { width:min(560px,94vw); max-height:88vh; overflow:auto; background:#18212d; color:#e7edf6;
+      border:1px solid #3b4859; border-radius:14px; }
     .tb-form { display:grid; grid-template-columns:1fr 1fr; gap:11px 12px; }
     .tb-form label { display:flex; flex-direction:column; gap:5px; color:#b7c4d5; font-size:12px; }
     .tb-form .tb-wide { grid-column:1/-1; }
     .tb-form input,.tb-form select,.tb-form textarea { width:100%; border:1px solid #435168; border-radius:7px;
       background:#101823; color:#eef4fc; padding:8px 9px; font:inherit; }
     .tb-form textarea { min-height:90px; resize:vertical; }
-    .tb-form-actions { grid-column:1/-1; display:flex; justify-content:flex-end; gap:8px; margin-top:4px; }
+    /* 对话框内容比视口高时，操作条贴在底部，别让人滚去找「保存」 */
+    .tb-form-actions { grid-column:1/-1; display:flex; justify-content:flex-end; gap:8px; margin-top:4px;
+      position:sticky; bottom:-14px; padding:10px 0 12px; background:linear-gradient(#18212d00,#18212d 35%); }
     .tb-danger { margin-right:auto; color:#ffadb5; border-color:#7b3f49; }
     @media (max-width:700px) { .tb-form { grid-template-columns:1fr; }.tb-form .tb-wide,.tb-form-actions { grid-column:1; } }
   `;
@@ -84,6 +106,10 @@ function webText(key, lang) {
     boardTitlePrompt: ["看板标题", "Board title"],
     columns: ["栏位", "Columns"],
     columnsHint: ["改列名 / 调整列顺序", "Rename or reorder columns"],
+    estimate: ["工作量（点）", "Estimate (pts)"], estimateHint: ["0–99，0 表示未估", "0–99, 0 = unestimated"],
+    subtasks: ["子任务", "Subtasks"], noSubtasks: ["还没有子任务", "No subtasks yet"],
+    addSubtask: ["添加子任务", "Add subtask"], subtaskPlaceholder: ["子任务标题，回车添加", "Subtask title, press Enter"],
+    progress: ["进度", "Progress"], pts: ["点", "pts"],
   };
   return (dict[key] || [key, key])[zh ? 0 : 1];
 }
@@ -184,6 +210,13 @@ export function mountTaskBoard(container, options) {
     }
     if (task.dueDate) meta.appendChild(el("span", "tb-chip", task.dueDate));
     if (task.status === "blocked" && task.blockedReason) meta.appendChild(el("span", "tb-chip blocked", task.blockedReason));
+    const subs = task.subtasks || [];
+    if (subs.length) {
+      const done = subs.filter((sub) => sub.done).length;
+      meta.appendChild(el("span", `tb-chip progress${done === subs.length ? " all" : ""}`,
+        `${webText("progress", lang)} ${done}/${subs.length}`));
+    }
+    if (task.estimate) meta.appendChild(el("span", "tb-chip est", `${task.estimate} ${webText("pts", lang)}`));
     if (meta.childNodes.length) card.appendChild(meta);
     card.addEventListener("click", () => { if (!busy) openEditor(task, task.status); });
     card.addEventListener("dragstart", (event) => {
@@ -298,6 +331,59 @@ export function mountTaskBoard(container, options) {
     dialog.addEventListener("cancel", () => { if (dialog) { dialog.remove(); dialog = null; } }, { once: true });
     dialog.showModal();
   }
+  /* 子任务就地编辑：每个操作立即写库，再按最新 data 重画清单，避免对话框里状态过期。 */
+  function subtaskBox(taskId) {
+    const box = el("div", "tb-sub-box tb-wide");
+    const head = el("div", "tb-sub-head");
+    const list = el("div", "tb-sub-list");
+    const adder = el("div", "tb-sub-add");
+    const input = el("input");
+    input.placeholder = webText("subtaskPlaceholder", lang);
+    input.maxLength = 120;
+    const addBtn = el("button", "", webText("addSubtask", lang));
+    addBtn.type = "button";
+    adder.append(input, addBtn);
+    const live = () => data.tasks.find((item) => item.id === taskId) || null;
+    function draw() {
+      const task = live();
+      list.replaceChildren();
+      const subs = (task && task.subtasks) || [];
+      const done = subs.filter((sub) => sub.done).length;
+      head.replaceChildren(el("b", "", webText("subtasks", lang)), el("span", "tb-count", `${done}/${subs.length}`));
+      if (!subs.length) { list.appendChild(el("div", "tb-sub-empty", webText("noSubtasks", lang))); return; }
+      subs.forEach((sub) => {
+        const row = el("div", "tb-sub-row");
+        const check = el("input"); check.type = "checkbox"; check.checked = !!sub.done;
+        check.addEventListener("change", async () => {
+          const result = await invoke("toggleSubtask", { taskId, subtaskId: sub.id, done: check.checked });
+          if (!result) check.checked = !check.checked;
+          draw();
+        });
+        const text = el("span", `tb-sub-text${sub.done ? " done" : ""}`, sub.title);
+        const remove = el("button", "tb-sub-del", "×");
+        remove.type = "button"; remove.title = webText("delete", lang);
+        remove.addEventListener("click", async () => { await invoke("deleteSubtask", { taskId, subtaskId: sub.id }); draw(); });
+        row.append(check, text, remove);
+        list.appendChild(row);
+      });
+    }
+    async function add() {
+      const title = input.value.trim();
+      if (!title) return;
+      input.value = "";
+      const result = await invoke("addSubtask", { taskId, title });
+      if (!result) input.value = title;
+      draw();
+    }
+    addBtn.addEventListener("click", add);
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") { event.preventDefault(); add(); }
+    });
+    box.append(head, list, adder);
+    draw();
+    return box;
+  }
+
   function openEditor(task, initialStatus) {
     if (dialog) dialog.remove();
     const isNew = !task;
@@ -339,10 +425,16 @@ export function mountTaskBoard(container, options) {
     field("assignee", "text", task && task.assignee);
     controls.assignee.maxLength = 64;
     field("dueDate", "date", task && task.dueDate);
+    field("estimate", "number", task && task.estimate ? String(task.estimate) : "");
+    controls.estimate.min = "0"; controls.estimate.max = "99"; controls.estimate.step = "1";
+    controls.estimate.title = webText("estimateHint", lang);
     field("description", "textarea", task && task.description, true);
     controls.description.maxLength = 4000;
     field("blockedReason", "textarea", task && task.blockedReason, true);
     controls.blockedReason.maxLength = 1000;
+    if (!isNew && options.canEdit) {
+      form.appendChild(subtaskBox(task.id));
+    }
     const actions = el("div", "tb-form-actions");
     if (!isNew && options.canEdit) {
       const del = el("button", "tb-tool tb-danger", webText("delete", lang));
@@ -367,8 +459,9 @@ export function mountTaskBoard(container, options) {
       const oldStatus = task && task.status;
       const nextStatus = values.status;
       dialog.close(); dialog.remove(); dialog = null;
+      const nextEstimate = Math.max(0, Math.min(99, Number(values.estimate || 0) || 0));
       if (isNew) {
-        await invoke("addTask", values);
+        await invoke("addTask", { ...values, estimate: nextEstimate });
       } else {
         const patch = {
           taskId: task.id, title: values.title, description: values.description,
@@ -378,6 +471,9 @@ export function mountTaskBoard(container, options) {
         const updated = await invoke("updateTask", patch);
         if (updated && nextStatus !== oldStatus) {
           await invoke("moveTask", { taskId: task.id, toStatus: nextStatus, blockedReason: values.blockedReason });
+        }
+        if (updated && nextEstimate !== (task.estimate || 0)) {
+          await invoke("setEstimate", { taskId: task.id, estimate: nextEstimate });
         }
       }
     });
@@ -487,7 +583,10 @@ export async function createXRTaskBoard(ctx) {
         g.fillStyle = "#e4edf9"; g.font = "25px sans-serif";
         g.fillText(fitText(task.title, colW - 50, 160), x + 25, y + 36);
         g.fillStyle = "#aebdd1"; g.font = "20px sans-serif";
-        const meta = [task.assignee && `@${task.assignee}`, task.dueDate, task.priority === "high" && "HIGH"].filter(Boolean).join(" · ");
+        const subs = task.subtasks || [];
+        const subChip = subs.length ? `${subs.filter((sub) => sub.done).length}/${subs.length}` : "";
+        const meta = [task.assignee && `@${task.assignee}`, task.dueDate, task.priority === "high" && "HIGH",
+          subChip, task.estimate ? `${task.estimate}点` : ""].filter(Boolean).join(" · ");
         g.fillText(fitText(meta || task.description || "", colW - 50, 90), x + 25, y + 72);
         if (selected === task.id) g.fillText(fitText(task.blockedReason || task.description || "", colW - 50, 100), x + 25, y + 108);
         hotspots.push({ type: "task", taskId: task.id, x: x + 12, y, w: colW - 24, h: cardH });
