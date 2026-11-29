@@ -25,7 +25,9 @@
 
 解析失败（非 JSON、`peer` 空、`port` 越界）时预览面板直接显示「配置有误」，不会摆出一个空壳。
 
-新建文件：`POST /api/rooms/{room}/files`，`name` 用 `.fxgdesk` 结尾即可（扩展名判 `kind=desk`，按文本类处理，允许 JSON 直写，≤2 MB）。摆入：`PUT .../files/{id}/placement`，同时常驻上限 **3 台**。
+**更简单的方式（v2.40.6）**：文件面板「🧩 系统道具」→ FXGDesk → 选对端 Agent → 「添加到房间」，服务端会校验 peer 是本房间 Agent 并生成文件；等价接口 `POST /api/rooms/{room}/files/from-prop {assetId:"fxgdesk",peer,port,accessCode,title}`，见 [`SYSTEM_PROPS.md`](SYSTEM_PROPS.md)。
+
+手工新建文件：`POST /api/rooms/{room}/files`，`name` 用 `.fxgdesk` 结尾即可（扩展名判 `kind=desk`，按文本类处理，允许 JSON 直写，≤2 MB）。摆入：`PUT .../files/{id}/placement`，同时常驻上限 **3 台**。
 
 ## 2. 屏幕与 parts
 

@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from contextlib import contextmanager
 from pathlib import Path
@@ -890,6 +891,96 @@ def init_db() -> None:
                 ON verify_codes(day_key)
             """
         )
+        # 系统道具目录（v2.40.6）：道具资产 = manifest + 生成模板，房间文件只存对 asset_id 的引用
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS prop_assets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                asset_id TEXT NOT NULL UNIQUE,
+                publisher TEXT NOT NULL DEFAULT 'official',
+                name TEXT NOT NULL,
+                version TEXT NOT NULL DEFAULT '1.0.0',
+                kind TEXT NOT NULL DEFAULT 'desk',
+                description TEXT,
+                thumbnail_svg TEXT,
+                manifest TEXT NOT NULL DEFAULT '{}',
+                template TEXT,
+                file_name TEXT,
+                is_default INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'official',
+                owner_id INTEGER REFERENCES users(id),
+                min_client TEXT,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_prop_assets_status
+                ON prop_assets(status, is_default DESC, id);
+            """
+        )
+        _add_column_if_missing(conn, "room_files", "prop_asset_id", "TEXT")
+        _seed_builtin_props(conn)
+
+
+FXGDESK_THUMBNAIL_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 72">
+<rect x="6" y="8" width="84" height="50" rx="6" fill="#0f172a" stroke="#334155" stroke-width="2"/>
+<rect x="12" y="14" width="72" height="38" rx="3" fill="#1d4ed8" opacity="0.28"/>
+<rect x="12" y="14" width="72" height="38" rx="3" fill="none" stroke="#60a5fa" stroke-width="1.2"/>
+<path d="M20 44 L34 30 L44 38 L58 22 L76 40" fill="none" stroke="#93c5fd" stroke-width="2" stroke-linecap="round"/>
+<rect x="38" y="58" width="20" height="4" rx="2" fill="#475569"/>
+<rect x="30" y="62" width="36" height="4" rx="2" fill="#334155"/>
+</svg>"""
+
+FXGDESK_MANIFEST = {
+    "assetId": "fxgdesk",
+    "name": "FXGDesk",
+    "version": "1.0.0",
+    "kind": "prop",
+    "bounds_m": [1.8, 1.2, 0.9],
+    "pivot": "bottom-center",
+    "textureSlots": [
+        {"name": "screen", "aspect": "16:9", "dynamic": True, "resolution": [1920, 1080]}
+    ],
+    "minClient": "2.40.6",
+}
+
+
+def _seed_builtin_props(conn: sqlite3.Connection) -> None:
+    """种入官方缺省道具。官方行（owner_id 为空）随版本刷新，用户自建行不动。"""
+    manifest = json.dumps(FXGDESK_MANIFEST, ensure_ascii=False)
+    template = json.dumps(
+        {"peer": "", "port": 8050, "accessCode": "", "fps": 24, "title": "云桌面"},
+        ensure_ascii=False,
+    )
+    row = conn.execute("SELECT id, owner_id FROM prop_assets WHERE asset_id = ?", ("fxgdesk",)).fetchone()
+    if row is None:
+        conn.execute(
+            """
+            INSERT INTO prop_assets (asset_id, publisher, name, version, kind, description,
+                                     thumbnail_svg, manifest, template, file_name,
+                                     is_default, status, min_client)
+            VALUES ('fxgdesk', 'official', ?, '1.0.0', 'desk', ?, ?, ?, ?, ?, 1, 'official', '2.40.6')
+            """,
+            (
+                "FXGDesk 实时桌面",
+                "把房间里某个 Agent 的 CUA 桌面变成一台显示器：摆进 3D 后自动经 A2A 隧道串流，接管后可操作对端鼠标键盘。",
+                FXGDESK_THUMBNAIL_SVG,
+                manifest,
+                template,
+                "云桌面.fxgdesk",
+            ),
+        )
+        return
+    if row["owner_id"] is None:
+        conn.execute(
+            """
+            UPDATE prop_assets
+            SET manifest = ?, template = ?, thumbnail_svg = ?, updated_at = datetime('now')
+            WHERE asset_id = 'fxgdesk'
+            """,
+            (manifest, template, FXGDESK_THUMBNAIL_SVG),
+        )
+
 
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"

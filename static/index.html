@@ -424,6 +424,17 @@
     .files-dlg { width: min(640px, 94vw); }
     .files-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
     .file-list { max-height: 52vh; overflow-y: auto; }
+    /* 系统道具目录（v2.40.6）：卡片网格，不把二进制塞进文件列表 */
+    .prop-tabs { display: flex; gap: 6px; margin: 0 0 10px; }
+    .prop-tab.on { background: var(--accent, #2f6fed); color: #fff; border-color: transparent; }
+    .prop-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 10px; max-height: 52vh; overflow-y: auto; }
+    .prop-card { border: 1px solid var(--line); border-radius: 10px; padding: 10px; cursor: pointer; display: flex; flex-direction: column; gap: 6px; background: var(--panel, #fff); transition: border-color .15s, transform .15s; }
+    .prop-card:hover { border-color: #3b82f6; transform: translateY(-1px); }
+    .prop-card img { width: 100%; height: 74px; object-fit: contain; background: #f1f5f9; border-radius: 6px; }
+    .prop-card .pc-name { font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+    .prop-card .pc-desc { font-size: 11.5px; color: var(--muted); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+    .prop-card .pc-meta { font-size: 11px; color: var(--muted); }
+    .prop-card .badge { font-size: 10px; padding: 1px 5px; }
     .file-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
     .file-row:last-child { border-bottom: 0; }
     .file-ico { font-size: 18px; width: 26px; text-align: center; flex-shrink: 0; }
@@ -1364,6 +1375,7 @@
       <span class="hint mono" id="filesCount"></span>
       <span class="badge off hidden" id="filesLockBadge" data-i18n="filesLockedBadge">已锁定</span>
       <span style="flex:1"></span>
+      <button type="button" class="btn small" id="filesPropBtn" onclick="openPropPicker()" data-i18n="filesAddProp">🧩 系统道具</button>
       <button type="button" class="btn small" id="filesUploadBtn" onclick="openFileUpload()" data-i18n="filesUpload">上传文件</button>
       <button type="button" class="btn small" id="filesNewTextBtn" onclick="openFileNewText()" data-i18n="filesNewText">新建文本</button>
     </div>
@@ -1398,6 +1410,39 @@
     <div class="dialog-actions">
       <button type="button" class="btn ghost" onclick="document.getElementById('fileNewTextDlg').close()" data-i18n="cancel">取消</button>
       <button type="button" class="btn" id="ntSubmitBtn" onclick="submitFileNewText()" data-i18n="create">创建</button>
+    </div>
+  </dialog>
+
+  <dialog id="propPickerDlg" class="files-dlg">
+    <h2 style="margin:0 0 6px;font-size:18px" data-i18n="propPickerTitle">🧩 系统道具</h2>
+    <p class="hint" style="margin:0 0 10px" data-i18n="propPickerHint">挑一个道具加到房间；官方道具经评审后全房间可用。</p>
+    <div class="prop-tabs">
+      <button type="button" class="btn ghost small prop-tab on" data-tab="official" onclick="switchPropTab('official')" data-i18n="propTabOfficial">官方</button>
+      <button type="button" class="btn ghost small prop-tab" data-tab="mine" onclick="switchPropTab('mine')" data-i18n="propTabMine">我的</button>
+    </div>
+    <div id="propGrid" class="prop-grid"><div class="hint" data-i18n="loading">加载中…</div></div>
+    <p class="msg-status" id="propStatus"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" onclick="document.getElementById('propPickerDlg').close()" data-i18n="close">关闭</button>
+    </div>
+  </dialog>
+
+  <dialog id="propConfigDlg">
+    <h2 style="margin:0 0 4px;font-size:18px" id="propCfgTitle">FXGDesk</h2>
+    <p class="hint" id="propCfgDesc" style="margin:0 0 10px"></p>
+    <label for="propPeer" data-i18n="propPeerLabel">对端 Agent（房间里带 CUA 的那台）</label>
+    <input id="propPeer" list="propPeerList" maxlength="64" placeholder="Agent005" />
+    <datalist id="propPeerList"></datalist>
+    <label for="propPort" data-i18n="propPortLabel">端口（CUA 缺省 8050）</label>
+    <input id="propPort" type="number" min="1" max="65535" value="8050" />
+    <label for="propCode" data-i18n="propCodeLabel">访问码（对端要求授权时填）</label>
+    <input id="propCode" maxlength="64" autocomplete="off" />
+    <label for="propTitle" data-i18n="propTitleLabel">屏幕标题（可空）</label>
+    <input id="propTitle" maxlength="40" />
+    <p class="msg-status" id="propCfgStatus"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" onclick="document.getElementById('propConfigDlg').close()" data-i18n="cancel">取消</button>
+      <button type="button" class="btn" id="propCfgSubmit" onclick="submitProp()" data-i18n="propAddToRoom">添加到房间</button>
     </div>
   </dialog>
 
@@ -1855,6 +1900,24 @@
         filesUpload: "上传文件",
         filesNewText: "新建文本",
         filesEmpty: "还没有文件。上传一个，或让 Agent 帮你建。",
+        filesAddProp: "🧩 系统道具",
+        propPickerTitle: "🧩 系统道具",
+        propPickerHint: "挑一个道具加到房间；官方道具经评审后全房间可用。",
+        propTabOfficial: "官方",
+        propTabMine: "我的",
+        propDefault: "缺省",
+        propEmpty: "官方目录还是空的。",
+        propMineEmpty: "你还没有自建道具（后续开放作品提交与评审）。",
+        propNoEdit: "你没有编辑房间文件的权限。",
+        propPeerLabel: "对端 Agent（房间里带 CUA 的那台）",
+        propPeerOnline: "在线",
+        propPeerOffline: "离线",
+        propPortLabel: "端口（CUA 缺省 8050）",
+        propCodeLabel: "访问码（对端要求授权时填）",
+        propTitleLabel: "屏幕标题（可空）",
+        propAddToRoom: "添加到房间",
+        propNeedPeer: "先选一个对端 Agent。",
+        propAdded: "已加入房间：{{name}}（可在 3D 里摆入）",
         filesUploadTitle: "上传文件",
         filesNewTextTitle: "新建文本",
         fileNameLabel: "名称",
@@ -2273,6 +2336,24 @@
         filesUpload: "Upload file",
         filesNewText: "New text",
         filesEmpty: "No files yet. Upload one, or ask an Agent to create it.",
+        filesAddProp: "🧩 System props",
+        propPickerTitle: "🧩 System props",
+        propPickerHint: "Pick a prop to add to this room; official props are reviewed for everyone.",
+        propTabOfficial: "Official",
+        propTabMine: "Mine",
+        propDefault: "default",
+        propEmpty: "The official catalog is empty.",
+        propMineEmpty: "You have not published any props yet.",
+        propNoEdit: "You cannot edit this room's files.",
+        propPeerLabel: "Peer Agent (the machine running CUA)",
+        propPeerOnline: "online",
+        propPeerOffline: "offline",
+        propPortLabel: "Port (CUA default 8050)",
+        propCodeLabel: "Access code (if the peer requires one)",
+        propTitleLabel: "Screen title (optional)",
+        propAddToRoom: "Add to room",
+        propNeedPeer: "Pick a peer Agent first.",
+        propAdded: "Added to room: {{name}} (place it in 3D)",
         filesUploadTitle: "Upload file",
         filesNewTextTitle: "New text file",
         fileNameLabel: "Name",
@@ -6324,6 +6405,100 @@
         refreshFiles(true);
       } catch (err) { $("ntStatus").textContent = err.message; }
       $("ntSubmitBtn").disabled = false;
+    }
+
+    /* ---------- 系统道具目录（v2.40.6） ---------- */
+    let propCatalog = { official: [], mine: [] };
+    let propTab = "official";
+    let propPickAsset = null;
+
+    async function openPropPicker() {
+      $("propStatus").textContent = "";
+      $("propGrid").innerHTML = `<div class="hint">${t("loading")}</div>`;
+      $("propPickerDlg").showModal();
+      try {
+        propCatalog = await api("/api/system-props");
+        renderPropGrid();
+      } catch (err) {
+        $("propGrid").innerHTML = "";
+        $("propStatus").textContent = err.message;
+      }
+    }
+
+    function switchPropTab(tab) {
+      propTab = tab;
+      document.querySelectorAll(".prop-tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+      renderPropGrid();
+    }
+
+    function renderPropGrid() {
+      const items = (propCatalog && propCatalog[propTab]) || [];
+      const box = $("propGrid");
+      if (!items.length) {
+        box.innerHTML = `<div class="hint">${t(propTab === "mine" ? "propMineEmpty" : "propEmpty")}</div>`;
+        return;
+      }
+      box.innerHTML = items.map((p) => `
+        <div class="prop-card" data-asset="${escapeHtml(p.assetId)}">
+          <img src="${escapeHtml(p.thumbnailUrl)}" alt="" loading="lazy" onerror="this.style.display='none'">
+          <div class="pc-name">${escapeHtml(p.name)}${p.isDefault ? ` <span class="badge">${t("propDefault")}</span>` : ""}</div>
+          <div class="pc-desc">${escapeHtml(p.description || "")}</div>
+          <div class="pc-meta">v${escapeHtml(p.version)}${p.minClient ? ` · ≥${escapeHtml(p.minClient)}` : ""}</div>
+        </div>`).join("");
+    }
+
+    $("propGrid").addEventListener("click", (e) => {
+      const card = e.target.closest(".prop-card");
+      if (!card) return;
+      const asset = [...(propCatalog.official || []), ...(propCatalog.mine || [])]
+        .find((p) => p.assetId === card.dataset.asset);
+      if (asset) openPropConfig(asset);
+    });
+
+    async function openPropConfig(asset) {
+      if (!filesCanEdit()) { $("propStatus").textContent = t("propNoEdit"); return; }
+      propPickAsset = asset;
+      $("propCfgTitle").textContent = asset.name;
+      $("propCfgDesc").textContent = asset.description || "";
+      $("propPeer").value = "";
+      $("propPort").value = "8050";
+      $("propCode").value = "";
+      $("propTitle").value = "";
+      $("propCfgStatus").textContent = "";
+      $("propConfigDlg").showModal();
+      try {
+        const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/members`);
+        const agents = (data.members || []).filter((m) => m.kind === "agent");
+        $("propPeerList").innerHTML = agents
+          .map((m) => `<option value="${escapeHtml(m.username)}">${m.online ? t("propPeerOnline") : t("propPeerOffline")}</option>`)
+          .join("");
+        if (agents.length === 1) $("propPeer").value = agents[0].username;
+        setTimeout(() => $("propPeer").focus(), 0);
+      } catch (err) { /* 候选拉不到也能手填 */ }
+    }
+
+    async function submitProp() {
+      if (!propPickAsset) return;
+      const peer = $("propPeer").value.trim();
+      if (!peer) { $("propCfgStatus").textContent = t("propNeedPeer"); return; }
+      const body = {
+        assetId: propPickAsset.assetId,
+        peer,
+        port: Number($("propPort").value) || 8050,
+        accessCode: $("propCode").value.trim(),
+        title: $("propTitle").value.trim(),
+      };
+      $("propCfgSubmit").disabled = true;
+      try {
+        const file = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/files/from-prop`, {
+          method: "POST", body: JSON.stringify(body),
+        });
+        $("propConfigDlg").close();
+        $("propPickerDlg").close();
+        voiceToast(tf("propAdded", { name: file.name || body.assetId }));
+        await refreshFiles(true);
+      } catch (err) { $("propCfgStatus").textContent = err.message; }
+      $("propCfgSubmit").disabled = false;
     }
 
     /* 重命名 / 描述 */

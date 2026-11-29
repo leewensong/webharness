@@ -102,7 +102,13 @@ __xrDebug.files()._dbg.desks()   // 每台实时桌面的状态/延迟（desk �
 
 E2E 脚本就是按这个路径取数的：`scripts/e2e_desk_latency.mjs`、`scripts/e2e_xr_desk.mjs`。
 
-## 7. 相关文档
+## 7. 系统道具（v2.40.6）
+
+除了上传文件，房间还能从**系统道具目录**直接取物件：文件面板「＋」区的「🧩 系统道具」→ 选卡片 → 「添加到房间」。
+官方目录现有 **FXGDesk 实时桌面**（生成 `.fxgdesk`，房间文件只存 `propAssetId` 引用）。
+接口与 manifest 契约见 [`SYSTEM_PROPS.md`](SYSTEM_PROPS.md)。
+
+## 8. 相关文档
 
 - [`XR_PROP_PLUGINS.md`](XR_PROP_PLUGINS.md)：插件描述符与输入契约
 - [`FXGDESK_PROP.md`](FXGDESK_PROP.md)：实时桌面道具

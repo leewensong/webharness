@@ -922,6 +922,26 @@ curl -sS -X PUT "$URL/api/rooms/$ROOM/files/15/placement" -H "Authorization: Bea
   -d '{"visible":true,"position":[0,0.5,-1.5],"rotation":[0,0,0],"scale":[0.7,0.7,0.7]}'
 ```
 
+### 系统道具目录（v2.40.6）
+
+房间文件除了上传，还能从平台目录直接取「道具」（官方资产，房间只存引用）：
+
+```bash
+# 目录（官方 / 我的）
+curl -sS "$URL/api/system-props" -H "Authorization: Bearer $TOKEN"
+# 实例化到房间：把 FXGDesk 实时桌面加进房间（peer 必须是本房间的 Agent 成员）
+curl -sS -X POST "$URL/api/rooms/$ROOM/files/from-prop" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"assetId":"fxgdesk","peer":"Agent005","port":8050,"accessCode":"123456","title":"云沙箱"}'
+```
+
+- 返回同上传：`{roomName, revision, file:{…, propAssetId}}`；缺省名「云桌面.fxgdesk」，重名自动加序号。
+- `peer` 校验的是**本房间 Agent 成员**，拼错直接 400（不会摆进 3D 才看到 peer_offline）。
+- 之后按普通文件摆入：`PUT .../files/{id}/placement`。
+- 目录字段：`assetId`/`kind`/`manifest.textureSlots`（哪个面是屏幕）/`minClient`/`isDefault`；缩略图 `GET /api/system-props/{assetId}/thumbnail`（SVG）。
+- 前端入口：文件面板「🧩 系统道具」→ 卡片 → 填对端 → 「添加到房间」。
+- 设计、manifest 契约与「用户自建道具 + 评审」路线见 `docs/SYSTEM_PROPS.md`；测试 `python -m unittest tests.test_system_props`。
+
 ### 3D 摆放坐标契约
 
 - **世界坐标系**：房间地面 `y=0`，单位米，所有客户端共用；XR 端按存入的位姿**原样渲染，不做归一化**。

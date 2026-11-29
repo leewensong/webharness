@@ -1,0 +1,174 @@
+"""系统道具目录（v2.40.6）回归测试：官方目录、实例化成房间文件、权限与校验。"""
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from app import auth, db, main
+
+
+class SystemPropsTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for module, name, value in (
+            (db, "DATA_DIR", root),
+            (db, "DB_PATH", root / "test.db"),
+            (db, "UPLOADS_DIR", root / "uploads"),
+            (db, "FILES_DIR", root / "files"),
+            (db, "LIBRARY_DIR", root / "library"),
+            (main, "UPLOADS_DIR", root / "uploads"),
+            (main, "FILES_DIR", root / "files"),
+            (main, "LIBRARY_DIR", root / "library"),
+            (auth, "SECRET", b"isolated-system-props-test-secret"),
+        ):
+            self.enterContext(patch.object(module, name, value))
+        self.enterContext(patch.dict(os.environ, {"WEBHARNESS_VERIFY_MODE": "off"}))
+        self.client = self.enterContext(TestClient(main.app))
+        with db.get_db() as conn:
+            conn.execute(
+                "INSERT INTO users (id, username, password_hash) VALUES (1, 'owner', ?)",
+                (auth.hash_password("owner-pass"),),
+            )
+            conn.execute(
+                "INSERT INTO users (id, username, kind, owner_id) VALUES (2, 'Agent005', 'agent', 1)"
+            )
+            conn.execute(
+                "INSERT INTO users (id, username, kind, owner_id) VALUES (3, 'outsider', 'agent', NULL)"
+            )
+            conn.execute(
+                "INSERT INTO users (id, username, password_hash) VALUES (4, 'stranger', ?)",
+                (auth.hash_password("stranger-pass"),),
+            )
+        self.owner = self.headers(1, "owner")
+        self.agent = self.headers(2, "Agent005", kind="agent")
+        self.stranger = self.headers(4, "stranger")
+        self.room_id = self.make_room(self.owner, "props-room")
+        self.join(self.agent, self.room_id)
+
+    @staticmethod
+    def headers(user_id, username, kind="human"):
+        return {"Authorization": "Bearer " + auth.create_token(user_id, username, kind, 0)}
+
+    def make_room(self, headers, name):
+        response = self.client.post(
+            "/api/rooms", headers=headers, json={"roomName": name, "visibility": "public"}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        return response.json()["roomId"]
+
+    def join(self, headers, room_id):
+        response = self.client.post("/api/rooms", headers=headers, json={"roomId": room_id})
+        self.assertEqual(response.status_code, 200, response.text)
+
+    # ---------- 目录 ----------
+
+    def test_catalog_ships_fxgdesk_default(self):
+        response = self.client.get("/api/system-props", headers=self.owner)
+        self.assertEqual(response.status_code, 200, response.text)
+        data = response.json()
+        official = {p["assetId"]: p for p in data["official"]}
+        self.assertIn("fxgdesk", official)
+        desk = official["fxgdesk"]
+        self.assertTrue(desk["isDefault"])
+        self.assertEqual(desk["kind"], "desk")
+        self.assertEqual(desk["manifest"]["textureSlots"][0]["name"], "screen")
+        self.assertTrue(desk["manifest"]["textureSlots"][0]["dynamic"])
+        self.assertEqual(desk["thumbnailUrl"], "/api/system-props/fxgdesk/thumbnail")
+
+    def test_thumbnail_is_svg(self):
+        response = self.client.get("/api/system-props/fxgdesk/thumbnail")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("image/svg+xml", response.headers["content-type"])
+        self.assertIn("<svg", response.text)
+
+    # ---------- 实例化 ----------
+
+    def test_from_prop_creates_desk_file(self):
+        response = self.client.post(
+            f"/api/rooms/{self.room_id}/files/from-prop",
+            headers=self.owner,
+            json={"assetId": "fxgdesk", "peer": "Agent005", "port": 8050,
+                  "accessCode": "123456", "title": "云沙箱"},
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        file = response.json()["file"]
+        self.assertEqual(file["kind"], "desk")
+        self.assertEqual(file["propAssetId"], "fxgdesk")
+        self.assertEqual(file["name"], "云桌面.fxgdesk")
+        content = self.client.get(file["contentUrl"], headers=self.owner)
+        self.assertEqual(content.status_code, 200)
+        cfg = content.json()
+        self.assertEqual(cfg["peer"], "Agent005")
+        self.assertEqual(cfg["port"], 8050)
+        self.assertEqual(cfg["accessCode"], "123456")
+        self.assertEqual(cfg["title"], "云沙箱")
+
+    def test_duplicate_name_gets_suffix(self):
+        for _ in range(2):
+            response = self.client.post(
+                f"/api/rooms/{self.room_id}/files/from-prop",
+                headers=self.owner,
+                json={"assetId": "fxgdesk", "peer": "Agent005"},
+            )
+            self.assertEqual(response.status_code, 200, response.text)
+        names = sorted(f["name"] for f in self.client.get(
+            f"/api/rooms/{self.room_id}/files", headers=self.owner).json()["files"])
+        self.assertEqual(names, ["云桌面 2.fxgdesk", "云桌面.fxgdesk"])
+
+    def test_peer_must_be_room_agent(self):
+        missing = self.client.post(
+            f"/api/rooms/{self.room_id}/files/from-prop",
+            headers=self.owner, json={"assetId": "fxgdesk", "peer": "Agent999"},
+        )
+        self.assertEqual(missing.status_code, 400)
+        self.assertIn("不在这个房间", missing.json()["detail"])
+
+        human = self.client.post(
+            f"/api/rooms/{self.room_id}/files/from-prop",
+            headers=self.owner, json={"assetId": "fxgdesk", "peer": "owner"},
+        )
+        self.assertEqual(human.status_code, 400)
+        self.assertIn("必须是 Agent", human.json()["detail"])
+
+    def test_unknown_asset_404(self):
+        response = self.client.post(
+            f"/api/rooms/{self.room_id}/files/from-prop",
+            headers=self.owner, json={"assetId": "nope", "peer": "Agent005"},
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_outsider_cannot_use_catalog_room(self):
+        # 非成员：房间不存在/无权访问
+        response = self.client.post(
+            f"/api/rooms/{self.room_id}/files/from-prop",
+            headers=self.stranger, json={"assetId": "fxgdesk", "peer": "Agent005"},
+        )
+        self.assertIn(response.status_code, (403, 404), response.text)
+
+    def test_locked_room_blocks_instantiation(self):
+        self.client.patch(f"/api/rooms/{self.room_id}", headers=self.owner,
+                          json={"filesLocked": True})
+        response = self.client.post(
+            f"/api/rooms/{self.room_id}/files/from-prop",
+            headers=self.owner, json={"assetId": "fxgdesk", "peer": "Agent005"},
+        )
+        # 房主是治理者，锁房间也放行
+        self.assertEqual(response.status_code, 200, response.text)
+
+        self.client.patch(f"/api/rooms/{self.room_id}", headers=self.owner,
+                          json={"filesLocked": False})
+        self.client.put(f"/api/rooms/{self.room_id}/permissions/Agent005", headers=self.owner,
+                        json={"canEditFiles": False})
+        blocked = self.client.post(
+            f"/api/rooms/{self.room_id}/files/from-prop",
+            headers=self.agent, json={"assetId": "fxgdesk", "peer": "Agent005"},
+        )
+        self.assertEqual(blocked.status_code, 403, blocked.text)
+
+
+if __name__ == "__main__":
+    unittest.main()
