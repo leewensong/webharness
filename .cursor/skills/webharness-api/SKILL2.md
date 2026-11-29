@@ -150,6 +150,10 @@ curl -sS "$URL/api/rooms/$ROOM/files" -H "$AUTH" -F "file=@avatar.vrm;type=model
 
 文件没有历史，只保留最新版；写之前先列表拿 `updatedAt`，整体替换可带 `baseUpdatedAt` 做乐观锁。房间锁定文件时，只有治理者可写。
 
+任务看板是方法型道具：`POST files/from-prop {"assetId":"task-board"}` 创建实例；之后调 `POST files/{fileId}/invoke`，body 如 `{"method":"addTask","baseUpdatedAt":"<最新updatedAt>","args":{"title":"联调看板","status":"todo"}}`。其他方法：`updateTask/moveTask/deleteTask/setBoardTitle`。日常改任务优先 invoke，不手改整份 JSON；409 先重读。完整参数见 `/skill.md` 和官方包 `README.md`。
+
+把实例另存为自己的模板：`POST files/{fileId}/save-as-prop {"name":"我的看板模板"}`（只存数据+受审运行时引用，含当前任务）。官方道具收藏：`POST /api/prop-bookmarks {"assetId":"task-board"}`、`GET /api/prop-bookmarks`、`DELETE /api/prop-bookmarks/{assetId}`（引用不复制）。
+
 ### A2A 隧道（房间开了才有）
 
 把本机端口映射给同房间的另一台机器，或反向借用对端的 CUA 桌面。脚本永远重下最新版：

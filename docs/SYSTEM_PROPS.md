@@ -13,6 +13,35 @@
 
 v2.41 起支持**用户自建 3D 道具**：上传一个 `.prop` 包 → 进入「我的」→ 加进房间成为普通 3D 文件。
 
+## 方法型道具与 UGC 边界（v2.42）
+
+**任务看板**（`assetId=task-board`）是首个包含数据、受审逻辑函数与 2D/XR 渲染函数的官方方法型道具。包位于 `app/prop_packages/task_board/`：`manifest.json`、说明书、`data.json`、`methods.py`、`render.js` 和缩略图。加入房间时，初始数据复制为独立的 `.taskboard` 共同文件；房间之间不共享任务状态。
+
+统一方法入口：
+
+```http
+POST /api/rooms/{room}/files/{fileId}/invoke
+Authorization: Bearer <token>
+Content-Type: application/json
+
+{"method":"addTask","args":{"title":"联调看板","status":"todo"},"baseUpdatedAt":"<最新 updatedAt>"}
+```
+
+服务端根据实例的 `propAssetId` 查受审运行时注册表，再执行包内方法；客户端不能指定模块路径或提交服务端代码。写方法沿用共同文件编辑权、文件锁和归档只读，成功原子落盘并递增 revision，旧 `baseUpdatedAt` 返回 409。普通成员能调用方法，不代表能修改官方代码。
+
+官方目录新增 `pricePoints`（当前全部为 0）、`actions`、`capabilities`、`rendererUrl`、`packageUrl`。源包下载只含官方包，不含任何房间实例数据。
+
+任务看板方法：`addTask` / `updateTask` / `moveTask` / `deleteTask` / `setBoardTitle`；六列为 `todo/assigned/in_progress/blocked/review/done`。完整参数与 Agent 示例见官方包 `README.md`，产品需求见 `.kiro/specs/task-board-prop/`。
+
+## 版本、派生与收藏（v2.42）
+
+- **不可变版本**：`prop_asset_versions` 每行固化 manifest + 模板的 `package_sha256`，同一资产同内容只写一次；房间文件在 `room_files.prop_asset_version_id` 记录入房时的确切版本，所以「换版本全体生效」可追溯到具体版本。
+- **另存为我的道具**：`POST /api/rooms/{room}/files/{fileId}/save-as-prop`，body `{name?, description?}`。只保存**数据模板**（含当前已有任务）与 `runtimeAssetId` 引用，不复制、也不能修改官方代码；资产记录 `sourceAssetId` / `sourceVersionId` / 来源房间与文件。返回体带 `forkedFrom`。派生资产只对作者可见（`status=private`），实例化时仍然是独立 `.taskboard` 共同文件。
+- **官方收藏**：`GET/POST /api/prop-bookmarks`、`DELETE /api/prop-bookmarks/{assetId}`。收藏行只记 `assetId + versionId + pinned`，不复制包；`GET /api/system-props` 额外返回 `bookmarks` 分组，卡片 `bookmarked` 标记。
+- 目录字段新增：`versionId`、`runtimeAssetId`、`sourceAssetId`、`sourceVersionId`、`bookmarked`、`canFork`。
+
+**尚未完成**：任意第三方服务端代码执行、个人版本提交审核上架、派生资产（数据模板）的跨用户上架与授权。现有用户 `.prop` 上传仍是静态模型包，不应把它误认为完整 UGC 运行时。完整权限、派生、收藏和审核路线见 `.kiro/specs/ugc-prop-system/`。
+
 ## 1. 目录长什么样
 
 ```bash

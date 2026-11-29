@@ -1,0 +1,480 @@
+/* WebHarness official task-board prop renderer: 2D DOM + XR Canvas.
+ * Data mutations always go through the package's server-side methods. */
+
+const STATUS_LABELS = {
+  todo: ["待办", "To do"], assigned: ["已分配", "Assigned"],
+  in_progress: ["进行中", "In progress"], blocked: ["受阻", "Blocked"],
+  review: ["待审核", "Review"], done: ["完成", "Done"],
+};
+const STATUS_ORDER = Object.keys(STATUS_LABELS);
+const PRIORITY_LABELS = { low: ["低", "Low"], normal: ["普通", "Normal"], high: ["高", "High"] };
+
+function ensureWebStyles() {
+  if (document.getElementById("wh-task-board-style")) return;
+  const style = document.createElement("style");
+  style.id = "wh-task-board-style";
+  style.textContent = `
+    .preview-dlg.task-board-open { width:min(1500px,98vw); max-width:98vw; }
+    .preview-dlg.task-board-open #pvBody { max-height:72vh; overflow:auto; }
+    .wh-task-board { --tb-bg:#0e1218; --tb-col:#181d25; --tb-card:#222a35; color:#e7edf6;
+      background:var(--tb-bg); border:1px solid #2b3441; border-radius:14px; min-height:420px; overflow:hidden; }
+    .wh-task-board * { box-sizing:border-box; }
+    .tb-toolbar { min-height:60px; padding:14px 18px; display:flex; align-items:center; gap:10px;
+      background:#121924; border-bottom:1px solid #29313e; }
+    .tb-title { margin:0; font-size:20px; font-weight:600; flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+    .tb-tool { border:1px solid #3a4657; background:#202b3a; color:#dbe6f5; border-radius:8px; padding:6px 10px; cursor:pointer; }
+    .tb-tool:disabled,.tb-add:disabled { opacity:.45; cursor:not-allowed; }
+    .tb-error { padding:8px 16px; color:#ffb4b4; background:#401f27; display:none; }
+    .tb-error.show { display:block; }
+    .tb-columns { display:grid; grid-template-columns:repeat(6,minmax(210px,1fr)); min-width:1300px; min-height:355px; }
+    .tb-column { background:var(--tb-col); border-right:1px solid #303743; display:flex; flex-direction:column; min-height:355px; }
+    .tb-column:last-child { border-right:0; }
+    .tb-col-head { height:48px; padding:0 14px; display:flex; align-items:center; gap:9px; border-bottom:1px solid #343b47; }
+    .tb-col-name { font-size:16px; font-weight:500; }
+    .tb-count { color:#9ba9bc; font-size:13px; }
+    .tb-list { padding:10px; display:flex; flex-direction:column; gap:9px; flex:1; min-height:190px; }
+    .tb-list.tb-over { outline:2px solid #5d8def; outline-offset:-3px; }
+    .tb-card { background:var(--tb-card); border:1px solid #344153; border-radius:9px; padding:11px 12px;
+      cursor:pointer; box-shadow:0 2px 5px #0002; overflow:hidden; }
+    .tb-card:hover { border-color:#6787b7; background:#283444; }
+    .tb-card[draggable=true] { cursor:grab; }
+    .tb-card.tb-dragging { opacity:.45; }
+    .tb-card-title { font-size:14px; line-height:1.45; overflow-wrap:anywhere; }
+    .tb-card-desc { margin-top:7px; color:#aebbd0; font-size:12px; line-height:1.45; max-height:51px; overflow:hidden; white-space:pre-wrap; overflow-wrap:anywhere; }
+    .tb-meta { margin-top:9px; display:flex; flex-wrap:wrap; gap:5px; align-items:center; }
+    .tb-chip { border-radius:999px; background:#344154; color:#c9d5e6; padding:2px 7px; font-size:11px; }
+    .tb-chip.high { background:#65353c; color:#ffc3c9; }.tb-chip.blocked { background:#664728; color:#ffd3a1; }
+    .tb-add { margin:0 10px 12px; min-height:38px; border:0; border-radius:7px; background:transparent;
+      color:#a9b8cc; text-align:left; padding:8px 10px; cursor:pointer; font-size:13px; }
+    .tb-add:hover { background:#252e3a; color:#edf5ff; }
+    .tb-readonly { margin-left:auto; color:#9eacc0; font-size:12px; }
+    .tb-dialog { width:min(560px,94vw); background:#18212d; color:#e7edf6; border:1px solid #3b4859; border-radius:14px; }
+    .tb-form { display:grid; grid-template-columns:1fr 1fr; gap:11px 12px; }
+    .tb-form label { display:flex; flex-direction:column; gap:5px; color:#b7c4d5; font-size:12px; }
+    .tb-form .tb-wide { grid-column:1/-1; }
+    .tb-form input,.tb-form select,.tb-form textarea { width:100%; border:1px solid #435168; border-radius:7px;
+      background:#101823; color:#eef4fc; padding:8px 9px; font:inherit; }
+    .tb-form textarea { min-height:90px; resize:vertical; }
+    .tb-form-actions { grid-column:1/-1; display:flex; justify-content:flex-end; gap:8px; margin-top:4px; }
+    .tb-danger { margin-right:auto; color:#ffadb5; border-color:#7b3f49; }
+    @media (max-width:700px) { .tb-form { grid-template-columns:1fr; }.tb-form .tb-wide,.tb-form-actions { grid-column:1; } }
+  `;
+  document.head.appendChild(style);
+}
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function webText(key, lang) {
+  const zh = lang !== "en";
+  const dict = {
+    editTitle: ["修改标题", "Edit title"], refresh: ["刷新", "Refresh"],
+    readonly: ["只读", "Read only"], add: ["添加到", "Add to"],
+    editTask: ["编辑任务", "Edit task"], newTask: ["新增任务", "New task"],
+    title: ["标题", "Title"], status: ["状态", "Status"], assignee: ["负责人", "Assignee"],
+    priority: ["优先级", "Priority"], dueDate: ["截止日期", "Due date"],
+    description: ["描述", "Description"], blockedReason: ["受阻原因", "Blocked reason"],
+    save: ["保存", "Save"], cancel: ["取消", "Cancel"], delete: ["删除", "Delete"],
+    deleteConfirm: ["确定删除这个任务？", "Delete this task?"],
+    reasonPrompt: ["请输入受阻原因", "Enter the blocked reason"],
+    boardTitlePrompt: ["看板标题", "Board title"],
+  };
+  return (dict[key] || [key, key])[zh ? 0 : 1];
+}
+
+export function mountTaskBoard(container, options) {
+  ensureWebStyles();
+  let file = options.file;
+  let data = options.data;
+  let destroyed = false;
+  let busy = false;
+  let dialog = null;
+  const lang = options.lang || "zh";
+  const root = el("section", "wh-task-board");
+  const toolbar = el("div", "tb-toolbar");
+  const title = el("h3", "tb-title", data.title || file.name);
+  const errorBox = el("div", "tb-error");
+  const columns = el("div", "tb-columns");
+  toolbar.appendChild(title);
+  let editTitleBtn;
+  if (options.canEdit) {
+    editTitleBtn = el("button", "tb-tool", webText("editTitle", lang));
+    editTitleBtn.type = "button";
+    editTitleBtn.addEventListener("click", editBoardTitle);
+    toolbar.appendChild(editTitleBtn);
+  } else {
+    toolbar.appendChild(el("span", "tb-readonly", webText("readonly", lang)));
+  }
+  const refreshBtn = el("button", "tb-tool", webText("refresh", lang));
+  refreshBtn.type = "button";
+  refreshBtn.addEventListener("click", refresh);
+  toolbar.appendChild(refreshBtn);
+  root.append(toolbar, errorBox, columns);
+  container.replaceChildren(root);
+
+  function label(status) {
+    const column = (data.columns || []).find((c) => c.id === status);
+    return (column && column.label && column.label[lang]) || STATUS_LABELS[status][lang === "en" ? 1 : 0];
+  }
+  function showError(error) {
+    const detail = error && error.detail;
+    errorBox.textContent = (detail && (detail.message || detail.detail)) || (error && error.message) || String(error || "Error");
+    errorBox.classList.toggle("show", !!error);
+  }
+  function setBusy(value) {
+    busy = value;
+    root.querySelectorAll("button").forEach((button) => { button.disabled = value; });
+  }
+  function render() {
+    title.textContent = data.title || file.name;
+    columns.replaceChildren();
+    for (const status of STATUS_ORDER) {
+      const tasks = data.tasks.filter((task) => task.status === status);
+      const column = el("section", "tb-column");
+      column.dataset.status = status;
+      const head = el("header", "tb-col-head");
+      head.append(el("span", "tb-col-name", label(status)), el("span", "tb-count", String(tasks.length)));
+      const list = el("div", "tb-list");
+      list.dataset.status = status;
+      tasks.forEach((task) => list.appendChild(renderCard(task)));
+      if (options.canEdit) {
+        list.addEventListener("dragover", (event) => { event.preventDefault(); list.classList.add("tb-over"); });
+        list.addEventListener("dragleave", () => list.classList.remove("tb-over"));
+        list.addEventListener("drop", (event) => onDrop(event, list, status));
+      }
+      column.append(head, list);
+      if (options.canEdit) {
+        const add = el("button", "tb-add", `＋ ${webText("add", lang)}${label(status)}`);
+        add.type = "button";
+        add.addEventListener("click", () => openEditor(null, status));
+        column.appendChild(add);
+      }
+      columns.appendChild(column);
+    }
+    setBusy(false);
+  }
+  function renderCard(task) {
+    const card = el("article", "tb-card");
+    card.dataset.taskId = task.id;
+    card.draggable = !!options.canEdit;
+    card.appendChild(el("div", "tb-card-title", task.title));
+    if (task.description) card.appendChild(el("div", "tb-card-desc", task.description));
+    const meta = el("div", "tb-meta");
+    if (task.assignee) meta.appendChild(el("span", "tb-chip", `@${task.assignee}`));
+    if (task.priority && task.priority !== "normal") {
+      meta.appendChild(el("span", `tb-chip ${task.priority}`, (PRIORITY_LABELS[task.priority] || [task.priority])[lang === "en" ? 1 : 0]));
+    }
+    if (task.dueDate) meta.appendChild(el("span", "tb-chip", task.dueDate));
+    if (task.status === "blocked" && task.blockedReason) meta.appendChild(el("span", "tb-chip blocked", task.blockedReason));
+    if (meta.childNodes.length) card.appendChild(meta);
+    card.addEventListener("click", () => { if (!busy) openEditor(task, task.status); });
+    card.addEventListener("dragstart", (event) => {
+      event.dataTransfer.setData("text/plain", task.id);
+      event.dataTransfer.effectAllowed = "move";
+      card.classList.add("tb-dragging");
+    });
+    card.addEventListener("dragend", () => card.classList.remove("tb-dragging"));
+    return card;
+  }
+  async function invoke(method, args) {
+    if (busy || !options.canEdit) return null;
+    setBusy(true);
+    showError(null);
+    try {
+      const payload = await options.invoke(file.id, method, args, file.updatedAt);
+      const currentFile = payload.file || payload;
+      file = { ...file, updatedAt: currentFile.updatedAt, updatedBy: currentFile.updatedBy, size: currentFile.size };
+      await refresh(false);
+      return payload;
+    } catch (error) {
+      showError(error);
+      try { await refresh(false); } catch (_) { /* keep the original method error visible */ }
+      return null;
+    } finally {
+      if (!destroyed) setBusy(false);
+    }
+  }
+  async function refresh(clearError = true) {
+    if (destroyed) return;
+    const next = await options.reload();
+    if (destroyed || !next) return;
+    file = next.file;
+    data = next.data;
+    render();
+    if (clearError) showError(null);
+  }
+  async function editBoardTitle() {
+    const next = window.prompt(webText("boardTitlePrompt", lang), data.title || "");
+    if (next !== null && next.trim() && next.trim() !== data.title) await invoke("setBoardTitle", { title: next.trim() });
+  }
+  async function onDrop(event, list, toStatus) {
+    event.preventDefault();
+    list.classList.remove("tb-over");
+    const taskId = event.dataTransfer.getData("text/plain");
+    const task = data.tasks.find((item) => item.id === taskId);
+    if (!task) return;
+    const cards = [...list.querySelectorAll(".tb-card")];
+    const target = event.target.closest && event.target.closest(".tb-card");
+    let toIndex = target ? cards.indexOf(target) : cards.length;
+    if (task.status === toStatus && toIndex >= 0) {
+      const oldIndex = cards.findIndex((card) => card.dataset.taskId === taskId);
+      if (oldIndex >= 0 && oldIndex < toIndex) toIndex -= 1;
+    }
+    let blockedReason = task.blockedReason || "";
+    if (toStatus === "blocked" && !blockedReason) {
+      blockedReason = window.prompt(webText("reasonPrompt", lang), "") || "";
+      if (!blockedReason.trim()) return;
+    }
+    if (task.status === toStatus && toIndex === cards.findIndex((card) => card.dataset.taskId === taskId)) return;
+    await invoke("moveTask", { taskId, toStatus, toIndex, blockedReason });
+  }
+  function openEditor(task, initialStatus) {
+    if (dialog) dialog.remove();
+    const isNew = !task;
+    dialog = el("dialog", "tb-dialog");
+    const form = el("form", "tb-form");
+    const heading = el("h3", "tb-wide", webText(isNew ? "newTask" : "editTask", lang));
+    form.appendChild(heading);
+    const controls = {};
+    function field(key, type, value, wide = false) {
+      const lab = el("label", wide ? "tb-wide" : "", webText(key, lang));
+      const input = type === "textarea" ? el("textarea") : el("input");
+      if (type !== "textarea") input.type = type;
+      input.value = value || "";
+      input.name = key;
+      input.disabled = !options.canEdit;
+      lab.appendChild(input);
+      form.appendChild(lab);
+      controls[key] = input;
+    }
+    field("title", "text", task && task.title, true);
+    controls.title.required = true;
+    controls.title.maxLength = 160;
+    const statusLabel = el("label", "", webText("status", lang));
+    const status = el("select");
+    STATUS_ORDER.forEach((id) => {
+      const option = el("option", "", label(id)); option.value = id; status.appendChild(option);
+    });
+    status.value = (task && task.status) || initialStatus;
+    status.disabled = !options.canEdit;
+    statusLabel.appendChild(status); form.appendChild(statusLabel); controls.status = status;
+    const priorityLabel = el("label", "", webText("priority", lang));
+    const priority = el("select");
+    Object.entries(PRIORITY_LABELS).forEach(([id, labels]) => {
+      const option = el("option", "", labels[lang === "en" ? 1 : 0]); option.value = id; priority.appendChild(option);
+    });
+    priority.value = (task && task.priority) || "normal";
+    priority.disabled = !options.canEdit;
+    priorityLabel.appendChild(priority); form.appendChild(priorityLabel); controls.priority = priority;
+    field("assignee", "text", task && task.assignee);
+    controls.assignee.maxLength = 64;
+    field("dueDate", "date", task && task.dueDate);
+    field("description", "textarea", task && task.description, true);
+    controls.description.maxLength = 4000;
+    field("blockedReason", "textarea", task && task.blockedReason, true);
+    controls.blockedReason.maxLength = 1000;
+    const actions = el("div", "tb-form-actions");
+    if (!isNew && options.canEdit) {
+      const del = el("button", "tb-tool tb-danger", webText("delete", lang));
+      del.type = "button";
+      del.addEventListener("click", async () => {
+        if (!window.confirm(webText("deleteConfirm", lang))) return;
+        dialog.close(); dialog.remove(); dialog = null;
+        await invoke("deleteTask", { taskId: task.id });
+      });
+      actions.appendChild(del);
+    }
+    const cancel = el("button", "tb-tool", webText("cancel", lang));
+    cancel.type = "button"; cancel.addEventListener("click", () => { dialog.close(); dialog.remove(); dialog = null; });
+    const save = el("button", "tb-tool", webText("save", lang)); save.type = "submit";
+    actions.appendChild(cancel);
+    if (options.canEdit) actions.appendChild(save);
+    form.appendChild(actions);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      if (!options.canEdit) return;
+      const values = Object.fromEntries(Object.entries(controls).map(([key, input]) => [key, input.value]));
+      const oldStatus = task && task.status;
+      const nextStatus = values.status;
+      dialog.close(); dialog.remove(); dialog = null;
+      if (isNew) {
+        await invoke("addTask", values);
+      } else {
+        const patch = {
+          taskId: task.id, title: values.title, description: values.description,
+          assignee: values.assignee, priority: values.priority, dueDate: values.dueDate,
+        };
+        if (oldStatus === "blocked" && nextStatus === "blocked") patch.blockedReason = values.blockedReason;
+        const updated = await invoke("updateTask", patch);
+        if (updated && nextStatus !== oldStatus) {
+          await invoke("moveTask", { taskId: task.id, toStatus: nextStatus, blockedReason: values.blockedReason });
+        }
+      }
+    });
+    dialog.appendChild(form);
+    document.body.appendChild(dialog);
+    dialog.addEventListener("cancel", () => { if (dialog) { dialog.remove(); dialog = null; } }, { once: true });
+    dialog.showModal();
+    controls.title.focus();
+  }
+  render();
+  return {
+    async refresh() { await refresh(); },
+    destroy() {
+      destroyed = true;
+      if (dialog) { dialog.close(); dialog.remove(); dialog = null; }
+      root.remove();
+    },
+  };
+}
+
+export async function previewTaskBoard({ file, fetchText }) {
+  const data = JSON.parse(await fetchText(file.contentUrl));
+  return [`✅ ${data.title || file.name}`, "", ...STATUS_ORDER.map((id) => `${STATUS_LABELS[id][0]} / ${STATUS_LABELS[id][1]}: ${data.tasks.filter((task) => task.status === id).length}`)];
+}
+
+/* XR entry point. THREE is supplied by the host so the package carries no duplicate engine. */
+export async function createXRTaskBoard(ctx) {
+  const THREE = ctx.THREE;
+  const W = 2048, H = 1152, PW = 2.4, PH = 1.35;
+  let disposed = false;
+  let data = { title: ctx.file.name, tasks: [], columns: [] };
+  let selected = null;
+  let form = null;
+  const object = new THREE.Group();
+  const canvas = document.createElement("canvas"); canvas.width = W; canvas.height = H;
+  const g = canvas.getContext("2d");
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  const back = new THREE.Mesh(new THREE.BoxGeometry(PW + .05, PH + .05, .07), new THREE.MeshStandardMaterial({ color: 0x111720, roughness: .82 }));
+  const screen = new THREE.Mesh(new THREE.PlaneGeometry(PW, PH), new THREE.MeshBasicMaterial({ map: texture }));
+  screen.position.z = .041;
+  object.add(back, screen);
+  const box = new THREE.Box3(new THREE.Vector3(-PW / 2, -PH / 2, -.04), new THREE.Vector3(PW / 2, PH / 2, .05));
+  let hotspots = [];
+
+  function fitText(text, maxWidth, maxChars = 90) {
+    const value = String(text || "").slice(0, maxChars);
+    if (g.measureText(value).width <= maxWidth) return value;
+    let out = value;
+    while (out && g.measureText(out + "…").width > maxWidth) out = out.slice(0, -1);
+    return out + "…";
+  }
+  function roundRect(x, y, w, h, r, fill) {
+    g.fillStyle = fill; g.beginPath(); g.roundRect(x, y, w, h, r); g.fill();
+  }
+  function draw() {
+    if (disposed) return;
+    g.fillStyle = "#0e1218"; g.fillRect(0, 0, W, H);
+    g.fillStyle = "#121924"; g.fillRect(0, 0, W, 100);
+    g.fillStyle = "#edf3fb"; g.font = "600 38px sans-serif";
+    g.fillText(fitText(data.title || ctx.file.name, 1350, 80), 38, 63);
+    g.font = "24px sans-serif"; g.fillStyle = "#a7b5c8";
+    g.fillText(`${data.tasks.length} tasks · ${ctx.canEdit && ctx.canEdit() ? "editable" : "read only"}`, 1570, 60);
+    const gap = 12, margin = 24, top = 120, colW = (W - margin * 2 - gap * 5) / 6;
+    hotspots = [];
+    STATUS_ORDER.forEach((status, columnIndex) => {
+      const x = margin + columnIndex * (colW + gap);
+      roundRect(x, top, colW, H - top - 24, 12, "#181d25");
+      g.fillStyle = "#e3ebf5"; g.font = "500 28px sans-serif";
+      const tasks = data.tasks.filter((task) => task.status === status);
+      g.fillText(STATUS_LABELS[status][0], x + 18, top + 45);
+      g.fillStyle = "#94a3b8"; g.font = "23px sans-serif"; g.fillText(String(tasks.length), x + colW - 45, top + 44);
+      let y = top + 70;
+      tasks.slice(0, 5).forEach((task) => {
+        const cardH = selected === task.id ? 142 : 116;
+        roundRect(x + 12, y, colW - 24, cardH, 10, selected === task.id ? "#334a68" : "#222a35");
+        g.fillStyle = "#e4edf9"; g.font = "25px sans-serif";
+        g.fillText(fitText(task.title, colW - 50, 160), x + 25, y + 36);
+        g.fillStyle = "#aebdd1"; g.font = "20px sans-serif";
+        const meta = [task.assignee && `@${task.assignee}`, task.dueDate, task.priority === "high" && "HIGH"].filter(Boolean).join(" · ");
+        g.fillText(fitText(meta || task.description || "", colW - 50, 90), x + 25, y + 72);
+        if (selected === task.id) g.fillText(fitText(task.blockedReason || task.description || "", colW - 50, 100), x + 25, y + 108);
+        hotspots.push({ type: "task", taskId: task.id, x: x + 12, y, w: colW - 24, h: cardH });
+        y += cardH + 12;
+      });
+      if (tasks.length > 5) {
+        g.fillStyle = "#9aabc0"; g.font = "20px sans-serif"; g.fillText(`+ ${tasks.length - 5} more`, x + 25, y + 30);
+      }
+      if (ctx.canEdit && ctx.canEdit()) {
+        roundRect(x + 12, H - 88, colW - 24, 48, 8, "#242f3e");
+        g.fillStyle = "#b8c7db"; g.font = "22px sans-serif";
+        g.fillText(`＋ 添加到${STATUS_LABELS[status][0]}`, x + 25, H - 56);
+        hotspots.push({ type: "add", status, x: x + 12, y: H - 88, w: colW - 24, h: 48 });
+      }
+    });
+    texture.needsUpdate = true;
+  }
+  async function reload() {
+    try {
+      const next = JSON.parse(await ctx.fetchText(ctx.file.contentUrl));
+      if (!disposed) { data = next; draw(); }
+    } catch (error) {
+      if (ctx.onStatus) ctx.onStatus("任务看板数据读取失败", "error");
+    }
+  }
+  function invokeUrl() { return ctx.file.contentUrl.replace(/\/content(?:\?.*)?$/, "/invoke"); }
+  async function invoke(method, args) {
+    const response = await fetch(invokeUrl(), {
+      method: "POST", headers: { Authorization: `Bearer ${ctx.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ method, args, baseUpdatedAt: ctx.file.updatedAt }),
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const detail = payload.detail;
+      throw new Error((detail && detail.message) || detail || `HTTP ${response.status}`);
+    }
+    const currentFile = payload.file || payload;
+    ctx.file = { ...ctx.file, updatedAt: currentFile.updatedAt, updatedBy: currentFile.updatedBy };
+    await reload();
+  }
+  function askTitle(status) {
+    if (!ctx.hud) return Promise.resolve(null);
+    if (form) { form.remove(); form = null; }
+    return new Promise((resolve) => {
+      form = document.createElement("form");
+      form.style.cssText = "position:absolute;left:50%;top:14%;transform:translateX(-50%);z-index:30;display:flex;gap:8px;padding:14px;background:#18212d;border:1px solid #59708f;border-radius:12px;pointer-events:auto";
+      const input = document.createElement("input");
+      input.maxLength = 160; input.required = true; input.placeholder = `添加到${STATUS_LABELS[status][0]}`;
+      input.style.cssText = "width:300px;padding:9px;background:#0e1520;color:#fff;border:1px solid #53657e;border-radius:7px";
+      const save = document.createElement("button"); save.type = "submit"; save.textContent = "添加";
+      const cancel = document.createElement("button"); cancel.type = "button"; cancel.textContent = "取消";
+      form.append(input, save, cancel); ctx.hud.appendChild(form); input.focus();
+      const done = (value) => { if (form) form.remove(); form = null; resolve(value); };
+      form.addEventListener("submit", (event) => { event.preventDefault(); done(input.value.trim() || null); }, { once: true });
+      cancel.addEventListener("click", () => done(null), { once: true });
+    });
+  }
+  async function activate(hit) {
+    if (!hit || !hit.uv) return false;
+    const x = hit.uv.x * W, y = (1 - hit.uv.y) * H;
+    const spot = hotspots.find((item) => x >= item.x && x <= item.x + item.w && y >= item.y && y <= item.y + item.h);
+    if (!spot) return false;
+    if (spot.type === "task") { selected = selected === spot.taskId ? null : spot.taskId; draw(); return true; }
+    if (!ctx.canEdit || !ctx.canEdit()) return true;
+    const title = await askTitle(spot.status);
+    if (title) {
+      try { await invoke("addTask", { title, status: spot.status }); }
+      catch (error) { if (ctx.onStatus) ctx.onStatus(error.message, "error"); }
+    }
+    return true;
+  }
+  await reload();
+  return {
+    object, box,
+    pick: activate,
+    tick: () => {},
+    dispose() {
+      disposed = true;
+      if (form) { form.remove(); form = null; }
+      texture.dispose();
+      back.geometry.dispose(); back.material.dispose();
+      screen.geometry.dispose(); screen.material.dispose();
+    },
+    debug: () => ({ tasks: data.tasks.length, selected }),
+  };
+}

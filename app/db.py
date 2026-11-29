@@ -1,3 +1,4 @@
+import hashlib
 import json
 import sqlite3
 from contextlib import contextmanager
@@ -14,6 +15,8 @@ FILES_DIR = DATA_DIR / "files"
 LIBRARY_DIR = DATA_DIR / "library"
 # 系统道具的资产本体：data/props/<asset_id>/model.glb + thumbnail.png
 PROPS_DIR = DATA_DIR / "props"
+# 受审官方方法型道具包；只读源码与初始模板，不含任何房间实例数据。
+TASK_BOARD_PACKAGE_DIR = Path(__file__).resolve().parent / "prop_packages" / "task_board"
 
 
 def _connect() -> sqlite3.Connection:
@@ -925,6 +928,47 @@ def init_db() -> None:
         _add_column_if_missing(conn, "prop_assets", "model_path", "TEXT")
         _add_column_if_missing(conn, "prop_assets", "thumbnail_path", "TEXT")
         _add_column_if_missing(conn, "prop_assets", "size", "INTEGER NOT NULL DEFAULT 0")
+        # 方法型道具的不可变版本与派生来源（v2.42.1）：
+        # 资产行可以更新，但版本行一经写入不再改动；房间实例记确切版本，事后能还原来源。
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS prop_asset_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                asset_id TEXT NOT NULL,
+                version TEXT NOT NULL,
+                package_sha256 TEXT NOT NULL,
+                manifest TEXT NOT NULL DEFAULT '{}',
+                template TEXT,
+                runtime_asset_id TEXT,
+                source_asset_id TEXT,
+                source_version_id INTEGER,
+                source_room_id INTEGER,
+                source_file_id INTEGER,
+                status TEXT NOT NULL DEFAULT 'published',
+                created_by INTEGER REFERENCES users(id),
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE(asset_id, package_sha256)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_prop_versions_asset
+                ON prop_asset_versions(asset_id, id DESC);
+
+            -- 官方道具收藏是引用标记，不复制包；pinned=1 表示固定在收藏时的版本。
+            CREATE TABLE IF NOT EXISTS prop_bookmarks (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                asset_id TEXT NOT NULL,
+                version_id INTEGER,
+                pinned INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT (datetime('now')),
+                UNIQUE(owner_id, asset_id)
+            );
+            """
+        )
+        _add_column_if_missing(conn, "prop_assets", "runtime_asset_id", "TEXT")
+        _add_column_if_missing(conn, "prop_assets", "source_asset_id", "TEXT")
+        _add_column_if_missing(conn, "prop_assets", "source_version_id", "INTEGER")
+        _add_column_if_missing(conn, "room_files", "prop_asset_version_id", "INTEGER")
         _seed_builtin_props(conn)
 
 
@@ -949,6 +993,56 @@ FXGDESK_MANIFEST = {
     ],
     "minClient": "2.40.6",
 }
+
+
+def _prop_package_sha256(files) -> str:
+    """包内容寻址：文件路径 + 字节一起哈希，顺序稳定，同名不同内容不会撞版本。"""
+    digest = hashlib.sha256()
+    for name, data in sorted(files, key=lambda item: item[0]):
+        digest.update(name.encode("utf-8"))
+        digest.update(b"\x00")
+        digest.update(data)
+        digest.update(b"\x00")
+    return digest.hexdigest()
+
+
+def _ensure_prop_version(
+    conn: sqlite3.Connection,
+    *,
+    asset_id: str,
+    version: str,
+    manifest: str,
+    template: str | None,
+    runtime_asset_id: str | None,
+    files,
+    source_asset_id: str | None = None,
+    source_version_id: int | None = None,
+    source_room_id: int | None = None,
+    source_file_id: int | None = None,
+    created_by: int | None = None,
+) -> int:
+    """写入不可变版本行（已存在同内容则复用），返回版本 id。"""
+    sha = _prop_package_sha256(files)
+    row = conn.execute(
+        "SELECT id FROM prop_asset_versions WHERE asset_id = ? AND package_sha256 = ?",
+        (asset_id, sha),
+    ).fetchone()
+    if row:
+        return int(row["id"])
+    cur = conn.execute(
+        """
+        INSERT INTO prop_asset_versions
+            (asset_id, version, package_sha256, manifest, template, runtime_asset_id,
+             source_asset_id, source_version_id, source_room_id, source_file_id,
+             status, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', ?)
+        """,
+        (
+            asset_id, version, sha, manifest, template, runtime_asset_id,
+            source_asset_id, source_version_id, source_room_id, source_file_id, created_by,
+        ),
+    )
+    return int(cur.lastrowid)
 
 
 def _seed_builtin_props(conn: sqlite3.Connection) -> None:
@@ -976,8 +1070,7 @@ def _seed_builtin_props(conn: sqlite3.Connection) -> None:
                 "云桌面.fxgdesk",
             ),
         )
-        return
-    if row["owner_id"] is None:
+    elif row["owner_id"] is None:
         conn.execute(
             """
             UPDATE prop_assets
@@ -986,7 +1079,65 @@ def _seed_builtin_props(conn: sqlite3.Connection) -> None:
             """,
             (manifest, template, FXGDESK_THUMBNAIL_SVG),
         )
+    _ensure_prop_version(
+        conn,
+        asset_id="fxgdesk",
+        version="1.0.0",
+        manifest=manifest,
+        template=template,
+        runtime_asset_id=None,
+        files=[("manifest.json", manifest.encode("utf-8")), ("data.json", template.encode("utf-8"))],
+    )
+    _seed_task_board_prop(conn)
 
+
+def _seed_task_board_prop(conn: sqlite3.Connection) -> None:
+    """任务看板是完整的官方方法型包：模板、manifest 与缩略图同源读取。"""
+    manifest_text = (TASK_BOARD_PACKAGE_DIR / "manifest.json").read_text(encoding="utf-8")
+    template_text = (TASK_BOARD_PACKAGE_DIR / "data.json").read_text(encoding="utf-8")
+    thumbnail = (TASK_BOARD_PACKAGE_DIR / "thumbnail.svg").read_text(encoding="utf-8")
+    manifest_data = json.loads(manifest_text)
+    row = conn.execute("SELECT owner_id FROM prop_assets WHERE asset_id = 'task-board'").fetchone()
+    values = (
+        manifest_data["name"], manifest_data["version"], manifest_data["description"],
+        thumbnail, manifest_text, template_text, manifest_data.get("minClient", "2.42.0"),
+    )
+    if row is None:
+        conn.execute(
+            """
+            INSERT INTO prop_assets (asset_id, publisher, name, version, kind, description,
+                                     thumbnail_svg, manifest, template, file_name,
+                                     is_default, status, owner_id, min_client)
+            VALUES ('task-board', 'official', ?, ?, 'task_board', ?, ?, ?, ?,
+                    '任务看板.taskboard', 1, 'official', NULL, ?)
+            """,
+            (*values,),
+        )
+    elif row["owner_id"] is None:
+        conn.execute(
+            """
+            UPDATE prop_assets
+            SET name = ?, version = ?, kind = 'task_board', description = ?, thumbnail_svg = ?,
+                manifest = ?, template = ?, file_name = '任务看板.taskboard',
+                is_default = 1, status = 'official', min_client = ?, updated_at = datetime('now')
+            WHERE asset_id = 'task-board'
+            """,
+            values,
+        )
+    package_files = []
+    for name in ("manifest.json", "data.json", "methods.py", "render.js", "README.md"):
+        path = TASK_BOARD_PACKAGE_DIR / name
+        if path.is_file():
+            package_files.append((name, path.read_bytes()))
+    _ensure_prop_version(
+        conn,
+        asset_id="task-board",
+        version=manifest_data["version"],
+        manifest=manifest_text,
+        template=template_text,
+        runtime_asset_id="task-board",
+        files=package_files,
+    )
 
 
 TEMPLATES_DIR = Path(__file__).resolve().parent.parent / "templates"

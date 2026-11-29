@@ -15,9 +15,9 @@ import { HAND_ORIENTATION, readXRHands } from "./xr-hand-pose.js";
 import { BodyTracker } from "./xr-body-tracking.js";
 import { createXRFiles } from "./xr-files.js";
 import { createA2ARelay } from "./xr-a2a.js";
-import { applyPoseFrame } from "./pose-consumer.js";
 import { createXRPropHost } from "./xr-prop-host.js";
 import { fxgDeskPropPlugin } from "./xr-desk-plugin.js";
+import { taskBoardPropPlugin } from "./xr-task-board-plugin.js";
 import { createXRWorldUI } from "./xr-world-ui.js";
 import { buildRoomScene, sceneKeyOf } from "./xr-rooms.js";
 import { createTouchControls } from "./xr-touch-controls.js";
@@ -748,14 +748,13 @@ export async function createXR(ctx) {
   const getA2ARelay = () => {
     if (!a2aRelay && ctx.roomName && ctx.roomName()) {
       a2aRelay = createA2ARelay({ roomName: () => ctx.roomName(), token: ctx.token, baseUrl: location.origin,
-        /* 骨骼流消费端：pose 帧（json/bones 与 base64/f32 两档）→ applyPoseFrame → setRemoteBones，
-           与 presence 低频 level:3 那条路并存互不干扰 */
-        onPose: (from, frame) => { try { applyPoseFrame(from, frame, avatars); } catch (e) {} } });
+        /* 骨骼流消费端：pose 帧 → setRemoteBones（与 presence 低频 level:3 那条路并存互不干扰） */
+        onPose: (username, bones) => { try { avatars.setRemoteBones(username, bones); } catch (e) {} } });
     }
     return a2aRelay;
   };
   try {
-    const propHost = createXRPropHost([fxgDeskPropPlugin, ...(ctx.xrPropPlugins || [])]);
+    const propHost = createXRPropHost([fxgDeskPropPlugin, taskBoardPropPlugin, ...(ctx.xrPropPlugins || [])]);
     files = createXRFiles({
       t, tf,
       scene, camera,

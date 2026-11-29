@@ -438,6 +438,9 @@
     .prop-card .badge.draft { background: #f59e0b22; color: #b45309; }
     .prop-card .pc-del { align-self: flex-start; font-size: 11px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--muted); cursor: pointer; }
     .prop-card .pc-del:hover { border-color: #ef4444; color: #ef4444; }
+    .prop-card { position: relative; }
+    .prop-card .pc-fav { position: absolute; top: 6px; right: 6px; z-index: 2; width: 24px; height: 24px; padding: 0; border: none; border-radius: 50%; background: #ffffffcc; color: #b45309; font-size: 15px; line-height: 1; cursor: pointer; }
+    .prop-card .pc-fav:hover { background: #fff; transform: scale(1.08); }
     .prop-mine-tools { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; flex-wrap: wrap; }
     .prop-mine-tools.hidden { display: none; }
     .file-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
@@ -1424,6 +1427,7 @@
     <div class="prop-tabs">
       <button type="button" class="btn ghost small prop-tab on" data-tab="official" onclick="switchPropTab('official')" data-i18n="propTabOfficial">官方</button>
       <button type="button" class="btn ghost small prop-tab" data-tab="mine" onclick="switchPropTab('mine')" data-i18n="propTabMine">我的</button>
+      <button type="button" class="btn ghost small prop-tab" data-tab="bookmarks" onclick="switchPropTab('bookmarks')" data-i18n="propTabFav">⭐ 收藏</button>
     </div>
     <div class="prop-mine-tools hidden" id="propMineTools">
       <button type="button" class="btn small" id="propUploadBtn" onclick="document.getElementById('propUploadInput').click()" data-i18n="propUpload">上传 .prop</button>
@@ -1434,6 +1438,20 @@
     <p class="msg-status" id="propStatus"></p>
     <div class="dialog-actions">
       <button type="button" class="btn ghost" onclick="document.getElementById('propPickerDlg').close()" data-i18n="close">关闭</button>
+    </div>
+  </dialog>
+
+  <dialog id="propSaveDlg" class="files-dlg">
+    <h2 style="margin:0 0 6px;font-size:18px" data-i18n="propSaveAsMineTitle">另存为我的道具</h2>
+    <p class="hint" style="margin:0 0 10px" data-i18n="propSaveAsMineHint">保存当前数据（含已有任务）作为你私有道具的模板；只引用受审运行时，不复制官方代码。</p>
+    <label for="psName" data-i18n="fileNameLabel">名称</label>
+    <input id="psName" maxlength="40" />
+    <label for="psDesc" data-i18n="fileDescLabel">描述（可空）</label>
+    <input id="psDesc" maxlength="300" />
+    <p class="msg-status" id="psStatus"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" onclick="document.getElementById('propSaveDlg').close()" data-i18n="cancel">取消</button>
+      <button type="button" class="btn" id="psSubmitBtn" onclick="submitSaveAsProp()" data-i18n="propSaveAsMine">另存为我的道具</button>
     </div>
   </dialog>
 
@@ -1915,9 +1933,23 @@
         propPickerHint: "挑一个道具加到房间；官方道具经评审后全房间可用。",
         propTabOfficial: "官方",
         propTabMine: "我的",
+        propTabFav: "⭐ 收藏",
         propDefault: "缺省",
         propEmpty: "官方目录还是空的。",
         propMineEmpty: "还没有自建道具。点上方「上传 .prop」把模型加进目录。",
+        propFavEmpty: "还没有收藏官方道具。在「官方」页点右上角 ☆ 收藏。",
+        propFavToggle: "收藏 / 取消收藏（只记引用，不复制道具包）",
+        propFavAdded: "已收藏",
+        propFavRemoved: "已取消收藏",
+        propEditParams: "参数",
+        propEditParamsHint: "修改这台显示器的连接参数，保存后 3D 里自动重连。",
+        propSaveParams: "保存参数",
+        propParamsSaved: "桌面参数已更新",
+        propSaveAsMine: "另存为我的道具",
+        propSaveAsMineTitle: "另存为我的道具",
+        propSaveAsMineHint: "保存当前数据（含已有任务）作为你私有道具的模板；只引用受审运行时，不复制官方代码。",
+        propSaveAsMineOk: "另存好了：{{name}}（在「我的」里）",
+        propSaveAsMineNeedData: "这个文件没有可保存的道具数据。",
         propNoEdit: "你没有编辑房间文件的权限。",
         propPeerLabel: "对端 Agent（房间里带 CUA 的那台）",
         propPeerOnline: "在线",
@@ -1928,10 +1960,6 @@
         propAddToRoom: "添加到房间",
         propNeedPeer: "先选一个对端 Agent。",
         propAdded: "已加入房间：{{name}}（可在 3D 里摆入）",
-        propEditParams: "参数",
-        propEditParamsHint: "修改这台显示器的连接参数，保存后 3D 里自动重连。",
-        propSaveParams: "保存参数",
-        propParamsSaved: "桌面参数已更新",
         propUpload: "上传 .prop",
         propUploadHint: "manifest.json + model.glb（≤600KB）+ 缩略图，整包 ≤4MB",
         propUploading: "正在校验并上传…",
@@ -2365,9 +2393,23 @@
         propPickerHint: "Pick a prop to add to this room; official props are reviewed for everyone.",
         propTabOfficial: "Official",
         propTabMine: "Mine",
+        propTabFav: "⭐ Saved",
         propDefault: "default",
         propEmpty: "The official catalog is empty.",
         propMineEmpty: "No props yet. Use “Upload .prop” above to add a model.",
+        propFavEmpty: "No saved official props yet. Tap ☆ on the Official tab.",
+        propFavToggle: "Save / unsave (reference only, no package copy)",
+        propFavAdded: "Saved",
+        propFavRemoved: "Removed from saved",
+        propEditParams: "Params",
+        propEditParamsHint: "Edit this monitor's connection params; the 3D desk reconnects on save.",
+        propSaveParams: "Save params",
+        propParamsSaved: "Desk params updated",
+        propSaveAsMine: "Save as my prop",
+        propSaveAsMineTitle: "Save as my prop",
+        propSaveAsMineHint: "Store this data (with its tasks) as your private prop template; it reuses the reviewed runtime, no official code is copied.",
+        propSaveAsMineOk: "Saved: {{name}} (see the Mine tab)",
+        propSaveAsMineNeedData: "This file has no prop data to save.",
         propNoEdit: "You cannot edit this room's files.",
         propPeerLabel: "Peer Agent (the machine running CUA)",
         propPeerOnline: "online",
@@ -2378,10 +2420,6 @@
         propAddToRoom: "Add to room",
         propNeedPeer: "Pick a peer Agent first.",
         propAdded: "Added to room: {{name}} (place it in 3D)",
-        propEditParams: "Params",
-        propEditParamsHint: "Edit this monitor's connection params; the 3D desk reconnects on save.",
-        propSaveParams: "Save params",
-        propParamsSaved: "Desk params updated",
         propUpload: "Upload .prop",
         propUploadHint: "manifest.json + model.glb (≤600KB) + thumbnail; package ≤4MB",
         propUploading: "Validating…",
@@ -6245,8 +6283,8 @@
 
     // ---------- v2.18 房间共同文件 ----------
 
-    const FILE_KIND_ICON = { markdown: "📝", mermaid: "📊", text: "📄", svg: "🖼", image: "🖼", audio: "🎵", video: "🎬", model: "🧊", other: "📎", desk: "🖥" };
-    const EDITABLE_FILE_KINDS = new Set(["markdown", "text", "svg"]);
+    const FILE_KIND_ICON = { markdown: "📝", mermaid: "📊", text: "📄", svg: "🖼", image: "🖼", audio: "🎵", video: "🎬", model: "🧊", other: "📎", desk: "🖥", task_board: "✅" };
+    const EDITABLE_FILE_KINDS = new Set(["markdown", "text", "svg", "task_board"]);
 
     let filesCache = [];
     let filesPollTimer = null;
@@ -6256,6 +6294,12 @@
     let rnFile = null;
     let pvFile = null;
     let pvTimer = null;
+    let pvRenderer = null;
+    function disposeFilePreviewRenderer() {
+      if (pvRenderer) { try { pvRenderer.destroy(); } catch (_) {} }
+      pvRenderer = null;
+      $("filePreviewDlg").classList.remove("task-board-open");
+    }
 
     function filesCanEdit() {
       if (!store.roomName || store.viewingArchive) return false;
@@ -6300,6 +6344,7 @@
 
     function stopPreviewPoll() {
       if (pvTimer) { clearInterval(pvTimer); pvTimer = null; }
+      disposeFilePreviewRenderer();
       pvFile = null;
     }
 
@@ -6358,6 +6403,7 @@
               ${editable && canEdit ? `<button type="button" class="btn ghost small" data-act="edit">${t("edit")}</button>` : ""}
               ${f.kind === "desk" && canEdit ? `<button type="button" class="btn ghost small" data-act="deskcfg">${t("propEditParams")}</button>` : ""}
               <button type="button" class="btn ghost small" data-act="download">${t("fileDownload")}</button>
+              ${f.propForkable ? `<button type="button" class="btn ghost small" data-act="fork">${t("propSaveAsMine")}</button>` : ""}
               ${canEdit ? `<button type="button" class="btn ghost small" data-act="rename">${t("rename")}</button>
               <button type="button" class="btn ghost small" data-act="delete">${t("del")}</button>` : ""}
             </div>
@@ -6377,6 +6423,7 @@
       else if (act === "deskcfg") openDeskConfig(f);
       else if (act === "download") downloadFile(f);
       else if (act === "rename") openFileRename(f);
+      else if (act === "fork") openSaveAsProp(f);
       else if (act === "delete") deleteRoomFile(f);
     });
 
@@ -6448,10 +6495,10 @@
     }
 
     /* ---------- 系统道具目录（v2.40.6） ---------- */
-    let propCatalog = { official: [], mine: [] };
+    let propCatalog = { official: [], mine: [], bookmarks: [] };
     let propTab = "official";
     let propPickAsset = null;
-    let propEditFile = null;   /* 非空＝正在编辑已摆入 desk 的参数（区别于从目录加入） */
+    let propEditFile = null;
 
     async function openPropPicker() {
       $("propStatus").textContent = "";
@@ -6482,7 +6529,9 @@
       const items = (propCatalog && propCatalog[propTab]) || [];
       const box = $("propGrid");
       if (!items.length) {
-        box.innerHTML = `<div class="hint">${t(propTab === "mine" ? "propMineEmpty" : "propEmpty")}</div>`;
+        box.innerHTML = `<div class="hint">${t(
+          propTab === "mine" ? "propMineEmpty" : propTab === "bookmarks" ? "propFavEmpty" : "propEmpty"
+        )}</div>`;
         return;
       }
       box.innerHTML = items.map((p) => {
@@ -6490,18 +6539,39 @@
         const star = p.isDefault ? ` <span class="badge">${t("propDefault")}</span>` : "";
         const del = p.editable
           ? `<button type="button" class="pc-del" data-del="${escapeHtml(p.assetId)}">${t("propDelete")}</button>` : "";
+        const fav = p.status === "official"
+          ? `<button type="button" class="pc-fav" data-fav="${escapeHtml(p.assetId)}" data-on="${p.bookmarked ? 1 : 0}" title="${t("propFavToggle")}">${p.bookmarked ? "★" : "☆"}</button>` : "";
         return `
         <div class="prop-card" data-asset="${escapeHtml(p.assetId)}">
+          ${fav}
           <img src="${escapeHtml(p.thumbnailUrl)}" alt="" onerror="this.style.display='none'">
           <div class="pc-name">${escapeHtml(p.name)}${star}${propStatusBadge(p)}</div>
           <div class="pc-desc">${escapeHtml(p.description || "")}</div>
-          <div class="pc-meta">v${escapeHtml(p.version)}${size}${p.minClient ? ` · ≥${escapeHtml(p.minClient)}` : ""}</div>
+          <div class="pc-meta">v${escapeHtml(p.version)}${size} · ${Number(p.pricePoints) || 0} ${LANG === "en" ? "pts" : "积分"}${p.minClient ? ` · ≥${escapeHtml(p.minClient)}` : ""}</div>
           ${del}
         </div>`;
       }).join("");
     }
 
+    async function togglePropBookmark(assetId, on) {
+      try {
+        if (on) await api("/api/prop-bookmarks", { method: "POST", body: { assetId, pinned: true } });
+        else await api(`/api/prop-bookmarks/${encodeURIComponent(assetId)}`, { method: "DELETE" });
+        propCatalog = await api("/api/system-props");
+        renderPropGrid();
+        voiceToast(t(on ? "propFavAdded" : "propFavRemoved"));
+      } catch (err) {
+        $("propStatus").textContent = err.message;
+      }
+    }
+
     $("propGrid").addEventListener("click", (e) => {
+      const favBtn = e.target.closest(".pc-fav");
+      if (favBtn) {
+        e.stopPropagation();
+        togglePropBookmark(favBtn.dataset.fav, favBtn.dataset.on !== "1");
+        return;
+      }
       const delBtn = e.target.closest(".pc-del");
       if (delBtn) {
         e.stopPropagation();
@@ -6510,7 +6580,7 @@
       }
       const card = e.target.closest(".prop-card");
       if (!card) return;
-      const asset = [...(propCatalog.official || []), ...(propCatalog.mine || [])]
+      const asset = [...(propCatalog.official || []), ...(propCatalog.mine || []), ...(propCatalog.bookmarks || [])]
         .find((p) => p.assetId === card.dataset.asset);
       if (asset) openPropConfig(asset);
     });
@@ -6695,6 +6765,32 @@
       $("rnSubmitBtn").disabled = false;
     }
 
+    /* 另存为我的道具：只导出数据模板 + 受审运行时引用（M2） */
+    let saveAsPropFile = null;
+
+    function openSaveAsProp(f) {
+      saveAsPropFile = f;
+      $("psName").value = (f.name || "").replace(/\.[^.]+$/, "") + " 副本";
+      $("psDesc").value = "";
+      $("psStatus").textContent = "";
+      $("psSubmitBtn").disabled = false;
+      $("propSaveDlg").showModal();
+    }
+
+    async function submitSaveAsProp() {
+      if (!saveAsPropFile) return;
+      $("psSubmitBtn").disabled = true;
+      try {
+        const prop = await api(
+          `/api/rooms/${encodeURIComponent(store.roomName)}/files/${saveAsPropFile.id}/save-as-prop`,
+          { method: "POST", body: JSON.stringify({ name: $("psName").value.trim(), description: $("psDesc").value.trim() }) }
+        );
+        $("propSaveDlg").close();
+        voiceToast(tf("propSaveAsMineOk", { name: prop.name }));
+      } catch (err) { $("psStatus").textContent = err.message; }
+      $("psSubmitBtn").disabled = false;
+    }
+
     async function deleteRoomFile(f) {
       if (!confirm(tf("fileDeleteConfirm", { name: f.name }))) return;
       try {
@@ -6805,6 +6901,7 @@
     }
 
     async function openFilePreview(f) {
+      disposeFilePreviewRenderer();
       pvFile = f;
       $("pvTitle").textContent = f.name;
       $("pvMeta").textContent = `${fmtSize(f.size)} · ${f.updatedBy || ""} · ${f.updatedAt}`;
@@ -6818,7 +6915,32 @@
     async function renderFilePreview(f) {
       const body = $("pvBody");
       try {
-        if (f.kind === "markdown") {
+        if (f.kind === "task_board") {
+          body.classList.remove("md-body");
+          $("filePreviewDlg").classList.add("task-board-open");
+          const text = await authFetchText(f.contentUrl);
+          const boardData = JSON.parse(text);
+          const renderer = await import("/api/system-props/task-board/renderer");
+          if (!pvFile || pvFile.id !== f.id || !$("filePreviewDlg").open) return;
+          pvRenderer = renderer.mountTaskBoard(body, {
+            file: f,
+            data: boardData,
+            get canEdit() { return filesCanEdit(); },
+            lang: LANG,
+            invoke: (fileId, method, args, baseUpdatedAt) => api(
+              `/api/rooms/${encodeURIComponent(store.roomName)}/files/${fileId}/invoke`,
+              { method: "POST", body: JSON.stringify({ method, args, baseUpdatedAt }) },
+            ),
+            reload: async () => {
+              if (!pvFile || !$("filePreviewDlg").open) return null;
+              const meta = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/files/${f.id}`);
+              const nextText = await authFetchText(meta.file.contentUrl);
+              pvFile = meta.file;
+              $("pvMeta").textContent = `${fmtSize(pvFile.size)} · ${pvFile.updatedBy || ""} · ${pvFile.updatedAt}`;
+              return { file: meta.file, data: JSON.parse(nextText) };
+            },
+          });
+        } else if (f.kind === "markdown") {
           const text = await authFetchText(f.contentUrl);
           body.classList.add("md-body");
           renderBody(body, text, false);
@@ -6890,7 +7012,12 @@
         if (data.file.updatedAt !== pvFile.updatedAt) {
           pvFile = data.file;
           $("pvMeta").textContent = `${fmtSize(pvFile.size)} · ${pvFile.updatedBy || ""} · ${pvFile.updatedAt}`;
-          $("pvUpdateBar").classList.remove("hidden");
+          if (pvFile.kind === "task_board" && pvRenderer) {
+            await pvRenderer.refresh();
+            $("pvUpdateBar").classList.add("hidden");
+          } else {
+            $("pvUpdateBar").classList.remove("hidden");
+          }
         }
       } catch (err) { /* 轮询失败静默 */ }
     }
@@ -6898,6 +7025,7 @@
     async function reopenPreview() {
       if (!pvFile) return;
       $("pvUpdateBar").classList.add("hidden");
+      disposeFilePreviewRenderer();
       $("pvBody").innerHTML = `<div class="hint">${t("loading")}</div>`;
       await renderFilePreview(pvFile);
     }

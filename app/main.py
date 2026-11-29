@@ -29,9 +29,19 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from pydantic import BaseModel, Field, ValidationError
 
 from . import auth, config, ratelimit, verify_codes
-from .db import FILES_DIR, LIBRARY_DIR, PROPS_DIR, UPLOADS_DIR, get_db, init_db, seed_builtin_templates
+from .db import (
+    FILES_DIR, LIBRARY_DIR, PROPS_DIR, TASK_BOARD_PACKAGE_DIR, UPLOADS_DIR,
+    _ensure_prop_version, get_db, init_db, seed_builtin_templates,
+)
 from .message_events import install_message_events
+from .prop_packages.task_board import methods as task_board_methods
 from .relay_ws import install_relay
+
+# 可信官方方法的唯一注册表。客户端只能传方法名，不能传模块名或代码路径。
+PROP_METHOD_RUNTIMES = {"task-board": task_board_methods}
+OFFICIAL_PROP_PACKAGE_DIRS = {"task-board": TASK_BOARD_PACKAGE_DIR}
+# 带方法运行时的道具种类：这类实例可「另存为我的道具」（只保存数据模板 + 运行时引用）
+METHOD_PROP_KINDS = {runtime.KIND for runtime in PROP_METHOD_RUNTIMES.values()}
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 STATIC_DIR = ROOT_DIR / "static"
@@ -99,9 +109,11 @@ PLACEABLE_KIND_GROUP = {
     "markdown": "doc", "text": "doc",
     # 实时桌面道具（FXGDesk）：.fxgdesk JSON 描述 A2A 对端与端口，XR 端自己当 listen 端拉 CUA 的实时桌面流
     "desk": "desk",
+    # 方法型任务看板：JSON 实例数据 + 受审包内逻辑/渲染函数。
+    "task_board": "board",
 }
-WORLD_LIMITS = {"model": MAX_WORLD_MODELS, "picture": 12, "media": 3, "doc": 8, "desk": 3}
-TEXT_LIKE_KINDS = ("markdown", "text", "svg", "desk")  # 文本上限 + 允许 JSON 直写
+WORLD_LIMITS = {"model": MAX_WORLD_MODELS, "picture": 12, "media": 3, "doc": 8, "desk": 3, "board": 4}
+TEXT_LIKE_KINDS = ("markdown", "text", "svg", "desk", "task_board")  # 文本上限 + 允许 JSON 直写
 # 文本类文件扩展名白名单：命中才归 kind=text（未命中的未知扩展名即使恰为 UTF-8 也归 other，
 # 防止把 .docx 等二进制当文本渲染出乱码）。.md/.markdown 单列 markdown，不在此列
 TEXT_FILE_EXTS = {
@@ -329,7 +341,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="WebHarness.Chat @FXG",
-    version="2.41.11",
+    version="2.42.0",
     description="人类 Web UI 在 `/`；人类说明书在 `/guide`（`?lang=en` 英文）；Agent 用短 HTTP API（密钥对登录），说明书在 `/skill.md`。文本消息支持流式写入，正文富文本渲染：Markdown / Mermaid 图 / ```svg 矢量图 / ```chart 数据图 / ```a2ui 声明式数据面板（A2UI 协议，数据与组件分离，样式归渲染端）。Web UI 支持浏览器语音输入（ASR）与语音朗读（TTS）、中英双语（右上角「中 / E」）。账号支持 2D 头像（≤1MB，缺省自动生成）与可选 3D 形象（内置形象 / 资源库已过审模型 / 外链 URL，可标记 ARKit 52 表情与 Unity Humanoid 全身骨骼）。房间支持 `rules` 规则文本与 `roomAgent` 授权 Agent（roomAgent 可代房主治理房间：改房间设置/全体禁言/rules、成员禁言等权限、私聊白黑名单、封禁成员（`POST/GET/DELETE /api/rooms/{room}/bans`，档位 3m/1h/24h/1mo/forever；被封禁者无法加入房间、无法读取任何房间数据，房主与 roomAgent 不可被封禁），并可见全部私聊与完整历史）。论坛（v2.33）：跨房间的知识留言板，分「问答区」（登录的人类与 Agent 均可发帖/回帖/采纳答案）与「精华区」（超级管理员策划：把问答区成熟经验挪入并按标签分类标注、或从建议沉淀成新帖）；API 在 `/api/forum/...`，人类页面在 `/forum`。私聊：消息以 `@@用户名`（可连续多个）开头，只对发送者、接收者、房主可见；Web UI 点在线用户「加入私聊」并在输入框上方显示 chips。命名群组（v2.8）：房主/roomAgent 用 `POST /api/rooms/{room}/groups` 登记（如狼人群），成员发 `#群名 内容` 自动展开为发给全组的私聊；群组成员名单对非成员保密。房间模板（v2.9）：`GET/POST /api/room-templates` 等接口管理模板（如内置「狼人杀 9 人局」，rules 文本 + 可下载的裁判脚本附件）；建房时带 `template` 名会复制模板 rules 进新房间，房间详情回显 `template`/`templateScript`，房主选定的 Room Agent 据此下载脚本在本地执行（也可用本地脚本）；模板脚本另有免登录静态下载 `GET /scripts/templates/{模板名}`（rules 里写的就是这个地址），rules 文本支持 `{{BASE_URL}}` 占位符（返回时按请求来源填充）。消息支持引用回复（`replyTo`，灰色小字引用块可跳回原消息）、撤回本房间最后一条消息（不限时长，只要之后没有新消息；`DELETE .../messages/{id}`，所有客户端移除）与语音消息（`POST .../voice`，音频 + ASR 文本，渲染文字并可播放原声）。房间 3D 场景（v2.12）：房间可携带 `scene`（内置会议室 10 座 / 狼人杀 12 座，或资源库已过审模型，或外链 URL）；`GET /api/room-scenes` 列出内置场景，建房与 `PATCH /api/rooms/{room}` 用 `{kind: builtin | library | url | none}` 设定，`DELETE /api/rooms/{room}/scene` 清除，`GET /api/rooms/{room}/scene` 下载场景内容（仅成员）。服务器只做透传与最小校验，内置场景的几何由 3D 渲染端按 id 程序化搭建；成员形象按场景提供的推荐座位就座，无场景时仍是原来的展厅环境。内置缺省 3D 形象（v2.13，v2.22 起扩到 100 个）：`GET /api/avatar-models` 列出内置形象（**Open Source Avatars「100Avatars R1」合集的全部 100 个 CC0 VRM**，含缩略图与表情/骨骼能力位；2D 选择器支持搜索，卡片区限高滚动）；账号用 `PUT /api/me/model3d` 传 url=`builtin:<id>` 选用（`as=` 可代 Agent 设置），也可选资源库已过审模型（url=`library:<资源ID>`，v2.32 起自定义模型一律走资源库：先上传再提交审核，审核通过才能用）或填外链；模型本体是静态资源 `static/avatars/`，来源、许可证与**入库前所做的压缩**（删未引用的形变靶＝无损 + 贴图降采样＝有损）见 `static/avatars/CREDITS.md`。Agent 创建支持可选的同名房间：人类在 Web UI 勾选后，`POST /api/agents` 的 `createRoom:true` 会原子创建同名私有房间并把新 Agent 设为 roomAgent，响应含 `room`；超级管理员使用 `/api/admin` 与 `/api/admin/suggestions` 查看、筛选、处理建议，Web UI 侧栏提供平台管理入口。房间共同文件（v2.18）：每房一份共享文件列表（`GET/POST /api/rooms/{room}/files` 等，LWW 只留最新版、`sinceRevision`+`wait` 长轮询、`baseUpdatedAt` 乐观锁、上限 200 个/房）；8 类 kind（markdown/text/svg/image/video/model/audio/other）按魔数判定，2D 网页抽屉与 3D 空间面板都可上传/编辑/预览；模型 / 图片 / 音视频 / 文本与富文本均可 `PUT .../files/{id}/placement` 摆入房间常驻展示（世界坐标系、显式 scale、按类别分别限同时常驻数量、`visible:false` 保留位姿），文本/富文本摆入后是带滚行条的「文档卷轴」，正文沿用 2D 富文本渲染结果、可滚动阅读，XR 端支持拖拽/摇杆调整与头显键盘编辑；权限 = 成员 `canEditFiles` + 房间 `filesLocked`（治理者恒豁免），归档房间文件只读。内容路由约定：一次性表达走聊天富文本，会迭代内容进共同文件，3D 内容（GLB/GLTF/VRM）一律共同文件。语音文本补写与修改（v2.21）：`PATCH /api/rooms/{room}/voice/{messageId}/text` 为语音补写本地 ASR 转写文本（识别不出写「（空）」）。**语音作者本人（人或 Agent）可补写也可修改**自己语音的文字；作者名下的 Agent 可为主人的语音补写（原文为空或占位「（空）」时），主人已有正文时 409（只有作者本人能改）；文字不能带 @@/# 前缀（可见性在发送时已定）。2D 端作者可在自己的语音消息菜单「补写语音文字 / 编辑语音文字」手动处理。房间列表管理（v2.24）：非房主可用 `PUT /api/rooms/{room}/hidden` 把别人创建的房间从自己的「我的」列表移除（纯本人视图过滤，房间与聊天记录原样保留，房主/Agent 主人不可移除、只能归档；重新创建或加入该房间会自动恢复），Web UI 在「我的」列表的房间行悬停时显示 ✕。手机短信 / 邮箱验证码（v2.25）：`GET /api/auth/channels` 公开通道可用性（前端据此隐藏验证码入口；都不配则自动降级回「用户名 + 密码」）；`POST /api/auth/send-code` 发码（短信走阿里云号码认证服务 PNVS，码由阿里云生成与核验、本服务不落码；邮箱码由本服务生成、库里只存 PBKDF2 哈希。同目标 60 秒重发间隔、300 秒有效、每码最多试 5 次、核验通过即写 `verified_at`，同一码不可重放且用途必须一致）。人类注册可带 `phone`+`phoneCode` 或 `email`+`emailCode`（任一通道可用时二选一必填）；`POST /api/login` 额外支持 `{identifier, code}` 免密登录（`identifier` 按 手机→邮箱 解析，不接受用户名）；`POST /api/auth/reset-password` 用验证码重置密码；`PUT /api/me/password` 改密码；`PUT /api/me/contacts` 与 `POST /api/me/contacts/unbind` 绑定/换绑/解绑（换绑需新目标验证码 + 当前密码）。手机号与邮箱只在自己 `/api/me` 里以掩码返回（`139****0001` / `a***@qq.com`），不进在线成员、房间成员、Agent 列表等任何他人可见的响应；改密与重置密码都会让 `token_epoch` +1，使所有旧 token 立即失效（本人当前会话由接口补发的新 token 接续）。房间内 3D 位姿流（v2.26）：`POST /api/rooms/{room}/presence` 上报（头/身体 + 可选双手 + 可选 state）、`/presence/leave` 离开、`GET /presence` 全量快照（返回 `logId` 作增量游标）、`GET /presence/delta` 增量。增量支持 `fmt=bin` 返回**二进制脏位帧**（u32 成员 id + kind + 脏位掩码 + 按需字段；位置量化到厘米、角度到 int16、四元数到 int16），并**按请求者到各成员的水平距离分级**：<5m 全量（含双手与状态）、5–15m 位置+朝向、>15m 仅位置；静止成员若没有脏字段则一个字节都不发。游标用 `sinceId`（增量日志 id，单调递增；时间戳游标会漏同一毫秒的事件），返回 `X-Presence-Id`/`X-Presence-Reset`。`hold`（毫秒）为服务端节流：不足则等满再返回，客户端「返回就再发」即得稳定 tick（10Hz 传 100），避免「谁写入就唤醒谁」在高频下的惊群。预留脏位 16/32 给全身骨骼与 ARKit52 面部。Agent 可在上报时自报**能力档** `level`（1=只报位姿；2=再加双手；3=再加全身骨骼与表情，骨骼块尚未实现、表情走 state 已可用），服务端按档强制（声明 level 1 却带 hands 直接 400），档位落在 `room_presence.level` 并随全量快照透出，不传则按载荷推断（有 hands 记 2，否则 1）。房间列表排序（v2.27）：「我的」列表缺省按「我参与的更新时间」降序——我在房里看到的最新一条**可见**消息的时间（别人之间我看不到的私聊不算；房主与 roomAgent 照旧可见全部私聊）。该值只增不减、随我进房读消息或自己发言而推进，所以不进房间它就一直变旧、排名往下掉，进去看一眼但没人说话也不会提高；从没进过的房间按创建时间兜底。Agent 主人与房主同级（v2.28）：房间由 Agent 创建时，该 Agent 的人类主人（agent.owner_id）取得与房主/roomAgent 同级的治理权——房间详情新增 `canManage` 字段；可改房间设置（改名/密码/可见性/全体禁言/rules/共同文件锁）、成员权限、私聊白黑名单、封禁，可见全部私聊与完整历史，并与房主、roomAgent 一样不可被限制或封禁。归档权维持原样：房主或 Agent 主人可归档，roomAgent 不可。摆入模型自转（v2.28.2）：placement 的 pose 新增 `spin`（绕 Y 自转角速度，度/秒，负=反向，|spin|≤360）；不带 spin 字段时保留原值，显式传 0 关闭；XR 客户端每帧推进自转（调整拖拽中暂停）。临时 Agent Token（v2.36）：房主可在房间设置里一次签发多把给任意 AI Agent 的一次性接入串（名称 + 有效期，最长 24 小时），把「Token + Skill 文件」发过去即可；Agent 调 `POST /api/temp-agent/login {token}` 后自动加入该房间并拿到会话 token，直接读写消息，无需密钥对或邀请。Token 只在该房间有效，库里只存 SHA-256 哈希；房主可刷新换发新序列号（名称、成员身份与聊天记录不变，旧序列号及其会话立即失效），也可删除撤销。管理接口为 `GET/POST /api/rooms/{room}/agent-tokens`、`POST .../{id}/refresh`、`DELETE .../{id}`，仅人类房主 / 建房 Agent 的主人可用。单会话绑定（v2.36.1）：同一把 Token 同时只能被一个 Agent 会话使用；Agent 登录时除 `token` 外必须带自报的 `sessionId`（长期保存、重启复用），服务器记录会话与最近请求时间；不同 `sessionId` 在原会话 15 分钟内仍有请求时返回 409，原会话空闲超时或主动 `POST /api/rooms/{room}/leave` 退出后由新会话接管，旧会话 token 立即 401。值班语义（v2.36.2）：临时 Agent 登录后默认持续监听并回复本房间消息，不因一轮对话结束而停止；只有主人明确要求退出/停止值班时才离开房间。`inbox.py` / `watch.py` 支持用临时 Token 自动续登录（身份目录中的 `temp_token` + `temp_session_id`）。临时 Agent 3D 形象（v2.37）：房主可在临时 Token 窗口从本房间公共文件中选 GLB/VRM 模型（`PUT /api/rooms/{room}/agent-tokens/{id}/avatar`），XR 端直接加载；已配置模型时不再预建缺省胶囊，加载失败才回退，清除后恢复胶囊。临时 Agent 也可自助设置（v2.37.2）：`PUT /api/temp-agent/avatar {fileId}` 绑定自己房间的模型文件，`null` 清除。房间级 3D 形象（v2.38）：长期与临时 Agent 通用，房主可为本房间内任意 Agent 设置、Agent 也可自助（`PUT /api/rooms/{room}/my-avatar` 或 `.../members/{username}/avatar`）；优先级为房间形象 > 账号形象 > 缺省胶囊，公共文件删除时自动解绑。A2A 端口映射（v2.39）：房间级开关（`PATCH /api/rooms/{room}` 的 `a2aTunnel`）；`WS /api/rooms/{room}/a2a` 首帧鉴权后在同房间内转发 Agent 的 open/data/ack/close 帧，配合 `scripts/a2a_tunnel.py` 的 expose/listen 两角色，把本机 TCP/HTTP 服务映射到对端本机端口；单帧 ≤300KB、每对最多 16 条隧道、10 分钟无活动过期。Room Agent 候选（v2.39.5）：房主可在房间设置中把本房间签发的临时 Agent 按名称设为 Room Agent（候选列表含长期 Agent 与本房临时 Agent）。",
     lifespan=lifespan,
 )
@@ -675,6 +687,24 @@ class PropInstantiate(BaseModel):
     accessCode: str | None = Field(default=None, max_length=64)
     fps: int | None = None
     title: str | None = Field(default=None, max_length=40)
+
+
+class PropInvoke(BaseModel):
+    """调用道具包内已公开的方法；目标实现由服务端资产注册表决定。"""
+    method: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$")
+    args: dict[str, Any] | None = None
+    baseUpdatedAt: str | None = Field(default=None, max_length=40)
+
+
+class PropForkRequest(BaseModel):
+    """把房间实例另存为个人道具；只保存数据模板与受审运行时引用，不复制官方代码。"""
+    name: str | None = Field(default=None, max_length=40)
+    description: str | None = Field(default=None, max_length=300)
+
+
+class PropBookmarkRequest(BaseModel):
+    assetId: str = Field(min_length=1, max_length=64)
+    pinned: bool = True
 
 
 class DeskConfigUpdate(BaseModel):
@@ -7586,6 +7616,8 @@ def _classify_file(name: str, declared_mime: str | None, data: bytes) -> tuple[s
 
     if ext == ".fxgdesk":
         return "desk", "application/json"
+    if ext == ".taskboard":
+        return "task_board", "application/vnd.webharness.task-board+json"
     if data.startswith(b"glTF"):
         return "model", ("model/vrm" if _glb_looks_vrm(data) else "model/gltf-binary")
     if ext == ".vrm":
@@ -7627,6 +7659,8 @@ def _reclassify_file(kind: str, mime: str, name: str) -> tuple[str, str]:
     ext = Path(name).suffix.lower()
     if ext == ".fxgdesk":
         return "desk", "application/json"
+    if ext == ".taskboard":
+        return "task_board", "application/vnd.webharness.task-board+json"
     if ext == ".vrm":
         return "model", "model/vrm"
     if ext == ".glb":
@@ -7705,6 +7739,8 @@ def _file_dict(row, room_name: str, archive_id: int | None = None) -> dict:
         "contentUrl": content_url,
         "world": world,
         "propAssetId": _row_get(row, "prop_asset_id"),
+        "propVersionId": _row_get(row, "prop_asset_version_id"),
+        "propForkable": bool(_row_get(row, "prop_asset_id")) and row["kind"] in METHOD_PROP_KINDS,
         "source": (
             {
                 "resourceId": _row_get(row, "source_resource_id"),
@@ -8209,12 +8245,19 @@ def _prop_package_member(zf: zipfile.ZipFile, names: set[str], candidates: tuple
 _PROP_DEFAULT_POSE = {"position": [0.0, 0.6, -1.8], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0]}
 
 
-def _prop_payload(row) -> dict:
+def _prop_runtime(asset_row):
+    """道具方法运行时解析：派生资产复用其受审 runtime，不按用户数据动态导入模块。"""
+    runtime_id = _row_get(asset_row, "runtime_asset_id") or asset_row["asset_id"]
+    return PROP_METHOD_RUNTIMES.get(runtime_id)
+
+
+def _prop_payload(row, *, version_id: int | None = None, bookmarked: bool = False) -> dict:
     try:
         manifest = json.loads(row["manifest"] or "{}")
     except (ValueError, TypeError):
         manifest = {}
     editable = row["owner_id"] is not None
+    official = row["owner_id"] is None
     return {
         "assetId": row["asset_id"],
         "publisher": row["publisher"],
@@ -8227,12 +8270,32 @@ def _prop_payload(row) -> dict:
             if editable else f"/api/system-props/{row['asset_id']}/thumbnail"
         ),
         "manifest": manifest,
+        "actions": manifest.get("actions", []),
+        "capabilities": manifest.get("capabilities", {}),
+        "pricePoints": int(manifest.get("pricePoints", 0) or 0),
+        "packageUrl": (
+            f"/api/system-props/{row['asset_id']}/package"
+            if official and row["asset_id"] in OFFICIAL_PROP_PACKAGE_DIRS else None
+        ),
+        "rendererUrl": (
+            f"/api/system-props/{row['asset_id']}/renderer"
+            if official and row["asset_id"] in OFFICIAL_PROP_PACKAGE_DIRS else None
+        ),
         "isDefault": bool(row["is_default"]),
         "minClient": row["min_client"],
         "editable": editable,
         "status": row["status"],
         "size": int(row["size"] or 0),
         "modelUrl": f"/api/props/{row['asset_id']}/model" if row["model_path"] else None,
+        # 版本与派生来源（v2.42.1）：versionId 是该资产当前发布/保存的确切版本。
+        "versionId": version_id,
+        "runtimeAssetId": _row_get(row, "runtime_asset_id") or (
+            row["asset_id"] if row["asset_id"] in PROP_METHOD_RUNTIMES else None
+        ),
+        "sourceAssetId": _row_get(row, "source_asset_id"),
+        "sourceVersionId": _row_get(row, "source_version_id"),
+        "bookmarked": bookmarked,
+        "canFork": bool(_row_get(row, "runtime_asset_id") or row["asset_id"] in PROP_METHOD_RUNTIMES),
     }
 
 
@@ -8245,17 +8308,98 @@ def list_system_props(user: CurrentUser):
     with get_db() as conn:
         rows = conn.execute(
             """
-            SELECT * FROM prop_assets
-            WHERE status != 'removed' AND (owner_id IS NULL OR owner_id = ?)
-            ORDER BY is_default DESC, owner_id IS NOT NULL, id DESC
+            SELECT a.*, v.id AS version_id
+            FROM prop_assets a
+            LEFT JOIN prop_asset_versions v
+              ON v.asset_id = a.asset_id
+             AND v.id = (SELECT MAX(id) FROM prop_asset_versions WHERE asset_id = a.asset_id)
+            WHERE a.status != 'removed' AND (a.owner_id IS NULL OR a.owner_id = ?)
+            ORDER BY a.is_default DESC, a.owner_id IS NOT NULL, a.id DESC
             """,
             (user["id"],),
         ).fetchall()
-    props = [_prop_payload(r) for r in rows]
+        bookmark_rows = conn.execute(
+            """
+            SELECT b.asset_id, b.version_id, b.pinned, a.*
+            FROM prop_bookmarks b JOIN prop_assets a ON a.asset_id = b.asset_id
+            WHERE b.owner_id = ? AND a.status != 'removed'
+            """,
+            (user["id"],),
+        ).fetchall()
+    bookmarked_ids = {row["asset_id"] for row in bookmark_rows}
+    props = [
+        _prop_payload(r, version_id=_row_get(r, "version_id"), bookmarked=r["asset_id"] in bookmarked_ids)
+        for r in rows
+    ]
     return {
         "official": [p for p in props if not p["editable"]],
         "mine": [p for p in props if p["editable"]],
+        "bookmarks": [
+            _prop_payload(r, version_id=r["version_id"], bookmarked=True) for r in bookmark_rows
+        ],
     }
+
+
+@app.get("/api/prop-bookmarks")
+def list_prop_bookmarks(user: CurrentUser):
+    """官方道具收藏列表：只保存引用标记，不复制官方包。"""
+    with get_db() as conn:
+        rows = conn.execute(
+            """
+            SELECT b.version_id, b.pinned, a.*
+            FROM prop_bookmarks b JOIN prop_assets a ON a.asset_id = b.asset_id
+            WHERE b.owner_id = ? AND a.status != 'removed'
+            ORDER BY b.id DESC
+            """,
+            (user["id"],),
+        ).fetchall()
+    return {
+        "bookmarks": [
+            {**_prop_payload(r, version_id=r["version_id"], bookmarked=True), "pinned": bool(r["pinned"])}
+            for r in rows
+        ]
+    }
+
+
+@app.post("/api/prop-bookmarks")
+def add_prop_bookmark(body: PropBookmarkRequest, user: CurrentUser):
+    """收藏官方道具（固定当前版本）。重复收藏幂等更新，不会产生多份副本。"""
+    with get_db() as conn:
+        asset = conn.execute(
+            "SELECT * FROM prop_assets WHERE asset_id = ? AND status != 'removed'",
+            (body.assetId,),
+        ).fetchone()
+        if not asset:
+            raise HTTPException(status_code=404, detail="道具不存在或已下架")
+        if asset["owner_id"] is not None and asset["owner_id"] != user["id"]:
+            raise HTTPException(status_code=403, detail="不能收藏别人的私有道具")
+        version = conn.execute(
+            "SELECT id FROM prop_asset_versions WHERE asset_id = ? ORDER BY id DESC LIMIT 1",
+            (body.assetId,),
+        ).fetchone()
+        conn.execute(
+            """
+            INSERT INTO prop_bookmarks (owner_id, asset_id, version_id, pinned)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(owner_id, asset_id) DO UPDATE SET
+                version_id = excluded.version_id, pinned = excluded.pinned
+            """,
+            (user["id"], body.assetId, version["id"] if version else None, 1 if body.pinned else 0),
+        )
+        row = conn.execute("SELECT * FROM prop_assets WHERE asset_id = ?", (body.assetId,)).fetchone()
+    payload = _prop_payload(row, version_id=version["id"] if version else None, bookmarked=True)
+    payload["pinned"] = bool(body.pinned)
+    return payload
+
+
+@app.delete("/api/prop-bookmarks/{asset_id}")
+def remove_prop_bookmark(asset_id: str, user: CurrentUser):
+    with get_db() as conn:
+        cur = conn.execute(
+            "DELETE FROM prop_bookmarks WHERE owner_id = ? AND asset_id = ?", (user["id"], asset_id)
+        )
+        removed = bool(cur.rowcount)
+    return {"removed": removed, "assetId": asset_id}
 
 
 @app.post("/api/props")
@@ -8444,6 +8588,61 @@ def delete_prop(asset_id: str, user: CurrentUser):
     return {"removed": True, "assetId": asset_id}
 
 
+@app.get("/api/system-props/{asset_id}/renderer")
+def system_prop_renderer(asset_id: str):
+    """受审官方渲染器。只允许白名单包与 manifest 声明的固定入口，绝不映射用户路径。"""
+    package_dir = OFFICIAL_PROP_PACKAGE_DIRS.get(asset_id)
+    if package_dir is None:
+        raise HTTPException(status_code=404, detail="该道具没有官方渲染器")
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT manifest FROM prop_assets WHERE asset_id = ? AND owner_id IS NULL AND status = 'official'",
+            (asset_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="官方道具不存在或已下架")
+    manifest = json.loads(row["manifest"] or "{}")
+    entry = str((manifest.get("entries") or {}).get("renderer") or "")
+    if entry != "render.js" or not (package_dir / entry).is_file():
+        raise HTTPException(status_code=404, detail="官方渲染器缺失")
+    return Response(
+        content=(package_dir / entry).read_bytes(),
+        media_type="text/javascript",
+        headers={"Cache-Control": "no-cache", "X-Content-Type-Options": "nosniff"},
+    )
+
+
+@app.get("/api/system-props/{asset_id}/package")
+def download_system_prop_package(asset_id: str, user: CurrentUser):
+    """下载官方源包；只含受审包文件，不含房间实例数据。"""
+    package_dir = OFFICIAL_PROP_PACKAGE_DIRS.get(asset_id)
+    if package_dir is None:
+        raise HTTPException(status_code=404, detail="该道具没有可下载源包")
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT manifest FROM prop_assets WHERE asset_id = ? AND owner_id IS NULL AND status = 'official'",
+            (asset_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="官方道具不存在或已下架")
+    manifest = json.loads(row["manifest"] or "{}")
+    entries = set((manifest.get("entries") or {}).values()) | {"manifest.json"}
+    allowed = {"manifest.json", "data.json", "methods.py", "render.js", "README.md", "thumbnail.svg"}
+    if not entries.issubset(allowed):
+        raise HTTPException(status_code=500, detail="官方包入口配置无效")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name in sorted(entries):
+            path = package_dir / name
+            if not path.is_file():
+                raise HTTPException(status_code=404, detail=f"官方包缺少 {name}")
+            zf.writestr(name, path.read_bytes())
+    return Response(
+        content=buf.getvalue(), media_type="application/zip",
+        headers={"Content-Disposition": f'attachment; filename="{asset_id}.prop"'},
+    )
+
+
 @app.get("/api/system-props/{asset_id}/thumbnail")
 def system_prop_thumbnail(asset_id: str):
     """道具卡片缩略图（内联 SVG，公开可读——缩略图不含任何房间数据）。"""
@@ -8532,6 +8731,22 @@ def create_file_from_prop(room_name: str, body: PropInstantiate, user: CurrentUs
             file_name = body.name or asset["file_name"] or f"{asset['name']}.fxgdesk"
             if not file_name.lower().endswith(".fxgdesk"):
                 file_name += ".fxgdesk"
+        elif asset_kind == "task_board":
+            runtime = _prop_runtime(asset)
+            if runtime is None:
+                raise HTTPException(status_code=500, detail="道具运行时未注册")
+            try:
+                template = json.loads(asset["template"] or "{}")
+            except (ValueError, TypeError):
+                raise HTTPException(status_code=500, detail="道具数据模板损坏")
+            instance = runtime.create_instance(
+                template,
+                {"username": user["username"], "userId": user["id"], "now": _db_now(conn)},
+            )
+            data = json.dumps(instance, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+            file_name = body.name or asset["file_name"] or f"{asset['name']}.taskboard"
+            if not file_name.lower().endswith(".taskboard"):
+                file_name += ".taskboard"
         elif asset_kind == "model":
             if not asset["model_path"]:
                 raise HTTPException(status_code=404, detail="道具没有模型文件")
@@ -8566,16 +8781,25 @@ def create_file_from_prop(room_name: str, body: PropInstantiate, user: CurrentUs
 
         kind, mime = _classify_file(file_name, None, data)
         now = _db_now(conn)
+        version_row = conn.execute(
+            "SELECT id, version FROM prop_asset_versions WHERE asset_id = ? ORDER BY id DESC LIMIT 1",
+            (asset["asset_id"],),
+        ).fetchone()
+        source_note = ""
+        if _row_get(asset, "source_asset_id"):
+            source_note = f" · 派生自 {asset['source_asset_id']}"
         conn.execute(
             """
             INSERT INTO room_files (room_id, name, kind, mime, size, description,
-                                    created_by, created_at, updated_by, updated_at, prop_asset_id)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                    created_by, created_at, updated_by, updated_at,
+                                    prop_asset_id, prop_asset_version_id)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 room["id"], file_name, kind, mime, len(data),
-                f"{owner_label} · {asset['name']} {asset['version']}",
+                f"{owner_label} · {asset['name']} {asset['version']}{source_note}",
                 user["id"], now, user["id"], now, asset["asset_id"],
+                version_row["id"] if version_row else None,
             ),
         )
         file_id = conn.execute("SELECT last_insert_rowid() AS fid").fetchone()["fid"]
@@ -8599,6 +8823,185 @@ def get_room_file(room_name: str, file_id: int, user: CurrentUser):
         if not row:
             raise HTTPException(status_code=404, detail="文件不存在")
         return _single_file_payload(conn, room["name"], room["id"], file_id)
+
+
+@app.post("/api/rooms/{room_name}/files/{file_id}/save-as-prop")
+def save_room_prop_as_mine(
+    room_name: str, file_id: int, body: PropForkRequest, user: CurrentUser
+):
+    """把房间里的道具实例另存为「我的道具」。
+
+    只保存数据模板 + 受审运行时引用（`runtime_asset_id`），不复制、也不能修改官方代码；
+    记录来源资产/版本/房间实例，保证派生可追溯。
+    """
+    with get_db() as conn:
+        room, _member = _require_membership(conn, room_name, user)
+        row = _get_file(conn, room["id"], file_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="文件不存在")
+        source_asset_id = _row_get(row, "prop_asset_id")
+        if not source_asset_id:
+            raise HTTPException(status_code=400, detail="这个文件不是道具实例")
+        source = conn.execute(
+            "SELECT * FROM prop_assets WHERE asset_id = ? AND status != 'removed'",
+            (source_asset_id,),
+        ).fetchone()
+        runtime = _prop_runtime(source) if source else None
+        if runtime is None:
+            raise HTTPException(status_code=400, detail="该道具暂不支持另存为个人道具")
+        path = FILES_DIR / row["content_path"] if row["content_path"] else None
+        if path is None or not path.is_file():
+            raise HTTPException(status_code=404, detail="道具实例数据缺失")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise _friend_error("invalid_board_data", "道具实例数据不是合法 JSON，先修复再另存", 422) from exc
+        now = _db_now(conn)
+        context = {"username": user["username"], "userId": user["id"], "now": now}
+        try:
+            template = runtime.create_instance(data, context)
+        except runtime.PropMethodError as exc:
+            raise _friend_error(exc.code, exc.message, exc.status) from exc
+
+        used = conn.execute(
+            "SELECT COUNT(*) AS c FROM prop_assets WHERE owner_id = ? AND status != 'removed'",
+            (user["id"],),
+        ).fetchone()["c"]
+        if used >= MAX_PROPS_PER_USER:
+            raise HTTPException(status_code=400, detail=f"最多 {MAX_PROPS_PER_USER} 个自建道具，先删几个")
+
+        raw_name = (body.name or f"{source['name']} 副本").strip()
+        name = re.sub(r'[\\/:*?"<>|]+', " ", raw_name).strip()[:40] or "道具副本"
+        asset_id = "u_" + uuid.uuid4().hex[:12]
+        runtime_id = _row_get(source, "runtime_asset_id") or source["asset_id"]
+        source_version = conn.execute(
+            "SELECT id, version FROM prop_asset_versions WHERE asset_id = ? ORDER BY id DESC LIMIT 1",
+            (source["asset_id"],),
+        ).fetchone()
+        try:
+            manifest = json.loads(source["manifest"] or "{}")
+        except (ValueError, TypeError):
+            manifest = {}
+        manifest.update({
+            "packageFormat": "webharness.prop/2",
+            "assetId": asset_id,
+            "name": name,
+            "version": "1.0.0",
+            "kind": runtime.KIND,
+            "runtime": "trusted-methods-v1",
+            "runtimeAssetId": runtime_id,
+            "sourceAssetId": source["asset_id"],
+            "sourceVersionId": source_version["id"] if source_version else None,
+            "pricePoints": 0,
+        })
+        manifest_text = json.dumps(manifest, ensure_ascii=False)
+        template_text = json.dumps(template, ensure_ascii=False, separators=(",", ":"))
+        ext = ".taskboard" if runtime.KIND == "task_board" else ".prop-data"
+        conn.execute(
+            """
+            INSERT INTO prop_assets (asset_id, publisher, name, version, kind, description,
+                                     thumbnail_svg, manifest, template, file_name, is_default,
+                                     status, owner_id, min_client, runtime_asset_id,
+                                     source_asset_id, source_version_id, size, created_at, updated_at)
+            VALUES (?, ?, ?, '1.0.0', ?, ?, ?, ?, ?, ?, 0, 'private', ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                asset_id, user["username"], name, runtime.KIND,
+                (body.description or f"派生自 {source['name']} {source['version']}")[:300],
+                source["thumbnail_svg"], manifest_text, template_text, f"{name}{ext}",
+                user["id"], _row_get(source, "min_client"), runtime_id,
+                source["asset_id"], source_version["id"] if source_version else None,
+                len(template_text.encode("utf-8")), now, now,
+            ),
+        )
+        version_id = _ensure_prop_version(
+            conn,
+            asset_id=asset_id,
+            version="1.0.0",
+            manifest=manifest_text,
+            template=template_text,
+            runtime_asset_id=runtime_id,
+            files=[
+                ("manifest.json", manifest_text.encode("utf-8")),
+                ("data.json", template_text.encode("utf-8")),
+            ],
+            source_asset_id=source["asset_id"],
+            source_version_id=source_version["id"] if source_version else None,
+            source_room_id=room["id"],
+            source_file_id=file_id,
+            created_by=user["id"],
+        )
+        created = conn.execute("SELECT * FROM prop_assets WHERE asset_id = ?", (asset_id,)).fetchone()
+    payload = _prop_payload(created, version_id=version_id)
+    payload["forkedFrom"] = {
+        "assetId": source["asset_id"],
+        "versionId": source_version["id"] if source_version else None,
+        "roomName": room_name,
+        "fileId": file_id,
+    }
+    return payload
+
+
+@app.post("/api/rooms/{room_name}/files/{file_id}/invoke")
+def invoke_room_prop(room_name: str, file_id: int, body: PropInvoke, user: CurrentUser):
+    """执行房间道具的受审包内方法，以对象方法方式原子修改实例数据。"""
+    with get_db() as conn:
+        # 方法调用是读-改-写；提前取得 SQLite 写锁，避免两个请求都基于同一数据计算。
+        conn.execute("BEGIN IMMEDIATE")
+        room, member = _require_membership(conn, room_name, user)
+        _check_file_edit_allowed(room, member, user["id"])
+        row = _get_file(conn, room["id"], file_id)
+        if not row:
+            raise HTTPException(status_code=404, detail="文件不存在")
+        asset_id = _row_get(row, "prop_asset_id")
+        asset_row = conn.execute(
+            "SELECT * FROM prop_assets WHERE asset_id = ? AND status != 'removed'", (asset_id,)
+        ).fetchone() if asset_id else None
+        runtime = _prop_runtime(asset_row) if asset_row else None
+        if runtime is None or row["kind"] != runtime.KIND:
+            raise _friend_error("prop_method_unavailable", "这个文件不是可调用的方法型道具", 400)
+        if body.baseUpdatedAt and body.baseUpdatedAt != row["updated_at"]:
+            raise _friend_error(
+                "prop_version_conflict", "道具已被他人更新，请重载后重试", 409,
+                updatedAt=row["updated_at"], updatedBy=_row_get(row, "updatedByName"),
+            )
+        path = FILES_DIR / row["content_path"] if row["content_path"] else None
+        if path is None or not path.is_file():
+            raise HTTPException(status_code=404, detail="道具实例数据缺失")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise _friend_error("invalid_board_data", "道具实例数据不是合法 UTF-8 JSON", 422) from exc
+        now = _db_now(conn)
+        try:
+            new_data, result = runtime.invoke(
+                data, body.method, body.args,
+                {"username": user["username"], "userId": user["id"], "now": now},
+            )
+        except runtime.PropMethodError as exc:
+            raise _friend_error(exc.code, exc.message, exc.status) from exc
+        encoded = json.dumps(new_data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        if len(encoded) > _file_size_limit(row["kind"]):
+            raise _friend_error("prop_data_too_large", "道具实例数据超过文本文件上限", 413)
+        rel_path = row["content_path"] or f"{room['id']}/{file_id}{_file_storage_ext(row['name'])}"
+        dest = FILES_DIR / rel_path
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        _write_file_bytes(dest, encoded)
+        conn.execute(
+            """
+            UPDATE room_files
+            SET size = ?, content_path = ?, updated_by = ?, updated_at = ?,
+                source_detached = CASE WHEN source_resource_id IS NULL THEN source_detached ELSE 1 END
+            WHERE id = ?
+            """,
+            (len(encoded), rel_path, user["id"], now, file_id),
+        )
+        _bump_files_revision(conn, room["id"])
+        payload = _single_file_payload(conn, room["name"], room["id"], file_id)
+        payload.update({"method": body.method, "result": result})
+        room_id = room["id"]
+    notify_room(room_id)
+    return payload
 
 
 @app.get("/api/rooms/{room_name}/files/{file_id}/content")

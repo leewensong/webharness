@@ -1,0 +1,267 @@
+"""Pure data methods for the official task-board prop.
+
+This module is reviewed and explicitly registered by the server. User input is never
+used as an import path. All methods return a new board object and leave the input intact.
+"""
+
+from __future__ import annotations
+
+import copy
+import datetime as _datetime
+import re
+import uuid
+
+STATUS_IDS = ("todo", "assigned", "in_progress", "blocked", "review", "done")
+KIND = "task_board"
+PRIORITIES = ("low", "normal", "high")
+MAX_TASKS = 500
+
+
+class PropMethodError(ValueError):
+    def __init__(self, code: str, message: str, status: int = 400):
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status = status
+
+
+def _fail(code: str, message: str, status: int = 400):
+    raise PropMethodError(code, message, status)
+
+
+def _validate_board(data):
+    if not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
+        _fail("invalid_board_data", "看板数据损坏：缺少 tasks 数组", 422)
+    columns = data.get("columns")
+    if not isinstance(columns, list) or [c.get("id") for c in columns if isinstance(c, dict)] != list(STATUS_IDS):
+        _fail("invalid_board_data", "看板数据损坏：六列定义不完整", 422)
+    ids = set()
+    for task in data["tasks"]:
+        if not isinstance(task, dict) or not isinstance(task.get("id"), str) or task.get("status") not in STATUS_IDS:
+            _fail("invalid_board_data", "看板数据损坏：任务 id/status 无效", 422)
+        if task["id"] in ids:
+            _fail("invalid_board_data", "看板数据损坏：任务 id 重复", 422)
+        ids.add(task["id"])
+
+
+def create_instance(template, context):
+    """Create isolated room data from a package template or a saved fork.
+
+    The fork keeps its saved tasks (they are the starting content); every instance still
+    gets a fresh board id and provenance timestamps, so rooms never share identity.
+    """
+    data = copy.deepcopy(template)
+    data["boardId"] = "b_" + uuid.uuid4().hex[:16]
+    tasks = data.get("tasks")
+    if not isinstance(tasks, list):
+        tasks = []
+    data["tasks"] = [copy.deepcopy(task) for task in tasks[:MAX_TASKS] if isinstance(task, dict)]
+    for task in data["tasks"]:
+        task.setdefault("priority", "normal")
+        task.setdefault("blockedReason", "")
+        task.setdefault("description", "")
+        task.setdefault("assignee", "")
+        task.setdefault("dueDate", "")
+    data["createdAt"] = data["updatedAt"] = context["now"]
+    data["createdBy"] = data["updatedBy"] = context["username"]
+    _validate_board(data)
+    return data
+
+
+def _args(value):
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        _fail("invalid_arguments", "args 必须是对象")
+    return value
+
+
+def _string(args, key, *, required=False, allow_empty=False, max_chars, default=None):
+    if key not in args:
+        if required:
+            _fail("missing_argument", f"缺少参数 {key}")
+        return default
+    value = args[key]
+    if not isinstance(value, str):
+        _fail("invalid_argument", f"{key} 必须是字符串")
+    value = value.strip()
+    if not value and not allow_empty:
+        _fail("invalid_argument", f"{key} 不能为空")
+    if len(value) > max_chars:
+        _fail("argument_too_long", f"{key} 最多 {max_chars} 字")
+    return value
+
+
+def _status(value, default="todo"):
+    status = default if value is None else value
+    if status not in STATUS_IDS:
+        _fail("invalid_status", "未知任务状态；可用：" + ", ".join(STATUS_IDS))
+    return status
+
+
+def _priority(value, default="normal"):
+    priority = default if value is None else value
+    if priority not in PRIORITIES:
+        _fail("invalid_priority", "priority 只接受 low / normal / high")
+    return priority
+
+
+def _due_date(value):
+    if value in (None, ""):
+        return ""
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        _fail("invalid_due_date", "dueDate 必须是 YYYY-MM-DD")
+    try:
+        _datetime.date.fromisoformat(value)
+    except ValueError:
+        _fail("invalid_due_date", "dueDate 不是有效日期")
+    return value
+
+
+def _find(board, task_id):
+    for index, task in enumerate(board["tasks"]):
+        if task["id"] == task_id:
+            return index, task
+    _fail("task_not_found", "任务不存在或已被删除", 404)
+
+
+def _touch(board, task, context):
+    task["updatedAt"] = context["now"]
+    task["updatedBy"] = context["username"]
+    board["updatedAt"] = context["now"]
+    board["updatedBy"] = context["username"]
+
+
+def _add(board, args, context):
+    if len(board["tasks"]) >= MAX_TASKS:
+        _fail("task_limit_exceeded", f"每个看板最多 {MAX_TASKS} 个任务")
+    title = _string(args, "title", required=True, max_chars=160)
+    status = _status(args.get("status"))
+    assignee = _string(args, "assignee", allow_empty=True, max_chars=64, default="")
+    priority = _priority(args.get("priority"))
+    description = _string(args, "description", allow_empty=True, max_chars=4000, default="")
+    due_date = _due_date(args.get("dueDate"))
+    blocked_reason = _string(args, "blockedReason", allow_empty=True, max_chars=1000, default="")
+    if status == "blocked" and not blocked_reason:
+        _fail("blocked_reason_required", "添加到受阻列时必须填写 blockedReason")
+    task = {
+        "id": "t_" + uuid.uuid4().hex[:16],
+        "title": title,
+        "status": status,
+        "description": description,
+        "assignee": assignee,
+        "priority": priority,
+        "dueDate": due_date,
+        "blockedReason": blocked_reason if status == "blocked" else "",
+        "createdAt": context["now"],
+        "createdBy": context["username"],
+        "updatedAt": context["now"],
+        "updatedBy": context["username"],
+        "completedAt": context["now"] if status == "done" else None,
+    }
+    board["tasks"].append(task)
+    _touch(board, task, context)
+    return {"task": copy.deepcopy(task)}
+
+
+def _update(board, args, context):
+    task_id = _string(args, "taskId", required=True, max_chars=64)
+    _, task = _find(board, task_id)
+    changed = False
+    if "title" in args:
+        task["title"] = _string(args, "title", required=True, max_chars=160)
+        changed = True
+    if "description" in args:
+        task["description"] = _string(args, "description", allow_empty=True, max_chars=4000)
+        changed = True
+    if "assignee" in args:
+        task["assignee"] = _string(args, "assignee", allow_empty=True, max_chars=64)
+        changed = True
+    if "priority" in args:
+        task["priority"] = _priority(args.get("priority"))
+        changed = True
+    if "dueDate" in args:
+        task["dueDate"] = _due_date(args.get("dueDate"))
+        changed = True
+    if "blockedReason" in args:
+        if task["status"] != "blocked":
+            _fail("task_not_blocked", "只有受阻任务可以设置 blockedReason")
+        reason = _string(args, "blockedReason", required=True, max_chars=1000)
+        task["blockedReason"] = reason
+        changed = True
+    if not changed:
+        _fail("no_changes", "没有可更新的任务字段；状态迁移请调用 moveTask")
+    _touch(board, task, context)
+    return {"task": copy.deepcopy(task)}
+
+
+def _move(board, args, context):
+    task_id = _string(args, "taskId", required=True, max_chars=64)
+    to_status = _status(args.get("toStatus"), default=None)
+    old_index, task = _find(board, task_id)
+    old_status = task["status"]
+    reason = _string(args, "blockedReason", allow_empty=True, max_chars=1000, default="")
+    if to_status == "blocked" and not (reason or task.get("blockedReason")):
+        _fail("blocked_reason_required", "迁入受阻列时必须填写 blockedReason")
+    to_index = args.get("toIndex")
+    if to_index is not None and (isinstance(to_index, bool) or not isinstance(to_index, int)):
+        _fail("invalid_argument", "toIndex 必须是整数")
+
+    board["tasks"].pop(old_index)
+    task["status"] = to_status
+    if to_status == "blocked":
+        task["blockedReason"] = reason or task.get("blockedReason") or ""
+    elif old_status == "blocked":
+        task["blockedReason"] = ""
+    if to_status == "done" and old_status != "done":
+        task["completedAt"] = context["now"]
+    elif to_status != "done":
+        task["completedAt"] = None
+
+    target_global = [i for i, item in enumerate(board["tasks"]) if item["status"] == to_status]
+    if to_index is None:
+        insert_at = target_global[-1] + 1 if target_global else len(board["tasks"])
+    else:
+        local_index = max(0, min(int(to_index), len(target_global)))
+        insert_at = target_global[local_index] if local_index < len(target_global) else (
+            target_global[-1] + 1 if target_global else len(board["tasks"])
+        )
+    board["tasks"].insert(insert_at, task)
+    _touch(board, task, context)
+    return {"task": copy.deepcopy(task)}
+
+
+def _delete(board, args, context):
+    task_id = _string(args, "taskId", required=True, max_chars=64)
+    index, task = _find(board, task_id)
+    board["tasks"].pop(index)
+    board["updatedAt"] = context["now"]
+    board["updatedBy"] = context["username"]
+    return {"deletedTaskId": task["id"]}
+
+
+def _set_title(board, args, context):
+    board["title"] = _string(args, "title", required=True, max_chars=80)
+    board["updatedAt"] = context["now"]
+    board["updatedBy"] = context["username"]
+    return {"title": board["title"]}
+
+
+METHODS = {
+    "addTask": _add,
+    "updateTask": _update,
+    "moveTask": _move,
+    "deleteTask": _delete,
+    "setBoardTitle": _set_title,
+}
+
+
+def invoke(data, method, args, context):
+    _validate_board(data)
+    handler = METHODS.get(method)
+    if handler is None:
+        _fail("unknown_prop_method", "未知任务看板方法", 404)
+    board = copy.deepcopy(data)
+    result = handler(board, _args(args), context)
+    _validate_board(board)
+    return board, result

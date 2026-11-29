@@ -8,6 +8,16 @@ POST /files（上传/新建） → PUT /files/{id}/placement（摆入） → XR 
                          world_visible=1 + world_pose{position,rotation,scale,spin}
 ```
 
+## 0. 方法型道具：任务看板（v2.42）
+
+文件面板 →「系统道具」→「官方」→「任务看板」可零积分加入房间。2D 预览是六列看板：待办、已分配、进行中、受阻、待审核、完成；每列显示数量并可直接添加，卡片支持编辑、拖放、状态移动和删除。
+
+看板是 `kind=task_board` 的 `.taskboard` JSON 共同文件，同时注册为 XR 道具，可摆入空间显示同一数据。人类与 Agent 都通过 `POST /api/rooms/{room}/files/{fileId}/invoke` 调 `addTask/updateTask/moveTask/deleteTask/setBoardTitle`，写操作携带最新 `updatedAt` 作为 `baseUpdatedAt`。普通成员可调用方法但仍受共同文件写权限约束；官方方法/渲染代码不能由房间成员修改。
+
+官方源包：`app/prop_packages/task_board/`；下载 `GET /api/system-props/task-board/package`。实例数据损坏时可下载或用共同文件编辑器修复 JSON，但日常修改应优先走包内方法。
+
+**另存与收藏（v2.42）**：文件行「另存为我的道具」把当前实例数据（含已有任务）存成自己的私有模板（`POST .../save-as-prop`），派生只引用官方受审运行时、不复制代码；「系统道具」弹窗右上角 ☆ 收藏官方道具，收藏只是引用标记，可在「⭐ 收藏」页快速取用。详见 `docs/SYSTEM_PROPS.md`「版本、派生与收藏」。
+
 ## 1. 哪些文件能当道具
 
 | kind | 典型文件 | 分组 | 同时常驻上限 | 3D 表现 |
@@ -17,6 +27,7 @@ POST /files（上传/新建） → PUT /files/{id}/placement（摆入） → XR 
 | `video` / `audio` | `.mp4` `.webm` `.mp3` `.wav` | media | **3** | 媒体播放器（共享播放状态） |
 | `markdown` / `text` | `.md` `.txt` `.json` … | doc | **8** | 文档卷轴（可翻页） |
 | `desk` | `.fxgdesk`（JSON 描述） | desk | **3** | 实时桌面显示器（CUA over A2A） |
+| `task_board` | `.taskboard`（六列任务 JSON） | board | **4** | 空间任务看板；添加操作经包内 invoke 方法 |
 
 上限按**分组**计（`WORLD_LIMITS`），不是按 kind：图片和 SVG 共享 12 个名额。超限返回 400，提示先收起同类道具。
 

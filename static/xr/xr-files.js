@@ -953,6 +953,7 @@ export function createXRFiles(opts) {
         } else if (propHost.has(kind)) {
           const prop = await propHost.create(kind, {
             file: rec.file, fetchText, fetchBlob, token, relay, t, tf, hud, camera,
+            canEdit: () => opts.canEdit(),
             isPresenting: opts.isPresenting || (() => false),
             onStatus: (text, kind2) => {
               if (statusEl && kind2 === "error" && text) statusEl.textContent = `${kindIcon(kind)} ${text}`;

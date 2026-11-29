@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "boardId": "",
+  "title": "任务看板",
+  "columns": [
+    {"id": "todo", "label": {"zh": "待办", "en": "To do"}},
+    {"id": "assigned", "label": {"zh": "已分配", "en": "Assigned"}},
+    {"id": "in_progress", "label": {"zh": "进行中", "en": "In progress"}},
+    {"id": "blocked", "label": {"zh": "受阻", "en": "Blocked"}},
+    {"id": "review", "label": {"zh": "待审核", "en": "Review"}},
+    {"id": "done", "label": {"zh": "完成", "en": "Done"}}
+  ],
+  "tasks": [],
+  "createdAt": "",
+  "createdBy": "",
+  "updatedAt": "",
+  "updatedBy": ""
+}

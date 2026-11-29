@@ -55,6 +55,8 @@ server.on("upgrade", (req, sock) => {
     "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
     `Sec-WebSocket-Accept: ${wsAccept(key)}\r\n\r\n`);
   let buf = Buffer.alloc(0);
+  sock.on("error", () => {});
+  sock.on("close", () => {});
   sock.on("data", (d) => {
     buf = Buffer.concat([buf, d]);
     for (;;) {
@@ -71,6 +73,17 @@ server.on("upgrade", (req, sock) => {
       buf = buf.subarray(off + len);
       if (op === 0x8) {
         const fb = Buffer.alloc(2); fb[0] = 0x88; fb[1] = 0x00; sock.write(fb); sock.end(); return;
+      }
+      if (op === 0x2 && payload[0] === 1) {
+        /* 回一个大二进制帧（走 127 扩展长度；经 expose 分片 32KB 到 listen 端） */
+        const big = Buffer.alloc(200000, 0x42); big[0] = 0x91;
+        const hdr = Buffer.alloc(10); hdr[0] = 0x82; hdr[1] = 127; hdr.writeUInt32BE(big.length, 6);
+        sock.write(Buffer.concat([hdr, big])); continue;
+      }
+      if (op === 0x2 && payload[0] === 2) {
+        const big = Buffer.alloc(60000, 0x43); big[0] = 0x92;
+        const hdr = Buffer.alloc(4); hdr[0] = 0x82; hdr[1] = 126; hdr.writeUInt16BE(big.length, 2);
+        sock.write(Buffer.concat([hdr, big])); continue;
       }
       if (op === 0x1) {
         const txt = Buffer.from("echo:" + payload.toString("utf8"));
@@ -95,11 +108,14 @@ const relay = {
 const socks = new Map();
 let listenStream = null;
 /* 等价于真中继 onmessage 的分发：data → 原始字节入缓冲；ack → 释放窗口；close → 关流 */
+const conns = new Map(); /* conn id → listen 端流（真中继按 conn 分发） */
 function toListen(frame) {
-  if (!listenStream) return;
-  if (frame.type === "data") listenStream._push(new Uint8Array(Buffer.from(frame.b, "base64")));
-  else if (frame.type === "ack") listenStream.ack(frame.bytes || 0);
-  else if (frame.type === "close") listenStream._close("peer closed");
+  const target = conns.get(frame.conn) || listenStream;
+  if (!target) return;
+ 
+  if (frame.type === "data") target._push(new Uint8Array(Buffer.from(frame.b, "base64")));
+  else if (frame.type === "ack") target.ack(frame.bytes || 0);
+  else if (frame.type === "close") target._close("peer closed");
 }
 async function pump() {
   while (rx.length) {
@@ -107,6 +123,7 @@ async function pump() {
     if (f.type === "open") {
       const s = net.connect(port, "127.0.0.1");
       socks.set(f.conn, s);
+      conns.set(f.conn, listenStream);
       s.on("data", async (d) => {
         /* 按对端窗口分片发送，并等待 ack（这里只记录在途，不真正阻塞） */
         for (let o = 0; o < d.length; o += CHUNK) {
@@ -177,6 +194,28 @@ st.open();
   const ev = await Promise.race([closed, sleep(1000).then(() => null)]);
   check("A2AWebSocket close 握手", !!ev, "no close event");
 }
+/* 7. 大二进制帧（服务端不掩码；127 / 126 扩展长度；跨多个 32KB 分片） */
+{
+  /* 同一条 TCP 已被上一个 WS 升级占用：新开一条流（新 conn id） */
+  const st2 = new A2AStream(relay, "Agent005", port);
+  listenStream = st2;
+  st2.open();
+  await sleep(50);
+  const ws = new A2AWebSocket(st2, `ws://127.0.0.1:${port}/remotedesk/ws`);
+  ws.binaryType = "arraybuffer";
+  const got = [];
+  ws.onmessage = (ev) => got.push(ev.data);
+  await new Promise((r) => { ws.onopen = r; });
+  ws.send(new Uint8Array([1, 0, 0]));
+  ws.send(new Uint8Array([2, 0, 0]));
+  await sleep(400);
+  const a = got[0] ? new Uint8Array(getData(got[0])) : new Uint8Array(0);
+  const b = got[1] ? new Uint8Array(getData(got[1])) : new Uint8Array(0);
+  check("200000B 二进制帧（127 扩展长度，7 个分片）完整", a.length === 200000 && a[0] === 0x91 && a[199999] === 0x42, `len=${a.length}`);
+  check("60000B 二进制帧（126 扩展长度）完整", b.length === 60000 && b[0] === 0x92 && b[59999] === 0x43, `len=${b.length}`);
+  ws.close();
+}
+function getData(d) { return d instanceof ArrayBuffer ? new Uint8Array(d) : (d.buffer ? new Uint8Array(d.buffer, d.byteOffset, d.byteLength) : d); }
 st.close();
 server.close();
 console.log(failures ? `\n${failures} FAILED` : "\nALL PASS");

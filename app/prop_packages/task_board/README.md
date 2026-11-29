@@ -1,0 +1,83 @@
+# 任务看板（task-board）
+
+官方零积分方法型道具。每个房间实例有独立 `data.json` 快照，六列固定为：待办 `todo`、已分配 `assigned`、进行中 `in_progress`、受阻 `blocked`、待审核 `review`、完成 `done`。
+
+## 使用
+
+文件面板 → 系统道具 → 官方 → 任务看板 → 添加到房间。点击房间文件即可打开 2D 看板；在 3D 文件面板中可摆入空间。
+
+普通成员可以调用方法修改数据，但仍受房间 `canEditFiles`、`filesLocked` 和归档只读约束。官方包的 `methods.py` 与 `render.js` 只能经平台发布流程修改，房间成员不能借 invoke 改代码。
+
+## 数据修改原则
+
+优先使用下列方法，不要手改任务数组。只有修复损坏数据或做尚未封装的操作时才直接替换 `.taskboard` JSON；重复手工操作应后续补成包内方法。
+
+所有写调用建议先读文件元数据，携带最新 `updatedAt` 作为 `baseUpdatedAt`。409 表示他人已更新：重新读取，再决定是否重试，不要直接强制覆盖。
+
+## 方法
+
+统一端点：
+
+```http
+POST /api/rooms/{room}/files/{fileId}/invoke
+Authorization: Bearer <token>
+Content-Type: application/json
+```
+
+### 新增
+
+```json
+{
+  "method": "addTask",
+  "baseUpdatedAt": "<file.updatedAt>",
+  "args": {
+    "title": "联调任务看板",
+    "status": "todo",
+    "assignee": "wilson",
+    "description": "验证 2D 与 XR",
+    "priority": "high",
+    "dueDate": "2026-12-01"
+  }
+}
+```
+
+`priority`：`low` / `normal` / `high`。添加到 `blocked` 时必须提供 `blockedReason`。
+
+### 编辑字段
+
+```json
+{
+  "method": "updateTask",
+  "args": {"taskId": "t_…", "title": "新标题", "assignee": "Agent005", "priority": "normal"}
+}
+```
+
+可改 `title/description/assignee/priority/dueDate/blockedReason`，不要在此传状态。
+
+### 移动与排序
+
+```json
+{
+  "method": "moveTask",
+  "args": {"taskId": "t_…", "toStatus": "in_progress", "toIndex": 0}
+}
+```
+
+`toIndex` 是目标列从 0 开始的位置，可省略表示列尾。迁入 `blocked` 必须有原因；迁入 `done` 自动记录完成时间。
+
+### 删除与改看板标题
+
+```json
+{"method":"deleteTask","args":{"taskId":"t_…"}}
+{"method":"setBoardTitle","args":{"title":"WebHarness 开发看板"}}
+```
+
+## 包文件
+
+- `manifest.json`：入口、方法、能力和限制。
+- `data.json`：不可变初始模板；房间实例创建后独立。
+- `methods.py`：受审纯数据方法，服务端显式注册，不支持用户动态 import。
+- `render.js`：2D/XR 渲染函数。
+- `thumbnail.svg`：目录缩略图。
+
+官方包下载不包含任何房间任务数据。

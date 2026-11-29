@@ -30,6 +30,15 @@ try {
   }, { token: login.token });
   const errors = [];
   page.on('pageerror', e => errors.push(String(e)));
+  if (process.env.WH_DEBUG) {
+    page.on('console', m => console.log('CONSOLE', m.type(), m.text().slice(0, 300)));
+    page.on('requestfailed', r => console.log('REQFAIL', r.url().slice(0, 160), r.failure()?.errorText));
+    page.on('websocket', ws => {
+      console.log('WS-OPEN', ws.url().slice(0, 200));
+      ws.on('socketerror', e => console.log('WS-ERR', ws.url().slice(0, 120), e));
+      ws.on('close', () => console.log('WS-CLOSE', ws.url().slice(0, 120)));
+    });
+  }
   await page.route('**/static/xr/cua-live-desktop.js', async route => {
     const response = await route.fetch();
     let body = await response.text();
@@ -55,7 +64,12 @@ try {
       p.samples.push({ t: performance.now(), ahead: end - v.currentTime, currentTime: v.currentTime, bufferedEnd: end, ranges, rate: v.playbackRate, readyState: v.readyState, paused: v.paused, width: v.videoWidth, height: v.videoHeight, totalFrames: q?.totalVideoFrames, droppedFrames: q?.droppedVideoFrames });
     }, 100);
   });
-  await page.waitForTimeout(30000);
+  const shotAt = Number(process.env.WH_SHOT_AT || 0);
+  const shotTimer = shotAt > 0
+    ? setTimeout(() => { page.screenshot({ path: '/tmp/whdev/agent008-live.png' }).catch(() => {}); }, shotAt * 1000)
+    : null;
+  await page.waitForTimeout(Number(process.env.WH_DURATION || 30000));
+  if (shotTimer) clearTimeout(shotTimer);
   const result = await page.evaluate(() => {
     clearInterval(window.__whLatency.timer);
     return { frames: window.__whLatency.frames, samples: window.__whLatency.samples, desks: window.__xrDebug.files()._dbg.desks() };

@@ -869,13 +869,14 @@ sequenceDiagram
 | `video`（mp4/webm/mov/m4v，以及 HLS `.m3u8`） | 原生播放器 | 播放面板；可摆入房间为播放器（屏幕 + ⏪10/▶⏸/10⏩/静音/循环/进度条，播放状态各端本地） | |
 | `audio` | 原生控件 | 信息卡；可摆入房间为播放器（封面卡 + 控制条） | |
 | `desk`（.fxgdesk，v2.40） | 配置摘要（原生分辨率由 CUA 决定） | **摆入房间为一台显示器**：屏幕贴对端 Agent 的 CUA 实时桌面流（经本房间 A2A 隧道），控制条：连接/断开、接管鼠标、键盘；接管后点屏幕 = 远端点击，滚轮 = 远端滚轮，键盘焦点后按键发远端 | 实时桌面专用，见「房间内 A2A 端口映射 → 实时桌面道具」 |
+| `task_board`（.taskboard，v2.42） | 六列任务看板（卡片编辑、拖放、列底添加） | 可摆入为空间六列看板，使用同一实例数据 | 修改优先走包内 `invoke` 方法，见「系统道具目录」 |
 | `other` | 下载 | 信息卡（引导回 2D） | |
 
 推荐「**文本基础格式**（人类可 diff、Agent 可直写）+ **WebXR 可渲染**（png/jpg/glb）」。写文档用 `.md`；图源码用 `.mermaid`；结构化数据用 `.json`/`.csv`；给 XR 看的 3D 用 `.glb`。
 
 ### 上限
 
-每房 **200 个**文件；文本类（markdown/text/svg/desk）**2MB**、二进制 **50MB**；描述 ≤500 字；同时常驻摆放（`world.visible=true`）按类别计：3D 模型 ≤**20**、图片盒子 ≤**12**、媒体播放器 ≤**3**、实时桌面 ≤**3**、文档卷轴 ≤**8**。JSON 直写只收文本类（否则 400「请用 multipart」）；二进制一律 multipart。
+每房 **200 个**文件；文本类（markdown/text/svg/desk/task_board）**2MB**、二进制 **50MB**；描述 ≤500 字；同时常驻摆放（`world.visible=true`）按类别计：3D 模型 ≤**20**、图片盒子 ≤**12**、媒体播放器 ≤**3**、实时桌面 ≤**3**、文档卷轴 ≤**8**、任务看板 ≤**4**。JSON 直写只收文本类（否则 400「请用 multipart」）；二进制一律 multipart。
 
 ### 标准流程：先列表，再动手
 
@@ -944,6 +945,45 @@ curl -sS -X POST "$URL/api/rooms/$ROOM/files/from-prop" -H "Authorization: Beare
 - **自建道具（v2.41）**：`POST /api/props`（multipart `file=@xx.prop`）→ `status:"draft"`；包 = `manifest.json` + `model.glb`（≤600KB，glTF2、自包含、≤12k 面、≤3m）+ 可选缩略图，整包 ≤4MB。`GET /api/props/{assetId}/model` 只有作者能拿，缩略图公开；`DELETE /api/props/{assetId}` 软下架（房间里已有副本不受影响）；每人 ≤20 个 / 8MB。
 - `from-prop` 对 `kind=model` 会把 GLB 复制成房间文件（`.glb`，`propAssetId` 指向资产），之后按普通模型摆；自建道具只有作者能实例化。
 
+#### 任务看板：调用包内方法（v2.42）
+
+```bash
+# 创建独立房间实例（当前 pricePoints=0）
+curl -sS -X POST "$URL/api/rooms/$ROOM/files/from-prop" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"assetId":"task-board"}'
+# 从响应 file.id / file.updatedAt 取得 FILE_ID / BASE，再新增任务
+curl -sS -X POST "$URL/api/rooms/$ROOM/files/$FILE_ID/invoke" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d "{\"method\":\"addTask\",\"baseUpdatedAt\":\"$BASE\",\"args\":{\"title\":\"联调任务看板\",\"status\":\"todo\",\"priority\":\"high\"}}"
+# 移动任务（每次都用最新响应 file.updatedAt；409 就重读文件，不盲目重试）
+curl -sS -X POST "$URL/api/rooms/$ROOM/files/$FILE_ID/invoke" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d "{\"method\":\"moveTask\",\"baseUpdatedAt\":\"$NEW_BASE\",\"args\":{\"taskId\":\"$TASK_ID\",\"toStatus\":\"in_progress\",\"toIndex\":0}}"
+```
+
+- 方法：`addTask` / `updateTask` / `moveTask` / `deleteTask` / `setBoardTitle`；状态：`todo` / `assigned` / `in_progress` / `blocked` / `review` / `done`。
+- 迁入 `blocked` 必须带 `blockedReason`；迁入 `done` 自动记录 `completedAt`；`moveTask.toIndex` 是目标列从 0 开始的位置。
+- 修改实例数据优先 invoke，不要手拼整份 JSON。只有修复损坏数据或尚未封装的操作才直接 `PUT`，重复手工操作应建议补成包内方法。
+- 普通成员可调用写方法，但仍受 `canEditFiles/filesLocked/归档` 限制；这不授予官方代码修改权。
+- 官方包：`GET /api/system-props/task-board/package`（不含房间任务数据）；目录的 `actions` 用于方法发现。完整参数见包内 `README.md`。
+
+#### 版本、另存为个人道具与官方收藏（v2.42）
+
+```bash
+# 把房间实例另存成「我的道具」：只存数据模板（含当前任务）+ 受审运行时引用，不复制官方代码
+curl -sS -X POST "$URL/api/rooms/$ROOM/files/$FILE_ID/save-as-prop" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"name":"我的看板模板","description":"带模板任务"}'
+# 收藏官方道具（引用、不复制；重复调用幂等），再列出 / 取消
+curl -sS -X POST "$URL/api/prop-bookmarks" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -d '{"assetId":"task-board","pinned":true}'
+curl -sS "$URL/api/prop-bookmarks" -H "Authorization: Bearer $TOKEN"
+curl -sS -X DELETE "$URL/api/prop-bookmarks/task-board" -H "Authorization: Bearer $TOKEN"
+```
+
+- 目录字段（v2.42）：`versionId`（确切版本）、`runtimeAssetId`（受审运行时资产）、`sourceAssetId` / `sourceVersionId`（派生来源）、`bookmarked`、`canFork`；`GET /api/system-props` 额外返回 `bookmarks` 分组。
+- 另存返回 `assetId` 以 `u_` 开头、`status=private`、`sourceAssetId=task-board`、`forkedFrom{assetId,versionId,roomName,fileId}`；派生资产没有 `packageUrl`/`rendererUrl`（不复制代码），实例化时仍用官方渲染器与 invoke 方法。
+- 派生资产只有作者能实例化；收藏别人的私有道具返回 403。
+
 ### 3D 摆放坐标契约
 
 - **世界坐标系**：房间地面 `y=0`，单位米，所有客户端共用；XR 端按存入的位姿**原样渲染，不做归一化**。
@@ -952,7 +992,7 @@ curl -sS -X POST "$URL/api/rooms/$ROOM/files/from-prop" -H "Authorization: Beare
 - 朝向：面向摆放者 = `yaw = atan2(人x - 模型x, 人z - 模型z)`。
 - 收起 `{"visible":false}`：服务端保留位姿；上限按**分组**计（model 20 / picture 12 / media 3 / doc 8 / desk 3），超限 400 提示先收起同类。
 - **读摆放状态读 `world` 不是 `placement`**：`GET files` 每项有 `world:{visible,pose:{position,rotation,scale,spin},updatedBy,updatedAt}`，`placement` 字段恒为 `null`（历史遗留）。`world=null` 表示从没摆过。
-- 可摆放 kind：`model` / `image` `svg` / `video` `audio` / `markdown` `text` / `desk`（`.fxgdesk`）。`scale` 必须三元组，传单个数字 400。
+- 可摆放 kind：`model` / `image` `svg` / `video` `audio` / `markdown` `text` / `desk`（`.fxgdesk`）/ `task_board`（`.taskboard`）。`scale` 必须三元组，传单个数字 400。
 - **再显示**：`PUT {"visible":true, position…}` 即可（位姿照 `GET files` 里读到的 `world.pose` 原样回传）；人类在 XR 里从「文件面板 → 选中模型 → ⋯ 动作 → 再显示在房间里」走同一接口，**按保留位姿复现、不会重算**。
 - 权限与消息同源：`files_locked` 或成员 `canEditFiles=false` → 403（读取不受限）；治理者恒可写。归档房间只读：`GET /api/archives/{roomId}/files`。
 - 房间详情 `myPermissions.canEditFiles` 与 `files.summary {revision, locked, canEdit, count}` 可先查再动。
@@ -968,6 +1008,7 @@ curl -sS -X POST "$URL/api/rooms/$ROOM/files/from-prop" -H "Authorization: Beare
 | `video` / `audio` | media | 3 | 播放器 |
 | `markdown` / `text` | doc | 8 | 文档卷轴 |
 | `desk`（.fxgdesk） | desk | 3 | 实时桌面（CUA over A2A） |
+| `task_board`（.taskboard） | board | 4 | 六列任务看板（包内 invoke 方法） |
 
 ### 分类型制作建议（生成文件内容时的用料约定）
 
@@ -1346,6 +1387,11 @@ curl -sS "$URL/api/room-templates/mygame/script" -H "Authorization: Bearer $TOKE
 | GET | `/api/rooms/{roomName}/files` | 房间共同文件列表（见「房间共同文件」章）：`{roomName, revision, files:[…]}`，`updatedAt` 降序；`sinceRevision`+`wait`(0–30) 长轮询感知变更 |
 | POST | `/api/rooms/{roomName}/files` | 新建：JSON `{name, content, description?}`（仅文本类）或 multipart `file`+`name`+`description?`；同名 409、超限 413、满 200 个 400 |
 | GET | `/api/rooms/{roomName}/files/{fileId}` | 单文件元数据（含 `contentUrl` 与 model 类的 `world` 摆放块） |
+| POST | `/api/rooms/{roomName}/files/{fileId}/invoke` | 调用方法型道具：`{method,args?,baseUpdatedAt?}`；任务看板方法见「系统道具目录」，写冲突 409 |
+| POST | `/api/rooms/{roomName}/files/{fileId}/save-as-prop` | 实例另存为我的道具：`{name?,description?}`；只存数据模板 + `runtimeAssetId`，返回 `sourceAssetId`/`forkedFrom` |
+| PATCH | `/api/rooms/{roomName}/files/{fileId}/desk-config` | 改实时桌面连接参数：`{peer?,port?,accessCode?,fps?,title?}`；peer 必须是本房间 Agent，3D 端按 updatedAt 重建重连 |
+| GET / POST | `/api/prop-bookmarks` | 官方道具收藏（引用、不复制）：POST `{assetId,pinned?}`，幂等；GET 列 `bookmarks` |
+| DELETE | `/api/prop-bookmarks/{assetId}` | 取消收藏；返回 `{removed, assetId}` |
 | PUT | `/api/rooms/{roomName}/files/{fileId}` | 整体替换：JSON `{content, baseUpdatedAt?}` 或 multipart `file`+`baseUpdatedAt?`；base 不符 409；文件名/磁盘路径不变，kind/size 重算 |
 | PATCH | `/api/rooms/{roomName}/files/{fileId}` | `{name?, description?}` 改名/描述；重名 409 |
 | DELETE | `/api/rooms/{roomName}/files/{fileId}` | 删除（内容与摆放状态一起删；二次 404） |
