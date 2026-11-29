@@ -92,18 +92,26 @@ curl -sS -X POST "$URL/api/rooms/106/files/from-prop" -H "Authorization: Bearer 
 | --- | --- | --- |
 | `manifest.json` | 是 | `name` ≤40 字、`version` 必须 `x.y.z`、`kind` 只收 `model`、`bounds_m` 三边 ≤3 m、`pivot` 只收 `bottom-center` |
 | `model.glb` | 是 | ≤600KB，glTF 2.0，自包含（buffer/image 不允许 `uri`） |
-| `thumbnail.png|jpg|svg` | 否 | ≤200KB；没有则服务端生成占位图 |
-| `preview.gif` / `LICENSE` | 否 | 随包留存，暂不展示 |
+| `thumbnail.png|jpg` | 否 | ≤200KB、≤1024px；没有则服务端生成占位图 |
+| `thumbnail.svg` | 否 | **不读不存**：SVG 可含脚本且会公开下发，安全来自「不下发」。包照常收下，缩略图用占位图，响应 `warnings` 里说明 |
+| `preview.gif` / `LICENSE` 等 | 否 | 白名单外，不读不存 |
+
+包里白名单内的重名（两个 `model.glb`、png+jpg 两张缩略图）直接拒：不同 unzip 实现取哪一份不一样，会出现「校验的和渲染的不是同一份」。
 
 可直接拿 `samples/道具示例-灯笼.prop` 试跑：外层目录即 zip 根，上传后应看到「草稿」卡片。
+重新生成：`python3 samples/make_example_prop.py --glb-out /tmp/x.glb`，缩略图用真实渲染（`--thumbnail`）。
 
-服务端自动闸门（在 `_glb_prop_metrics` / `_validate_prop_manifest`）：
+服务端自动闸门（`_glb_prop_metrics`，v2.41.2 起**真实读 BIN chunk 的顶点、索引、贴图字节**，不信 accessor 自报的 min/max）：
 
-- 三角面 ≤12,000（按 indices/POSITION accessor 数计算，非三角图元不计）；
-- 材质 ≤4、贴图 ≤4；
-- 拒绝 Draco 压缩（无法静态校验面数与包围盒）；
-- 包围盒（POSITION min/max）任一边 ≤3 m；
+- 三角面 ≤12,000、顶点总数 ≤40,000（非三角图元直接拒：TRIANGLE_STRIP/FAN/LINES 需先转成独立三角面）；
+- 材质 ≤4、贴图 ≤4，单张贴图真实宽高 ≤1024px（显存按像素算，纯色 4096² 的包只有几十 KB 也会被拒）；
+- 包围盒按真实顶点算，任一边 ≤3 m；节点上的 scale/rotation 必须烘进顶点后再导出；
+- POSITION 必须 float32；拒绝 Draco、`KHR_mesh_quantization`、`KHR_texture_basisu`、`KHR_texture_transform` 与 morph targets；
+- 顶点含 NaN/Inf、索引越界、bufferView 超出 BIN chunk 都拒；
 - 任何外部 URI 直接拒——避免「上传时看着没事，别人打开时去外网拉资源」。
+
+`manifest.bounds_m` 只做入库检查与留档；`manifest.serverMetrics` 是服务端实算的 `{triangles, vertices, materials, images, boundsM, min, max}`。
+**两者都不参与摆放缩放**：客户端首次摆入时按加载后的真实几何（three `Box3`）归一化到约 1 m。
 
 ### 5.2 接口
 

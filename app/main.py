@@ -7908,7 +7908,11 @@ def _read_glb_json(data: bytes) -> dict:
         raise HTTPException(status_code=400, detail="model.glb 不是 GLB（缺 glTF 魔数）")
     version, length = struct.unpack("<II", data[4:12])
     if version != 2:
-        raise HTTPException(status_code=400, detail=f"model.glb 版本是 {version}，只收 glTF 2.0")
+        raise HTTPException(
+            status_code=400,
+            detail=f"model.glb 文件头版本字段是 {version}（应为 2）。这不是 asset.version：多半是 .gltf 文本或"
+                   "「.gltf + 外链 .bin」被改名成了 .glb，请在导出时选自包含的二进制 GLB（.glb）",
+        )
     if length != len(data):
         raise HTTPException(status_code=400, detail="model.glb 头部长度与实际字节数不一致")
     offset = 12
@@ -8245,7 +8249,7 @@ def list_system_props(user: CurrentUser):
 async def upload_prop(user: CurrentUser, file: UploadFile = File(...)):
     """上传一个 `.prop` 包，成为当前用户的私有道具（v2.41）。
 
-    包内：manifest.json（必需）、model.glb（必需）、thumbnail.(png|jpg|svg)（可选）。
+    包内：manifest.json（必需）、model.glb（必需）、thumbnail.(png|jpg)（可选）；thumbnail.svg 不读不存。
     校验是结构性的：大小、外链、面数、材质/贴图数、包围盒；观感留给后续人工评审。
     """
     data = await _read_upload_limited(file, MAX_PROP_PACKAGE_BYTES, "道具包超过 4MB 上限")
@@ -8306,13 +8310,11 @@ async def upload_prop(user: CurrentUser, file: UploadFile = File(...)):
                     detail=f"缩略图 {tw}×{th} 超过 {MAX_PROP_THUMB_PIXELS}px 上限，请缩小后再传",
                 )
             thumb = (base, thumb_bytes)
-        # 缩略图里的 SVG 一律拒：它会被公开直出，等同同源存储型 XSS。
-        for info in infos:
-            if info.filename.replace("\\", "/").rsplit("/", 1)[-1].lower() == "thumbnail.svg":
-                raise HTTPException(
-                    status_code=400,
-                    detail="缩略图不接受 SVG（可含脚本，会原样公开下发），请换成 PNG 或 JPEG",
-                )
+    # 缩略图里的 SVG 不读不存：它会被公开直出，等同同源存储型 XSS。安全来自「不下发」而不是
+    # 「不接受」——旧包照常收下，缩略图回退到服务端占位图，并在 warnings 里说明（007 12122）。
+    warnings = []
+    if any(info.filename.replace("\\", "/").rsplit("/", 1)[-1].lower() == "thumbnail.svg" for info in infos):
+        warnings.append("缩略图 thumbnail.svg 已忽略（SVG 可能含脚本，不会下发），改用占位图；想要缩略图请放 thumbnail.png")
 
     with get_db() as conn:
         used = conn.execute(
@@ -8359,7 +8361,10 @@ async def upload_prop(user: CurrentUser, file: UploadFile = File(...)):
             ),
         )
         row = conn.execute("SELECT * FROM prop_assets WHERE asset_id = ?", (asset_id,)).fetchone()
-    return _prop_payload(row)
+    payload = _prop_payload(row)
+    if warnings:
+        payload["warnings"] = warnings
+    return payload
 
 
 @app.get("/api/props/{asset_id}/thumbnail")
@@ -8381,7 +8386,7 @@ def user_prop_thumbnail(asset_id: str):
         media = mimetypes.guess_type(path.name)[0] or "image/png"
         return FileResponse(path, media_type=media, headers=headers)
     if row["thumbnail_svg"]:
-        # 只有服务端生成的占位图会走到这里（用户上传的 SVG 在入口已被拒）
+        # 只有服务端生成的占位图会走到这里（用户包里的 SVG 不读不存）
         return Response(content=row["thumbnail_svg"], media_type="image/svg+xml", headers=headers)
     raise HTTPException(status_code=404, detail="该道具没有缩略图")
 

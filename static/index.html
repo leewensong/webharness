@@ -6517,7 +6517,9 @@
         propCatalog = await api("/api/system-props");
         switchPropTab("mine");
         $("propStatus").textContent = "";
-        voiceToast(tf("propUploaded", { name: prop.name }));
+        /* 服务端对包里被忽略的条目（如 thumbnail.svg）给出 warnings：收下了，但要让作者知道缩略图是占位的 */
+        const notes = Array.isArray(prop.warnings) && prop.warnings.length ? `（${prop.warnings.join("；")}）` : "";
+        voiceToast(tf("propUploaded", { name: prop.name }) + notes);
       } catch (err) {
         $("propStatus").textContent = err.message;
       }

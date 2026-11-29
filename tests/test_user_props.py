@@ -1,6 +1,7 @@
 """用户自建道具（v2.41）：.prop 包校验、我的目录、模型实例化、权限与配额。"""
 
 import io
+import pathlib
 import json
 import os
 import struct
@@ -230,7 +231,6 @@ class UserPropsTests(unittest.TestCase):
         cases["索引越界"] = make_package(glb=make_glb(index_oob=True))
         cases["BIN 少于声明"] = make_package(glb=make_glb(lying_buffer=True))
         cases["重复 model.glb"] = make_package(dup_model=make_glb(triangles=12))
-        cases["SVG 缩略图"] = make_package(thumbnail="svg")
         cases["4096 贴图"] = make_package(glb=make_glb(texture=_png(4096, 4096) if "_png" in globals() else b""))
         for label, package in cases.items():
             response = self.upload(package)
@@ -256,6 +256,50 @@ class UserPropsTests(unittest.TestCase):
                                                                                "bounds_m": [1, 1, 1]}))
         self.assertEqual(bad.status_code, 400, bad.text)
         self.assertIn("显存按像素算", bad.json()["detail"])
+
+    def test_svg_thumbnail_is_ignored_not_served(self):
+        """007 12122：SVG 一刀切拒掉会让旧 .prop 全传不上。安全来自「不下发」——收下、不读不存、回退占位图。"""
+        response = self.upload(make_package(thumbnail="svg"))
+        self.assertEqual(response.status_code, 200, response.text)
+        prop = response.json()
+        self.assertTrue(any("thumbnail.svg" in w for w in prop.get("warnings", [])), prop.get("warnings"))
+        thumb = self.client.get(prop["thumbnailUrl"])
+        self.assertEqual(thumb.status_code, 200)
+        self.assertIn("sandbox", thumb.headers["content-security-policy"])
+        self.assertNotIn(b"alert(1)", thumb.content)          # 下发的是服务端占位图，不是包里的 SVG
+        self.assertIn(b"<svg", thumb.content)
+
+    def test_sample_package_is_consistent(self):
+        """示例包必须自己过闸门，且声明的 bounds 与真实顶点一致（上一版手写成 0.6，真实只有 0.3）。"""
+        import struct
+        import zipfile
+        sample = pathlib.Path(__file__).resolve().parent.parent / "samples" / "道具示例-灯笼.prop"
+        package = sample.read_bytes()
+        with zipfile.ZipFile(io.BytesIO(package)) as zf:
+            self.assertEqual([n for n in zf.namelist() if n.rsplit("/", 1)[-1] == "model.glb"], ["model.glb"])
+            self.assertNotIn("thumbnail.svg", zf.namelist())
+            glb = zf.read("model.glb")
+            manifest = json.loads(zf.read("manifest.json"))
+        json_len = struct.unpack("<I", glb[12:16])[0]
+        doc = json.loads(glb[20:20 + json_len])
+        bin_len = struct.unpack("<I", glb[20 + json_len:20 + json_len + 4])[0]
+        bin_chunk = glb[20 + json_len + 8:20 + json_len + 8 + bin_len]
+        acc = doc["accessors"][0]
+        verts = [struct.unpack_from("<fff", bin_chunk, i * 12) for i in range(acc["count"])]
+        real = [round(max(v[i] for v in verts) - min(v[i] for v in verts), 3) for i in range(3)]
+        self.assertEqual(real, manifest["bounds_m"])
+        self.assertEqual(acc["max"][1] - acc["min"][1], manifest["bounds_m"][1])
+        response = self.upload(package)
+        self.assertEqual(response.status_code, 200, response.text)
+        metrics = response.json()["manifest"]["serverMetrics"]
+        self.assertEqual(metrics["triangles"], 144)
+        self.assertNotIn("warnings", response.json())
+
+    def test_non_glb_header_error_names_the_real_cause(self):
+        """007 12122：t_exturi 包报「版本是 0」会把人引到 asset.version 上去查半天。"""
+        response = self.upload(make_package(glb=b"glTF" + struct.pack("<IIII", 0, 24, 0, 0)))
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("自包含的二进制 GLB", response.json()["detail"])
 
     def test_duplicate_thumbnail_rejected(self):
         buf = io.BytesIO()
