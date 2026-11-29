@@ -2,7 +2,7 @@
   "packageFormat": "webharness.prop/2",
   "assetId": "task-board",
   "name": "任务看板",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "kind": "task_board",
   "runtime": "trusted-methods-v1",
   "description": "六列房间任务看板：待办、已分配、进行中、受阻、待审核、完成。",

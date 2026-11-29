@@ -449,12 +449,24 @@ export async function createXRTaskBoard(ctx) {
       cancel.addEventListener("click", () => done(null), { once: true });
     });
   }
+  /* 单击看板 = 选中整块（宿主随即进入移动/旋转/缩放），不抢点击；
+     「＋ 添加到列」按钮单击即生效；卡片需要连点两下才展开详情。
+     这样看板与 GLB 的手势一致：点选 → 调整条 → 拖动/旋转/缩放。 */
+  let lastCardTap = { id: null, at: 0 };
   async function activate(hit) {
     if (!hit || !hit.uv) return false;
     const x = hit.uv.x * W, y = (1 - hit.uv.y) * H;
     const spot = hotspots.find((item) => x >= item.x && x <= item.x + item.w && y >= item.y && y <= item.y + item.h);
     if (!spot) return false;
-    if (spot.type === "task") { selected = selected === spot.taskId ? null : spot.taskId; draw(); return true; }
+    if (spot.type === "task") {
+      const now = performance.now();
+      const twice = lastCardTap.id === spot.taskId && now - lastCardTap.at < 500;
+      lastCardTap = { id: spot.taskId, at: now };
+      if (!twice) return false; /* 第一次点击留给宿主选中整块看板 */
+      selected = selected === spot.taskId ? null : spot.taskId;
+      draw();
+      return true;
+    }
     if (!ctx.canEdit || !ctx.canEdit()) return true;
     const title = await askTitle(spot.status);
     if (title) {

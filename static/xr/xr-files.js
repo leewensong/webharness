@@ -466,6 +466,7 @@ export function createXRFiles(opts) {
       if (canEdit()) items.push({ act: "menuReshow", label: placed ? t("xrFileUnplace") : t("xrFileReshow"), dim: placementPending(curFile.id) });
       if (!placed && placeChatModel && canTempPreview(curFile)) items.push({ act: "menuTemp", label: t(tempFileId === curFile.id ? "xrFileHideModel" : "xrFileTemp") });
       /* 随时可用的「找回」：拖飞/收起的物体一键回到面前 */
+      if (canEdit() && placed) items.push({ act: "menuAdjust", label: t("xrFileAdjust"), dim: placementPending(curFile.id) });
       if (canEdit()) items.push({ act: "menuBring", label: t("xrFileBring"), dim: placementPending(curFile.id) });
       /* GLB 内置动画控制：仅已摆入且带动画；无动画不发条目（纯本地操作，无需 canEdit） */
       const rec = worldRecs.get(curFile.id);
@@ -527,6 +528,8 @@ export function createXRFiles(opts) {
       toggleFilePlacement(f);
     } else if (act === "menuTemp") {
       toggleTempPreview(f);
+    } else if (act === "menuAdjust") {
+      if (f.world && f.world.visible) enterAdjust(f.id);
     } else if (act === "menuBring") {
       await bringToFront(f);
     } else if (act === "menuAnimToggle") {
@@ -1037,27 +1040,39 @@ export function createXRFiles(opts) {
     return Math.hypot(x, z) > SAFE_RADIUS || y > SAFE_MAX_Y || y < SAFE_MIN_Y;
   }
 
-  /* 用户正前方的落点：面前 1.6m、限制在半径 5.5m 内（别放到墙外）、面向用户。
+  /* 道具类（有真实米制尺寸的插件对象）按 1:1 摆放，不做「归一化到 1m」——
+     看板 2.4m 宽归一化后只有 1m，会又小又矮。 */
+  const NATURAL_SCALE_KINDS = new Set(["desk", "task_board"]);
+
+  /* 每类道具的初始落点：dist = 用户面前距离，lift = 底边离地高度（看板抬到桌面以上） */
+  function naturalPlacement(kind) {
+    if (kind === "task_board") return { dist: 2.6, lift: 0.9 };
+    return { dist: 1.6, lift: 0 };
+  }
+
+  /* 用户正前方的落点：面前 dist 米、限制在半径 5.5m 内（别放到墙外）、面向用户。
      y 需要知道物体原始包围盒，所以由调用方（doInitialPlace 或 frontPose）结合 box 计算。 */
-  function frontSpot() {
+  function frontSpot(dist = 1.6) {
     const p = camera.getWorldPosition(new THREE.Vector3());
     const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.getWorldQuaternion(new THREE.Quaternion()));
     fwd.y = 0;
     if (fwd.lengthSq() < 1e-6) fwd.set(0, 0, -1); else fwd.normalize();
-    let x = p.x + fwd.x * 1.6;
-    let z = p.z + fwd.z * 1.6;
+    let x = p.x + fwd.x * dist;
+    let z = p.z + fwd.z * dist;
     const hr = Math.hypot(x, z);
     if (hr > 5.5) { x *= 5.5 / hr; z *= 5.5 / hr; }
     return { x, z, yaw: Math.atan2(p.x - x, p.z - z) };
   }
 
-  /* 已就绪对象的「放到我面前」位姿（保留当前缩放，底边落地） */
+  /* 已就绪对象的「放到我面前」位姿（保留当前缩放，底边落地/落到该类道具的默认高度） */
   function frontPose(rec, scaleOpt) {
-    const spot = frontSpot();
+    const kind = (rec.file && rec.file.kind) || "";
+    const preset = naturalPlacement(kind);
+    const spot = frontSpot(preset.dist);
     const size = rec.box ? rec.box.getSize(new THREE.Vector3()) : new THREE.Vector3(0.5, 1, 0.5);
     const s = Number.isFinite(scaleOpt) && scaleOpt > 0 ? scaleOpt : rec.holder.scale.x || 1;
     return {
-      position: [+spot.x.toFixed(4), +((size.y / 2) * s).toFixed(4), +spot.z.toFixed(4)],
+      position: [+spot.x.toFixed(4), +((size.y / 2) * s + preset.lift).toFixed(4), +spot.z.toFixed(4)],
       rotation: [0, +spot.yaw.toFixed(4), 0],
       scale: [+s.toFixed(4), +s.toFixed(4), +s.toFixed(4)],
     };
@@ -1136,14 +1151,17 @@ export function createXRFiles(opts) {
     rec.placing = true;
     rec.pendingPlace = false;
     const o = opts || {};
-    const spot = frontSpot();
+    const kind = (rec.file && rec.file.kind) || "";
+    const preset = naturalPlacement(kind);
+    const spot = frontSpot(preset.dist);
     const rotY = spot.yaw;
     const size = rec.box.getSize(new THREE.Vector3());
     const maxDim = Math.max(size.x, size.y, size.z) || 1;
-    /* 复位/放到我面前：保留原缩放；首次摆入：归一化到约 1m */
+    /* 复位/放到我面前：保留原缩放；首次摆入：道具按 1:1 真实尺寸，其它归一化到约 1m */
+    const natural = NATURAL_SCALE_KINDS.has(kind);
     const s = Number.isFinite(o.scale) && o.scale > 0
       ? THREE.MathUtils.clamp(o.scale, 0.02, MAX_WORLD_SCALE)
-      : THREE.MathUtils.clamp(1.0 / maxDim, 0.02, MAX_WORLD_SCALE);
+      : natural ? 1 : THREE.MathUtils.clamp(1.0 / maxDim, 0.02, MAX_WORLD_SCALE);
     const undoFile = filesCache.find((f) => f.id === rec.file.id);
     const undo = undoFile && !(undoFile.world && undoFile.world.visible) ? pushUndo(undoFile, "place", snapshotOf(undoFile)) : null;
     try {
@@ -1151,7 +1169,7 @@ export function createXRFiles(opts) {
         method: "PUT",
         body: JSON.stringify({
           visible: true,
-          position: [+spot.x.toFixed(4), +((size.y / 2) * s).toFixed(4), +spot.z.toFixed(4)],
+          position: [+spot.x.toFixed(4), +((size.y / 2) * s + preset.lift).toFixed(4), +spot.z.toFixed(4)],
           rotation: [0, +rotY.toFixed(4), 0],
           scale: [s, s, s],
         }),
@@ -1183,7 +1201,8 @@ export function createXRFiles(opts) {
     const rec = worldRecs.get(file.id);
     if (visible && rec && rec.state === "ready" && rec.box) {
       if (rec.placing) return;
-      const pose = frontPose(rec, scale0);
+      /* 道具类「找回」时复位到真实尺寸：先前被归一化/手滑缩小的看板一次就恢复正常大小 */
+      const pose = frontPose(rec, NATURAL_SCALE_KINDS.has(file.kind) ? 1 : scale0);
       const undo = pushUndo(file, "move", snapshotOf(file));
       placementBusy.add(file.id);
       drawPanel();

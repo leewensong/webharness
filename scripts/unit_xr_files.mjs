@@ -503,7 +503,7 @@ test('placed models play their first built-in animation and expose pause via the
   assert.ok(await page.evaluate(() => __test.files._dbg.anim(1).time > 0), 'tick advances the mixer');
   await page.evaluate(() => { __test.files._dbg.openById(1); __test.click('menu'); });
   const acts = await page.evaluate(() => __test.files._dbg.menuItems().map(i => i.act));
-  assert.deepEqual(acts, ['menuReshow', 'menuBring', 'menuAnimToggle', 'menuAnimNext', 'menuUndo', 'menuClose'], 'animation items lead the action menu');
+  assert.deepEqual(acts, ['menuReshow', 'menuAdjust', 'menuBring', 'menuAnimToggle', 'menuAnimNext', 'menuUndo', 'menuClose'], 'animation items lead the action menu');
   await menuAct('menuAnimToggle');
   assert.equal(await page.evaluate(() => __test.files._dbg.anim(1).paused), true, 'toggle pauses');
   const pausedAt = await page.evaluate(() => __test.files._dbg.anim(1).time);
