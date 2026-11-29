@@ -1474,6 +1474,8 @@
       <option value="tablet" data-i18n="propShapeTablet">平板 4:3</option>
       <option value="phone" data-i18n="propShapePhone">手机竖屏 9:19.5</option>
     </select>
+    <label for="propAspect" class="prop-desk-only" data-i18n="propAspectLabel">自定义宽高比（宽/高，可空）</label>
+    <input id="propAspect" class="prop-desk-only" inputmode="decimal" />
     <p class="msg-status" id="propCfgStatus"></p>
     <div class="dialog-actions">
       <button type="button" class="btn ghost" onclick="document.getElementById('propConfigDlg').close()" data-i18n="cancel">取消</button>
@@ -1965,6 +1967,9 @@
         propCodeLabel: "访问码（对端要求授权时填）",
         propTitleLabel: "屏幕标题（可空）",
         propShapeLabel: "屏幕形状",
+        propAspectLabel: "自定义宽高比（宽/高，可空）",
+        propAspectHint: "留空按形状默认，如 1 方形 / 2.33 超宽",
+        propAspectBad: "宽高比要在 0.25–4 之间",
         propShapeDesktop: "桌面显示器 16:9",
         propShapeLaptop: "笔记本 16:10",
         propShapeTablet: "平板 4:3",
@@ -2430,6 +2435,9 @@
         propCodeLabel: "Access code (if the peer requires one)",
         propTitleLabel: "Screen title (optional)",
         propShapeLabel: "Screen shape",
+        propAspectLabel: "Custom aspect (width / height, optional)",
+        propAspectHint: "Empty = shape default; e.g. 1 square / 2.33 ultrawide",
+        propAspectBad: "Aspect must be within 0.25–4",
         propShapeDesktop: "Desktop 16:9",
         propShapeLaptop: "Laptop 16:10",
         propShapeTablet: "Tablet 4:3",
@@ -6659,6 +6667,8 @@
       $("propCode").value = "";
       $("propTitle").value = "";
       $("propShape").value = "desktop";
+      $("propAspect").value = "";
+      $("propAspect").placeholder = t("propAspectHint");
       $("propCfgStatus").textContent = "";
       $("propConfigDlg").showModal();
       if (!isDesk) return;
@@ -6696,6 +6706,8 @@
       $("propCode").value = cfg.accessCode || "";
       $("propTitle").value = cfg.title || "";
       $("propShape").value = cfg.shape || "desktop";
+      $("propAspect").value = cfg.aspect ? String(cfg.aspect) : "";
+      $("propAspect").placeholder = t("propAspectHint");
       $("propConfigDlg").showModal();
       try {
         const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/members`);
@@ -6709,6 +6721,16 @@
       setTimeout(() => $("propPeer").focus(), 0);
     }
 
+    /* 可选的自定义宽高比：留空 = 按形状默认；填了就得是 0.25–4 的数字
+       （服务端同一个区间，前端先拦一次，省得弹 toast 才发现 400）。 */
+    function readAspect() {
+      const raw = $("propAspect").value.trim();
+      if (!raw) return { ok: true, value: null };
+      const num = Number(raw.replace(",", "."));
+      if (!Number.isFinite(num) || num < 0.25 || num > 4) return { ok: false };
+      return { ok: true, value: Math.round(num * 1000) / 1000 };
+    }
+
     async function submitProp() {
       if (propEditFile) {
         const peer = $("propPeer").value.trim();
@@ -6720,6 +6742,9 @@
           title: $("propTitle").value.trim(),
           shape: $("propShape").value || "desktop",
         };
+        const aspect0 = readAspect();
+        if (!aspect0.ok) { $("propCfgStatus").textContent = t("propAspectBad"); return; }
+        if (aspect0.value) body.aspect = aspect0.value;
         $("propCfgSubmit").disabled = true;
         try {
           await api(`/api/rooms/${encodeURIComponent(store.roomName)}/files/${propEditFile.id}/desk-config`, {
@@ -6746,6 +6771,9 @@
           title: $("propTitle").value.trim(),
           shape: $("propShape").value || "desktop",
         });
+        const aspect1 = readAspect();
+        if (!aspect1.ok) { $("propCfgStatus").textContent = t("propAspectBad"); return; }
+        if (aspect1.value) body.aspect = aspect1.value;
       }
       $("propCfgSubmit").disabled = true;
       try {

@@ -250,6 +250,23 @@ class SystemPropsTests(unittest.TestCase):
         self.assertEqual(cfg["shape"], "tablet")
         self.assertEqual(cfg["peer"], "Agent005")  # 其余字段保留
 
+    def test_desk_config_shape_change_drops_stale_aspect(self):
+        """换形状但没给 aspect → 回到新形状的默认比例（不能留着旧 aspect 变成怪比例）。"""
+        file = self._make_desk(shape="phone", aspect=0.5)
+        url = f"/api/rooms/{self.room_id}/files/{file['id']}/desk-config"
+        changed = self.client.patch(url, headers=self.owner, json={"shape": "tablet"})
+        self.assertEqual(changed.status_code, 200, changed.text)
+        cfg = self._desk_cfg(changed.json()["file"])
+        self.assertEqual(cfg["shape"], "tablet")
+        self.assertNotIn("aspect", cfg)
+        # 只改端口时形状与比例都保留
+        kept = self.client.patch(url, headers=self.owner, json={"shape": "phone", "aspect": 0.5})
+        self.assertEqual(kept.status_code, 200, kept.text)
+        again = self.client.patch(url, headers=self.owner, json={"port": 8070})
+        cfg2 = self._desk_cfg(again.json()["file"])
+        self.assertEqual(cfg2["shape"], "phone")
+        self.assertEqual(cfg2["aspect"], 0.5)
+
     def test_desk_shape_rejects_unknown_and_bad_aspect(self):
         url = f"/api/rooms/{self.room_id}/files/{self._make_desk()['id']}/desk-config"
         bad = self.client.patch(url, headers=self.owner, json={"shape": "watch"})

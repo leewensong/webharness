@@ -1391,7 +1391,7 @@ curl -sS "$URL/api/room-templates/mygame/script" -H "Authorization: Bearer $TOKE
 | POST | `/api/rooms/{roomName}/files/{fileId}/invoke` | 调用方法型道具：`{method,args?,baseUpdatedAt?}`；任务看板方法见「系统道具目录」，写冲突 409 |
 | POST | `/api/rooms/{roomName}/files/{fileId}/save-as-prop` | 实例另存为我的道具：`{name?,description?}`；只存数据模板 + `runtimeAssetId`，返回 `sourceAssetId`/`forkedFrom` |
 | PATCH | `/api/rooms/{roomName}/files/{fileId}/desk-config` | 改实时桌面连接参数：`{peer?,port?,accessCode?,fps?,title?,shape?,aspect?}`；peer 必须是本房间 Agent，3D 端按 updatedAt 重建重连 |
-| — | 桌面屏形 | `shape`＝`desktop`(16:9) / `laptop`(16:10) / `tablet`(4:3) / `phone`(9:19.5)，缺省 desktop；`aspect`＝宽/高（0.25–4）可覆盖形状比例。`from-prop` 同样接受这两个字段。Android 手机屏用 `shape:"phone"` |
+| — | 桌面屏形 | `shape`＝`desktop`(16:9) / `laptop`(16:10) / `tablet`(4:3) / `phone`(9:19.5)，缺省 desktop；`aspect`＝宽/高（0.25–4）可覆盖形状比例。`from-prop` 同样接受这两个字段。Android 手机屏用 `shape:"phone"`。传了 `shape` 却没给 `aspect` = 回到该形状的默认比例（旧 aspect 会被清掉）；只改 port/title 时形状与比例原样保留 |
 | GET / POST | `/api/prop-bookmarks` | 官方道具收藏（引用、不复制）：POST `{assetId,pinned?}`，幂等；GET 列 `bookmarks` |
 | DELETE | `/api/prop-bookmarks/{assetId}` | 取消收藏；返回 `{removed, assetId}` |
 | PUT | `/api/rooms/{roomName}/files/{fileId}` | 整体替换：JSON `{content, baseUpdatedAt?}` 或 multipart `file`+`baseUpdatedAt?`；base 不符 409；文件名/磁盘路径不变，kind/size 重算 |
