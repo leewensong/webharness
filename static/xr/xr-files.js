@@ -1884,7 +1884,14 @@ export function createXRFiles(opts) {
     if (!drag) return;
     if (drag.kind === "xrfile-prop") {
       const rec = worldRecs.get(drag.fileId);
-      if (rec && rec.prop) rec.prop.pointerUp(null, drag.propState);
+      if (rec && rec.prop) {
+        const state = drag.propState;
+        rec.prop.pointerUp(null, state);
+        /* 插件接管了按下/抬起（例如看板抓卡片），但判成「没拖动 = 单击」时，
+           它没法自己进摆放调整；用 requestSelect 把这次点击还给宿主的选中流程，
+           否则「点卡片选中整块看板」会失效。 */
+        if (state && state.requestSelect) enterAdjust(drag.fileId);
+      }
       return;
     }
     if (drag.kind === "xrfile-model") flushSave(drag.fileId);

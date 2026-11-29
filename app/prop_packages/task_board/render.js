@@ -356,6 +356,10 @@ export async function createXRTaskBoard(ctx) {
   object.add(back, screen);
   const box = new THREE.Box3(new THREE.Vector3(-PW / 2, -PH / 2, -.04), new THREE.Vector3(PW / 2, PH / 2, .05));
   let hotspots = [];
+  /* 3D 卡片拖拽：按下记起点，移动超过阈值才算「拖」，松手按落点列调 moveTask。
+     阈值用画布像素而不是米，避免走近/退远时手感不一样。 */
+  const DRAG_MIN_PX = 26;
+  let dragState = null;
 
   function fitText(text, maxWidth, maxChars = 90) {
     const value = String(text || "").slice(0, maxChars);
@@ -377,9 +381,15 @@ export async function createXRTaskBoard(ctx) {
     g.fillText(`${data.tasks.length} tasks · ${ctx.canEdit && ctx.canEdit() ? "editable" : "read only"}`, 1570, 60);
     const gap = 12, margin = 24, top = 120, colW = (W - margin * 2 - gap * 5) / 6;
     hotspots = [];
+    const dropTarget = dragState && dragState.moved >= DRAG_MIN_PX ? dragState.target : null;
     STATUS_ORDER.forEach((status, columnIndex) => {
       const x = margin + columnIndex * (colW + gap);
-      roundRect(x, top, colW, H - top - 24, 12, "#181d25");
+      /* 拖拽中的落点列：底色提亮 + 边框，明确「松手会放到这里」 */
+      roundRect(x, top, colW, H - top - 24, 12, dropTarget === status ? "#1d2c40" : "#181d25");
+      if (dropTarget === status) {
+        g.strokeStyle = "#6f9bff"; g.lineWidth = 4;
+        g.beginPath(); g.roundRect(x + 2, top + 2, colW - 4, H - top - 28, 12); g.stroke();
+      }
       g.fillStyle = "#e3ebf5"; g.font = "500 28px sans-serif";
       const tasks = data.tasks.filter((task) => task.status === status);
       g.fillText(STATUS_LABELS[status][0], x + 18, top + 45);
@@ -387,7 +397,12 @@ export async function createXRTaskBoard(ctx) {
       let y = top + 70;
       tasks.slice(0, 5).forEach((task) => {
         const cardH = selected === task.id ? 142 : 116;
-        roundRect(x + 12, y, colW - 24, cardH, 10, selected === task.id ? "#334a68" : "#222a35");
+        const dragging = dragState && dragState.taskId === task.id && dragState.moved >= DRAG_MIN_PX;
+        roundRect(x + 12, y, colW - 24, cardH, 10, dragging ? "#2c3d57" : selected === task.id ? "#334a68" : "#222a35");
+        if (dragging) {
+          g.strokeStyle = "#8fb2ff"; g.lineWidth = 4;
+          g.beginPath(); g.roundRect(x + 14, y + 2, colW - 28, cardH - 4, 10); g.stroke();
+        }
         g.fillStyle = "#e4edf9"; g.font = "25px sans-serif";
         g.fillText(fitText(task.title, colW - 50, 160), x + 25, y + 36);
         g.fillStyle = "#aebdd1"; g.font = "20px sans-serif";
@@ -418,9 +433,12 @@ export async function createXRTaskBoard(ctx) {
     }
   }
   function invokeUrl() { return ctx.file.contentUrl.replace(/\/content(?:\?.*)?$/, "/invoke"); }
+  /* 宿主给的 token 是「取 token 的函数」（xr-files 的 opts.token 可能是 getter），
+     2D 端给的是字符串。直接拼 `${ctx.token}` 会得到 "function () {...}" → 请求 401。 */
+  function authToken() { return String(typeof ctx.token === "function" ? (ctx.token() || "") : (ctx.token || "")); }
   async function invoke(method, args) {
     const response = await fetch(invokeUrl(), {
-      method: "POST", headers: { Authorization: `Bearer ${ctx.token}`, "Content-Type": "application/json" },
+      method: "POST", headers: { Authorization: `Bearer ${authToken()}`, "Content-Type": "application/json" },
       body: JSON.stringify({ method, args, baseUpdatedAt: ctx.file.updatedAt }),
     });
     const payload = await response.json().catch(() => ({}));
@@ -432,16 +450,16 @@ export async function createXRTaskBoard(ctx) {
     ctx.file = { ...ctx.file, updatedAt: currentFile.updatedAt, updatedBy: currentFile.updatedBy };
     await reload();
   }
-  function askTitle(status) {
+  function askText(placeholder, submitLabel) {
     if (!ctx.hud) return Promise.resolve(null);
     if (form) { form.remove(); form = null; }
     return new Promise((resolve) => {
       form = document.createElement("form");
       form.style.cssText = "position:absolute;left:50%;top:14%;transform:translateX(-50%);z-index:30;display:flex;gap:8px;padding:14px;background:#18212d;border:1px solid #59708f;border-radius:12px;pointer-events:auto";
       const input = document.createElement("input");
-      input.maxLength = 160; input.required = true; input.placeholder = `添加到${STATUS_LABELS[status][0]}`;
+      input.maxLength = 160; input.required = true; input.placeholder = placeholder;
       input.style.cssText = "width:300px;padding:9px;background:#0e1520;color:#fff;border:1px solid #53657e;border-radius:7px";
-      const save = document.createElement("button"); save.type = "submit"; save.textContent = "添加";
+      const save = document.createElement("button"); save.type = "submit"; save.textContent = submitLabel || "确定";
       const cancel = document.createElement("button"); cancel.type = "button"; cancel.textContent = "取消";
       form.append(input, save, cancel); ctx.hud.appendChild(form); input.focus();
       const done = (value) => { if (form) form.remove(); form = null; resolve(value); };
@@ -449,6 +467,8 @@ export async function createXRTaskBoard(ctx) {
       cancel.addEventListener("click", () => done(null), { once: true });
     });
   }
+  function askTitle(status) { return askText(`添加到${STATUS_LABELS[status][0]}`, "添加"); }
+  function askReason() { return askText("受阻原因（必填）", "确定"); }
   /* 单击看板 = 选中整块（宿主随即进入移动/旋转/缩放），不抢点击；
      「＋ 添加到列」按钮单击即生效；卡片需要连点两下才展开详情。
      这样看板与 GLB 的手势一致：点选 → 调整条 → 拖动/旋转/缩放。 */
@@ -457,10 +477,23 @@ export async function createXRTaskBoard(ctx) {
      这里若是 async，返回的 Promise 恒为真 → 整块看板每次都吞点击 → 永远进不了
      宿主的「点选 → 移动/旋转/缩放」流程，表现就是「看板摆上去以后人类改不了位置和大小」。
      所以同步判定是否消费；只有需要弹表单/写数据时才把异步部分丢出去（fire-and-forget，自行报错）。 */
+  function spotAtUv(uv) {
+    if (!uv) return null;
+    const x = uv.x * W, y = (1 - uv.y) * H;
+    return hotspots.find((item) => x >= item.x && x <= item.x + item.w && y >= item.y && y <= item.y + item.h) || null;
+  }
+  /* 落点列：按 x 落在哪一列定，落在缝里取最近的一列（拖到列头/列尾也算） */
+  function columnAtUv(uv) {
+    if (!uv) return null;
+    const gap = 12, margin = 24, colW = (W - margin * 2 - gap * 5) / 6;
+    const x = uv.x * W;
+    const index = Math.round((x - margin - colW / 2) / (colW + gap));
+    const clamped = Math.min(STATUS_ORDER.length - 1, Math.max(0, index));
+    return STATUS_ORDER[clamped];
+  }
   function activate(hit) {
     if (!hit || !hit.uv) return false;
-    const x = hit.uv.x * W, y = (1 - hit.uv.y) * H;
-    const spot = hotspots.find((item) => x >= item.x && x <= item.x + item.w && y >= item.y && y <= item.y + item.h);
+    const spot = spotAtUv(hit.uv);
     if (!spot) return false;
     if (spot.type === "task") {
       const now = performance.now();
@@ -481,10 +514,73 @@ export async function createXRTaskBoard(ctx) {
     try { await invoke("addTask", { title, status }); }
     catch (error) { if (ctx.onStatus) ctx.onStatus(error.message, "error"); }
   }
+
+  /* ---------- 3D 卡片拖拽（宿主 drag 状态机 → pointerDown/Move/Up） ----------
+     只在按到卡片本体时接管按下；按在列空白处不接管，留给宿主去移动/旋转整块看板。
+     松手落在别的列 = moveTask(toStatus)；落回原列 = 什么都不做；没动过阈值 = 当成点击。 */
+  function pointerDown(hit) {
+    if (!hit || !hit.uv) return false;
+    if (!ctx.canEdit || !ctx.canEdit()) return false;
+    const spot = spotAtUv(hit.uv);
+    if (!spot || spot.type !== "task") return false;
+    const task = data.tasks.find((item) => item.id === spot.taskId);
+    if (!task) return false;
+    dragState = {
+      taskId: task.id, from: task.status,
+      uv0: { x: hit.uv.x, y: hit.uv.y }, cur: { x: hit.uv.x, y: hit.uv.y },
+      moved: 0, target: task.status, requestSelect: false,
+    };
+    return dragState;
+  }
+  function pointerMove(hit, state) {
+    if (!state) return;
+    if (hit && hit.uv) state.cur = { x: hit.uv.x, y: hit.uv.y };
+    const dx = (state.cur.x - state.uv0.x) * W;
+    const dy = (state.cur.y - state.uv0.y) * H;
+    state.moved = Math.hypot(dx, dy);
+    state.target = (state.moved >= DRAG_MIN_PX && columnAtUv(state.cur)) || state.from;
+    draw(); /* 落点列高亮 / 被拖卡片描边 */
+  }
+  function pointerUp(hit, state) {
+    dragState = null;
+    if (!state) return;
+    if (state.moved < DRAG_MIN_PX) {
+      /* 没拖动 = 单击卡片：连点两下展开详情；单击仍让宿主选中整块看板 */
+      const spot = spotAtUv(state.uv0);
+      if (spot && spot.type === "task") {
+        const now = performance.now();
+        const twice = lastCardTap.id === spot.taskId && now - lastCardTap.at < 500;
+        lastCardTap = { id: spot.taskId, at: now };
+        if (twice) { selected = selected === spot.taskId ? null : spot.taskId; draw(); return; }
+      }
+      state.requestSelect = true; /* 宿主看到这个标记就进摆放调整（选中整块） */
+      return;
+    }
+    const to = state.target;
+    draw();
+    if (to && to !== state.from) void moveTaskTo(state.taskId, to);
+  }
+  async function moveTaskTo(taskId, toStatus) {
+    const task = data.tasks.find((item) => item.id === taskId);
+    if (!task || task.status === toStatus) return;
+    let blockedReason = task.blockedReason || "";
+    if (toStatus === "blocked" && !blockedReason) {
+      blockedReason = await askReason();
+      if (!blockedReason) { draw(); return; }
+    }
+    try {
+      await invoke("moveTask", { taskId, toStatus, blockedReason });
+      if (ctx.onStatus) ctx.onStatus(`已移到「${STATUS_LABELS[toStatus][0]}」`, "info");
+    } catch (error) {
+      if (ctx.onStatus) ctx.onStatus(error.message, "error");
+      await reload(); /* 409 乐观锁/别人的改动：拉最新，别让画面停在旧数据 */
+    }
+  }
   await reload();
   return {
     object, box,
     pick: activate,
+    pointerDown, pointerMove, pointerUp,
     tick: () => {},
     dispose() {
       disposed = true;
@@ -493,6 +589,6 @@ export async function createXRTaskBoard(ctx) {
       back.geometry.dispose(); back.material.dispose();
       screen.geometry.dispose(); screen.material.dispose();
     },
-    debug: () => ({ tasks: data.tasks.length, selected }),
+    debug: () => ({ tasks: data.tasks.length, selected, dragging: dragState && dragState.taskId }),
   };
 }
