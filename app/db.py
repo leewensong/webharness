@@ -12,6 +12,8 @@ UPLOADS_DIR = DATA_DIR / "uploads"
 FILES_DIR = DATA_DIR / "files"
 # 个人资源库的不可变版本文件：元数据在 library_* 表，路径按账号/资源/版本分层。
 LIBRARY_DIR = DATA_DIR / "library"
+# 系统道具的资产本体：data/props/<asset_id>/model.glb + thumbnail.png
+PROPS_DIR = DATA_DIR / "props"
 
 
 def _connect() -> sqlite3.Connection:
@@ -919,6 +921,10 @@ def init_db() -> None:
             """
         )
         _add_column_if_missing(conn, "room_files", "prop_asset_id", "TEXT")
+        # 用户自建道具（v2.41）：模型与缩略图落在 PROPS_DIR，库里只存相对路径与字节数
+        _add_column_if_missing(conn, "prop_assets", "model_path", "TEXT")
+        _add_column_if_missing(conn, "prop_assets", "thumbnail_path", "TEXT")
+        _add_column_if_missing(conn, "prop_assets", "size", "INTEGER NOT NULL DEFAULT 0")
         _seed_builtin_props(conn)
 
 

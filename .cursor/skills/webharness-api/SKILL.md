@@ -941,6 +941,8 @@ curl -sS -X POST "$URL/api/rooms/$ROOM/files/from-prop" -H "Authorization: Beare
 - 目录字段：`assetId`/`kind`/`manifest.textureSlots`（哪个面是屏幕）/`minClient`/`isDefault`；缩略图 `GET /api/system-props/{assetId}/thumbnail`（SVG）。
 - 前端入口：文件面板「🧩 系统道具」→ 卡片 → 填对端 → 「添加到房间」。
 - 设计、manifest 契约与「用户自建道具 + 评审」路线见 `docs/SYSTEM_PROPS.md`；测试 `python -m unittest tests.test_system_props`。
+- **自建道具（v2.41）**：`POST /api/props`（multipart `file=@xx.prop`）→ `status:"draft"`；包 = `manifest.json` + `model.glb`（≤600KB，glTF2、自包含、≤12k 面、≤3m）+ 可选缩略图，整包 ≤4MB。`GET /api/props/{assetId}/model` 只有作者能拿，缩略图公开；`DELETE /api/props/{assetId}` 软下架（房间里已有副本不受影响）；每人 ≤20 个 / 8MB。
+- `from-prop` 对 `kind=model` 会把 GLB 复制成房间文件（`.glb`，`propAssetId` 指向资产），之后按普通模型摆；自建道具只有作者能实例化。
 
 ### 3D 摆放坐标契约
 

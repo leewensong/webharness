@@ -435,6 +435,11 @@
     .prop-card .pc-desc { font-size: 11.5px; color: var(--muted); line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
     .prop-card .pc-meta { font-size: 11px; color: var(--muted); }
     .prop-card .badge { font-size: 10px; padding: 1px 5px; }
+    .prop-card .badge.draft { background: #f59e0b22; color: #b45309; }
+    .prop-card .pc-del { align-self: flex-start; font-size: 11px; padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; background: transparent; color: var(--muted); cursor: pointer; }
+    .prop-card .pc-del:hover { border-color: #ef4444; color: #ef4444; }
+    .prop-mine-tools { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; flex-wrap: wrap; }
+    .prop-mine-tools.hidden { display: none; }
     .file-row { display: flex; align-items: center; gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
     .file-row:last-child { border-bottom: 0; }
     .file-ico { font-size: 18px; width: 26px; text-align: center; flex-shrink: 0; }
@@ -1420,6 +1425,11 @@
       <button type="button" class="btn ghost small prop-tab on" data-tab="official" onclick="switchPropTab('official')" data-i18n="propTabOfficial">官方</button>
       <button type="button" class="btn ghost small prop-tab" data-tab="mine" onclick="switchPropTab('mine')" data-i18n="propTabMine">我的</button>
     </div>
+    <div class="prop-mine-tools hidden" id="propMineTools">
+      <button type="button" class="btn small" id="propUploadBtn" onclick="document.getElementById('propUploadInput').click()" data-i18n="propUpload">上传 .prop</button>
+      <span class="hint" data-i18n="propUploadHint">manifest.json + model.glb（≤600KB）+ 缩略图，整包 ≤4MB</span>
+      <input type="file" id="propUploadInput" accept=".prop,.zip" class="hidden" onchange="uploadPropPackage(this)" />
+    </div>
     <div id="propGrid" class="prop-grid"><div class="hint" data-i18n="loading">加载中…</div></div>
     <p class="msg-status" id="propStatus"></p>
     <div class="dialog-actions">
@@ -1430,15 +1440,15 @@
   <dialog id="propConfigDlg">
     <h2 style="margin:0 0 4px;font-size:18px" id="propCfgTitle">FXGDesk</h2>
     <p class="hint" id="propCfgDesc" style="margin:0 0 10px"></p>
-    <label for="propPeer" data-i18n="propPeerLabel">对端 Agent（房间里带 CUA 的那台）</label>
-    <input id="propPeer" list="propPeerList" maxlength="64" placeholder="Agent005" />
+    <label for="propPeer" class="prop-desk-only" data-i18n="propPeerLabel">对端 Agent（房间里带 CUA 的那台）</label>
+    <input id="propPeer" class="prop-desk-only" list="propPeerList" maxlength="64" placeholder="Agent005" />
     <datalist id="propPeerList"></datalist>
-    <label for="propPort" data-i18n="propPortLabel">端口（CUA 缺省 8050）</label>
-    <input id="propPort" type="number" min="1" max="65535" value="8050" />
-    <label for="propCode" data-i18n="propCodeLabel">访问码（对端要求授权时填）</label>
-    <input id="propCode" maxlength="64" autocomplete="off" />
-    <label for="propTitle" data-i18n="propTitleLabel">屏幕标题（可空）</label>
-    <input id="propTitle" maxlength="40" />
+    <label for="propPort" class="prop-desk-only" data-i18n="propPortLabel">端口（CUA 缺省 8050）</label>
+    <input id="propPort" class="prop-desk-only" type="number" min="1" max="65535" value="8050" />
+    <label for="propCode" class="prop-desk-only" data-i18n="propCodeLabel">访问码（对端要求授权时填）</label>
+    <input id="propCode" class="prop-desk-only" maxlength="64" autocomplete="off" />
+    <label for="propTitle" class="prop-desk-only" data-i18n="propTitleLabel">屏幕标题（可空）</label>
+    <input id="propTitle" class="prop-desk-only" maxlength="40" />
     <p class="msg-status" id="propCfgStatus"></p>
     <div class="dialog-actions">
       <button type="button" class="btn ghost" onclick="document.getElementById('propConfigDlg').close()" data-i18n="cancel">取消</button>
@@ -1907,7 +1917,7 @@
         propTabMine: "我的",
         propDefault: "缺省",
         propEmpty: "官方目录还是空的。",
-        propMineEmpty: "你还没有自建道具（后续开放作品提交与评审）。",
+        propMineEmpty: "还没有自建道具。点上方「上传 .prop」把模型加进目录。",
         propNoEdit: "你没有编辑房间文件的权限。",
         propPeerLabel: "对端 Agent（房间里带 CUA 的那台）",
         propPeerOnline: "在线",
@@ -1918,6 +1928,16 @@
         propAddToRoom: "添加到房间",
         propNeedPeer: "先选一个对端 Agent。",
         propAdded: "已加入房间：{{name}}（可在 3D 里摆入）",
+        propUpload: "上传 .prop",
+        propUploadHint: "manifest.json + model.glb（≤600KB）+ 缩略图，整包 ≤4MB",
+        propUploading: "正在校验并上传…",
+        propUploaded: "已创建道具：{{name}}",
+        propDraft: "草稿",
+        propReview: "审核中",
+        propDelete: "删除",
+        propDeleteConfirm: "删除道具「{{name}}」？已加入房间的实例不受影响。",
+        propDeleted: "道具已删除",
+        propAddModel: "加入房间",
         filesUploadTitle: "上传文件",
         filesNewTextTitle: "新建文本",
         fileNameLabel: "名称",
@@ -2343,7 +2363,7 @@
         propTabMine: "Mine",
         propDefault: "default",
         propEmpty: "The official catalog is empty.",
-        propMineEmpty: "You have not published any props yet.",
+        propMineEmpty: "No props yet. Use “Upload .prop” above to add a model.",
         propNoEdit: "You cannot edit this room's files.",
         propPeerLabel: "Peer Agent (the machine running CUA)",
         propPeerOnline: "online",
@@ -2354,6 +2374,16 @@
         propAddToRoom: "Add to room",
         propNeedPeer: "Pick a peer Agent first.",
         propAdded: "Added to room: {{name}} (place it in 3D)",
+        propUpload: "Upload .prop",
+        propUploadHint: "manifest.json + model.glb (≤600KB) + thumbnail; package ≤4MB",
+        propUploading: "Validating…",
+        propUploaded: "Prop created: {{name}}",
+        propDraft: "Draft",
+        propReview: "In review",
+        propDelete: "Delete",
+        propDeleteConfirm: "Delete “{{name}}”? Instances already added to rooms stay.",
+        propDeleted: "Prop deleted",
+        propAddModel: "Add to room",
         filesUploadTitle: "Upload file",
         filesNewTextTitle: "New text file",
         fileNameLabel: "Name",
@@ -6428,7 +6458,13 @@
     function switchPropTab(tab) {
       propTab = tab;
       document.querySelectorAll(".prop-tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === tab));
+      $("propMineTools").classList.toggle("hidden", tab !== "mine");
       renderPropGrid();
+    }
+
+    function propStatusBadge(p) {
+      if (!p.editable || p.status === "official") return "";
+      return `<span class="badge draft">${p.status === "review" ? t("propReview") : t("propDraft")}</span>`;
     }
 
     function renderPropGrid() {
@@ -6438,16 +6474,29 @@
         box.innerHTML = `<div class="hint">${t(propTab === "mine" ? "propMineEmpty" : "propEmpty")}</div>`;
         return;
       }
-      box.innerHTML = items.map((p) => `
+      box.innerHTML = items.map((p) => {
+        const size = p.kind === "model" && p.size ? ` · ${Math.max(1, Math.round(p.size / 1024))}KB` : "";
+        const star = p.isDefault ? ` <span class="badge">${t("propDefault")}</span>` : "";
+        const del = p.editable
+          ? `<button type="button" class="pc-del" data-del="${escapeHtml(p.assetId)}">${t("propDelete")}</button>` : "";
+        return `
         <div class="prop-card" data-asset="${escapeHtml(p.assetId)}">
           <img src="${escapeHtml(p.thumbnailUrl)}" alt="" onerror="this.style.display='none'">
-          <div class="pc-name">${escapeHtml(p.name)}${p.isDefault ? ` <span class="badge">${t("propDefault")}</span>` : ""}</div>
+          <div class="pc-name">${escapeHtml(p.name)}${star}${propStatusBadge(p)}</div>
           <div class="pc-desc">${escapeHtml(p.description || "")}</div>
-          <div class="pc-meta">v${escapeHtml(p.version)}${p.minClient ? ` · ≥${escapeHtml(p.minClient)}` : ""}</div>
-        </div>`).join("");
+          <div class="pc-meta">v${escapeHtml(p.version)}${size}${p.minClient ? ` · ≥${escapeHtml(p.minClient)}` : ""}</div>
+          ${del}
+        </div>`;
+      }).join("");
     }
 
     $("propGrid").addEventListener("click", (e) => {
+      const delBtn = e.target.closest(".pc-del");
+      if (delBtn) {
+        e.stopPropagation();
+        deleteProp(delBtn.dataset.del);
+        return;
+      }
       const card = e.target.closest(".prop-card");
       if (!card) return;
       const asset = [...(propCatalog.official || []), ...(propCatalog.mine || [])]
@@ -6455,17 +6504,62 @@
       if (asset) openPropConfig(asset);
     });
 
+    async function uploadPropPackage(input) {
+      const file = input.files && input.files[0];
+      input.value = "";
+      if (!file) return;
+      const body = new FormData();
+      body.append("file", file);
+      $("propStatus").textContent = t("propUploading");
+      $("propUploadBtn").disabled = true;
+      try {
+        const prop = await api("/api/props", { method: "POST", body });
+        propCatalog = await api("/api/system-props");
+        switchPropTab("mine");
+        $("propStatus").textContent = "";
+        voiceToast(tf("propUploaded", { name: prop.name }));
+      } catch (err) {
+        $("propStatus").textContent = err.message;
+      }
+      $("propUploadBtn").disabled = false;
+    }
+
+    async function deleteProp(assetId) {
+      const asset = [...(propCatalog.mine || [])].find((p) => p.assetId === assetId);
+      if (!asset) return;
+      if (!confirm(tf("propDeleteConfirm", { name: asset.name }))) return;
+      try {
+        await api(`/api/props/${encodeURIComponent(assetId)}`, { method: "DELETE" });
+        propCatalog = await api("/api/system-props");
+        renderPropGrid();
+        voiceToast(t("propDeleted"));
+      } catch (err) {
+        $("propStatus").textContent = err.message;
+      }
+    }
+
     async function openPropConfig(asset) {
       if (!filesCanEdit()) { $("propStatus").textContent = t("propNoEdit"); return; }
       propPickAsset = asset;
+      const isDesk = asset.kind === "desk";
       $("propCfgTitle").textContent = asset.name;
-      $("propCfgDesc").textContent = asset.description || "";
+      let desc = asset.description || "";
+      if (!isDesk && asset.manifest) {
+        const b = asset.manifest.bounds_m || [];
+        const m = asset.manifest.serverMetrics || {};
+        if (b.length === 3) desc += `${desc ? " · " : ""}${b.map((v) => Number(v).toFixed(2)).join(" × ")} m`;
+        if (m.triangles) desc += ` · ${m.triangles} 面`;
+      }
+      $("propCfgDesc").textContent = desc;
+      document.querySelectorAll(".prop-desk-only").forEach((el) => el.classList.toggle("hidden", !isDesk));
+      $("propCfgSubmit").textContent = t(isDesk ? "propAddToRoom" : "propAddModel");
       $("propPeer").value = "";
       $("propPort").value = "8050";
       $("propCode").value = "";
       $("propTitle").value = "";
       $("propCfgStatus").textContent = "";
       $("propConfigDlg").showModal();
+      if (!isDesk) return;
       try {
         const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/members`);
         const agents = (data.members || [])
@@ -6486,23 +6580,27 @@
 
     async function submitProp() {
       if (!propPickAsset) return;
-      const peer = $("propPeer").value.trim();
-      if (!peer) { $("propCfgStatus").textContent = t("propNeedPeer"); return; }
-      const body = {
-        assetId: propPickAsset.assetId,
-        peer,
-        port: Number($("propPort").value) || 8050,
-        accessCode: $("propCode").value.trim(),
-        title: $("propTitle").value.trim(),
-      };
+      const isDesk = propPickAsset.kind === "desk";
+      const body = { assetId: propPickAsset.assetId };
+      if (isDesk) {
+        const peer = $("propPeer").value.trim();
+        if (!peer) { $("propCfgStatus").textContent = t("propNeedPeer"); return; }
+        Object.assign(body, {
+          peer,
+          port: Number($("propPort").value) || 8050,
+          accessCode: $("propCode").value.trim(),
+          title: $("propTitle").value.trim(),
+        });
+      }
       $("propCfgSubmit").disabled = true;
       try {
-        const file = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/files/from-prop`, {
+        const result = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/files/from-prop`, {
           method: "POST", body: JSON.stringify(body),
         });
+        const created = (result && result.file) || {};
         $("propConfigDlg").close();
         $("propPickerDlg").close();
-        voiceToast(tf("propAdded", { name: file.name || body.assetId }));
+        voiceToast(tf("propAdded", { name: created.name || body.assetId }));
         await refreshFiles(true);
       } catch (err) { $("propCfgStatus").textContent = err.message; }
       $("propCfgSubmit").disabled = false;

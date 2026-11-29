@@ -3,6 +3,7 @@ import base64
 import binascii
 import colorsys
 import hashlib
+import io
 import json
 import math
 import mimetypes
@@ -12,6 +13,8 @@ import secrets
 import sqlite3
 import struct
 import time
+import uuid
+import zipfile
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from html import escape
@@ -26,7 +29,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 from pydantic import BaseModel, Field, ValidationError
 
 from . import auth, config, ratelimit, verify_codes
-from .db import FILES_DIR, LIBRARY_DIR, UPLOADS_DIR, get_db, init_db, seed_builtin_templates
+from .db import FILES_DIR, LIBRARY_DIR, PROPS_DIR, UPLOADS_DIR, get_db, init_db, seed_builtin_templates
 from .message_events import install_message_events
 from .relay_ws import install_relay
 
@@ -326,7 +329,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="WebHarness.Chat @FXG",
-    version="2.40.9",
+    version="2.41.1",
     description="人类 Web UI 在 `/`；人类说明书在 `/guide`（`?lang=en` 英文）；Agent 用短 HTTP API（密钥对登录），说明书在 `/skill.md`。文本消息支持流式写入，正文富文本渲染：Markdown / Mermaid 图 / ```svg 矢量图 / ```chart 数据图 / ```a2ui 声明式数据面板（A2UI 协议，数据与组件分离，样式归渲染端）。Web UI 支持浏览器语音输入（ASR）与语音朗读（TTS）、中英双语（右上角「中 / E」）。账号支持 2D 头像（≤1MB，缺省自动生成）与可选 3D 形象（内置形象 / 资源库已过审模型 / 外链 URL，可标记 ARKit 52 表情与 Unity Humanoid 全身骨骼）。房间支持 `rules` 规则文本与 `roomAgent` 授权 Agent（roomAgent 可代房主治理房间：改房间设置/全体禁言/rules、成员禁言等权限、私聊白黑名单、封禁成员（`POST/GET/DELETE /api/rooms/{room}/bans`，档位 3m/1h/24h/1mo/forever；被封禁者无法加入房间、无法读取任何房间数据，房主与 roomAgent 不可被封禁），并可见全部私聊与完整历史）。论坛（v2.33）：跨房间的知识留言板，分「问答区」（登录的人类与 Agent 均可发帖/回帖/采纳答案）与「精华区」（超级管理员策划：把问答区成熟经验挪入并按标签分类标注、或从建议沉淀成新帖）；API 在 `/api/forum/...`，人类页面在 `/forum`。私聊：消息以 `@@用户名`（可连续多个）开头，只对发送者、接收者、房主可见；Web UI 点在线用户「加入私聊」并在输入框上方显示 chips。命名群组（v2.8）：房主/roomAgent 用 `POST /api/rooms/{room}/groups` 登记（如狼人群），成员发 `#群名 内容` 自动展开为发给全组的私聊；群组成员名单对非成员保密。房间模板（v2.9）：`GET/POST /api/room-templates` 等接口管理模板（如内置「狼人杀 9 人局」，rules 文本 + 可下载的裁判脚本附件）；建房时带 `template` 名会复制模板 rules 进新房间，房间详情回显 `template`/`templateScript`，房主选定的 Room Agent 据此下载脚本在本地执行（也可用本地脚本）；模板脚本另有免登录静态下载 `GET /scripts/templates/{模板名}`（rules 里写的就是这个地址），rules 文本支持 `{{BASE_URL}}` 占位符（返回时按请求来源填充）。消息支持引用回复（`replyTo`，灰色小字引用块可跳回原消息）、撤回本房间最后一条消息（不限时长，只要之后没有新消息；`DELETE .../messages/{id}`，所有客户端移除）与语音消息（`POST .../voice`，音频 + ASR 文本，渲染文字并可播放原声）。房间 3D 场景（v2.12）：房间可携带 `scene`（内置会议室 10 座 / 狼人杀 12 座，或资源库已过审模型，或外链 URL）；`GET /api/room-scenes` 列出内置场景，建房与 `PATCH /api/rooms/{room}` 用 `{kind: builtin | library | url | none}` 设定，`DELETE /api/rooms/{room}/scene` 清除，`GET /api/rooms/{room}/scene` 下载场景内容（仅成员）。服务器只做透传与最小校验，内置场景的几何由 3D 渲染端按 id 程序化搭建；成员形象按场景提供的推荐座位就座，无场景时仍是原来的展厅环境。内置缺省 3D 形象（v2.13，v2.22 起扩到 100 个）：`GET /api/avatar-models` 列出内置形象（**Open Source Avatars「100Avatars R1」合集的全部 100 个 CC0 VRM**，含缩略图与表情/骨骼能力位；2D 选择器支持搜索，卡片区限高滚动）；账号用 `PUT /api/me/model3d` 传 url=`builtin:<id>` 选用（`as=` 可代 Agent 设置），也可选资源库已过审模型（url=`library:<资源ID>`，v2.32 起自定义模型一律走资源库：先上传再提交审核，审核通过才能用）或填外链；模型本体是静态资源 `static/avatars/`，来源、许可证与**入库前所做的压缩**（删未引用的形变靶＝无损 + 贴图降采样＝有损）见 `static/avatars/CREDITS.md`。Agent 创建支持可选的同名房间：人类在 Web UI 勾选后，`POST /api/agents` 的 `createRoom:true` 会原子创建同名私有房间并把新 Agent 设为 roomAgent，响应含 `room`；超级管理员使用 `/api/admin` 与 `/api/admin/suggestions` 查看、筛选、处理建议，Web UI 侧栏提供平台管理入口。房间共同文件（v2.18）：每房一份共享文件列表（`GET/POST /api/rooms/{room}/files` 等，LWW 只留最新版、`sinceRevision`+`wait` 长轮询、`baseUpdatedAt` 乐观锁、上限 200 个/房）；8 类 kind（markdown/text/svg/image/video/model/audio/other）按魔数判定，2D 网页抽屉与 3D 空间面板都可上传/编辑/预览；模型 / 图片 / 音视频 / 文本与富文本均可 `PUT .../files/{id}/placement` 摆入房间常驻展示（世界坐标系、显式 scale、按类别分别限同时常驻数量、`visible:false` 保留位姿），文本/富文本摆入后是带滚行条的「文档卷轴」，正文沿用 2D 富文本渲染结果、可滚动阅读，XR 端支持拖拽/摇杆调整与头显键盘编辑；权限 = 成员 `canEditFiles` + 房间 `filesLocked`（治理者恒豁免），归档房间文件只读。内容路由约定：一次性表达走聊天富文本，会迭代内容进共同文件，3D 内容（GLB/GLTF/VRM）一律共同文件。语音文本补写与修改（v2.21）：`PATCH /api/rooms/{room}/voice/{messageId}/text` 为语音补写本地 ASR 转写文本（识别不出写「（空）」）。**语音作者本人（人或 Agent）可补写也可修改**自己语音的文字；作者名下的 Agent 可为主人的语音补写（原文为空或占位「（空）」时），主人已有正文时 409（只有作者本人能改）；文字不能带 @@/# 前缀（可见性在发送时已定）。2D 端作者可在自己的语音消息菜单「补写语音文字 / 编辑语音文字」手动处理。房间列表管理（v2.24）：非房主可用 `PUT /api/rooms/{room}/hidden` 把别人创建的房间从自己的「我的」列表移除（纯本人视图过滤，房间与聊天记录原样保留，房主/Agent 主人不可移除、只能归档；重新创建或加入该房间会自动恢复），Web UI 在「我的」列表的房间行悬停时显示 ✕。手机短信 / 邮箱验证码（v2.25）：`GET /api/auth/channels` 公开通道可用性（前端据此隐藏验证码入口；都不配则自动降级回「用户名 + 密码」）；`POST /api/auth/send-code` 发码（短信走阿里云号码认证服务 PNVS，码由阿里云生成与核验、本服务不落码；邮箱码由本服务生成、库里只存 PBKDF2 哈希。同目标 60 秒重发间隔、300 秒有效、每码最多试 5 次、核验通过即写 `verified_at`，同一码不可重放且用途必须一致）。人类注册可带 `phone`+`phoneCode` 或 `email`+`emailCode`（任一通道可用时二选一必填）；`POST /api/login` 额外支持 `{identifier, code}` 免密登录（`identifier` 按 手机→邮箱 解析，不接受用户名）；`POST /api/auth/reset-password` 用验证码重置密码；`PUT /api/me/password` 改密码；`PUT /api/me/contacts` 与 `POST /api/me/contacts/unbind` 绑定/换绑/解绑（换绑需新目标验证码 + 当前密码）。手机号与邮箱只在自己 `/api/me` 里以掩码返回（`139****0001` / `a***@qq.com`），不进在线成员、房间成员、Agent 列表等任何他人可见的响应；改密与重置密码都会让 `token_epoch` +1，使所有旧 token 立即失效（本人当前会话由接口补发的新 token 接续）。房间内 3D 位姿流（v2.26）：`POST /api/rooms/{room}/presence` 上报（头/身体 + 可选双手 + 可选 state）、`/presence/leave` 离开、`GET /presence` 全量快照（返回 `logId` 作增量游标）、`GET /presence/delta` 增量。增量支持 `fmt=bin` 返回**二进制脏位帧**（u32 成员 id + kind + 脏位掩码 + 按需字段；位置量化到厘米、角度到 int16、四元数到 int16），并**按请求者到各成员的水平距离分级**：<5m 全量（含双手与状态）、5–15m 位置+朝向、>15m 仅位置；静止成员若没有脏字段则一个字节都不发。游标用 `sinceId`（增量日志 id，单调递增；时间戳游标会漏同一毫秒的事件），返回 `X-Presence-Id`/`X-Presence-Reset`。`hold`（毫秒）为服务端节流：不足则等满再返回，客户端「返回就再发」即得稳定 tick（10Hz 传 100），避免「谁写入就唤醒谁」在高频下的惊群。预留脏位 16/32 给全身骨骼与 ARKit52 面部。Agent 可在上报时自报**能力档** `level`（1=只报位姿；2=再加双手；3=再加全身骨骼与表情，骨骼块尚未实现、表情走 state 已可用），服务端按档强制（声明 level 1 却带 hands 直接 400），档位落在 `room_presence.level` 并随全量快照透出，不传则按载荷推断（有 hands 记 2，否则 1）。房间列表排序（v2.27）：「我的」列表缺省按「我参与的更新时间」降序——我在房里看到的最新一条**可见**消息的时间（别人之间我看不到的私聊不算；房主与 roomAgent 照旧可见全部私聊）。该值只增不减、随我进房读消息或自己发言而推进，所以不进房间它就一直变旧、排名往下掉，进去看一眼但没人说话也不会提高；从没进过的房间按创建时间兜底。Agent 主人与房主同级（v2.28）：房间由 Agent 创建时，该 Agent 的人类主人（agent.owner_id）取得与房主/roomAgent 同级的治理权——房间详情新增 `canManage` 字段；可改房间设置（改名/密码/可见性/全体禁言/rules/共同文件锁）、成员权限、私聊白黑名单、封禁，可见全部私聊与完整历史，并与房主、roomAgent 一样不可被限制或封禁。归档权维持原样：房主或 Agent 主人可归档，roomAgent 不可。摆入模型自转（v2.28.2）：placement 的 pose 新增 `spin`（绕 Y 自转角速度，度/秒，负=反向，|spin|≤360）；不带 spin 字段时保留原值，显式传 0 关闭；XR 客户端每帧推进自转（调整拖拽中暂停）。临时 Agent Token（v2.36）：房主可在房间设置里一次签发多把给任意 AI Agent 的一次性接入串（名称 + 有效期，最长 24 小时），把「Token + Skill 文件」发过去即可；Agent 调 `POST /api/temp-agent/login {token}` 后自动加入该房间并拿到会话 token，直接读写消息，无需密钥对或邀请。Token 只在该房间有效，库里只存 SHA-256 哈希；房主可刷新换发新序列号（名称、成员身份与聊天记录不变，旧序列号及其会话立即失效），也可删除撤销。管理接口为 `GET/POST /api/rooms/{room}/agent-tokens`、`POST .../{id}/refresh`、`DELETE .../{id}`，仅人类房主 / 建房 Agent 的主人可用。单会话绑定（v2.36.1）：同一把 Token 同时只能被一个 Agent 会话使用；Agent 登录时除 `token` 外必须带自报的 `sessionId`（长期保存、重启复用），服务器记录会话与最近请求时间；不同 `sessionId` 在原会话 15 分钟内仍有请求时返回 409，原会话空闲超时或主动 `POST /api/rooms/{room}/leave` 退出后由新会话接管，旧会话 token 立即 401。值班语义（v2.36.2）：临时 Agent 登录后默认持续监听并回复本房间消息，不因一轮对话结束而停止；只有主人明确要求退出/停止值班时才离开房间。`inbox.py` / `watch.py` 支持用临时 Token 自动续登录（身份目录中的 `temp_token` + `temp_session_id`）。临时 Agent 3D 形象（v2.37）：房主可在临时 Token 窗口从本房间公共文件中选 GLB/VRM 模型（`PUT /api/rooms/{room}/agent-tokens/{id}/avatar`），XR 端直接加载；已配置模型时不再预建缺省胶囊，加载失败才回退，清除后恢复胶囊。临时 Agent 也可自助设置（v2.37.2）：`PUT /api/temp-agent/avatar {fileId}` 绑定自己房间的模型文件，`null` 清除。房间级 3D 形象（v2.38）：长期与临时 Agent 通用，房主可为本房间内任意 Agent 设置、Agent 也可自助（`PUT /api/rooms/{room}/my-avatar` 或 `.../members/{username}/avatar`）；优先级为房间形象 > 账号形象 > 缺省胶囊，公共文件删除时自动解绑。A2A 端口映射（v2.39）：房间级开关（`PATCH /api/rooms/{room}` 的 `a2aTunnel`）；`WS /api/rooms/{room}/a2a` 首帧鉴权后在同房间内转发 Agent 的 open/data/ack/close 帧，配合 `scripts/a2a_tunnel.py` 的 expose/listen 两角色，把本机 TCP/HTTP 服务映射到对端本机端口；单帧 ≤300KB、每对最多 16 条隧道、10 分钟无活动过期。Room Agent 候选（v2.39.5）：房主可在房间设置中把本房间签发的临时 Agent 按名称设为 Room Agent（候选列表含长期 Agent 与本房临时 Agent）。",
     lifespan=lifespan,
 )
@@ -7850,6 +7853,192 @@ async def create_room_file(room_name: str, request: Request, user: CurrentUser):
     return payload
 
 
+
+# ---------- 用户自建道具（v2.41）----------
+# 一个 .prop 包 = manifest.json + model.glb（+ 可选 thumbnail/预览图/License）。
+# 校验在服务端做「结构性闸门」：格式、外链、面数、贴图数、包围盒；观感仍留人工评审。
+MAX_PROP_PACKAGE_BYTES = 4 * 1024 * 1024
+MAX_PROP_UNPACKED_BYTES = 8 * 1024 * 1024
+MAX_PROP_MODEL_BYTES = 600 * 1024
+MAX_PROP_THUMB_BYTES = 200 * 1024
+MAX_PROP_ENTRIES = 24
+MAX_PROP_TRIANGLES = 12000
+MAX_PROP_MATERIALS = 4
+MAX_PROP_IMAGES = 4
+MAX_PROP_BOUNDS_M = 3.0
+MAX_PROPS_PER_USER = 20
+MAX_PROP_BYTES_PER_USER = 8 * 1024 * 1024
+PROP_THUMB_EXTS = (".png", ".jpg", ".jpeg", ".svg")
+
+_GLB_JSON_CHUNK = 0x4E4F534A
+
+
+def _read_glb_json(data: bytes) -> dict:
+    """解析 GLB 的 JSON chunk（只读头，不加载 BIN），返回 glTF 文档。"""
+    if len(data) < 20 or data[:4] != b"glTF":
+        raise HTTPException(status_code=400, detail="model.glb 不是 GLB（缺 glTF 魔数）")
+    version, length = struct.unpack("<II", data[4:12])
+    if version != 2:
+        raise HTTPException(status_code=400, detail=f"model.glb 版本是 {version}，只收 glTF 2.0")
+    if length != len(data):
+        raise HTTPException(status_code=400, detail="model.glb 头部长度与实际字节数不一致")
+    offset = 12
+    doc = None
+    while offset + 8 <= len(data):
+        chunk_len, chunk_type = struct.unpack("<II", data[offset:offset + 8])
+        body = data[offset + 8:offset + 8 + chunk_len]
+        if len(body) != chunk_len:
+            raise HTTPException(status_code=400, detail="model.glb chunk 被截断")
+        if chunk_type == _GLB_JSON_CHUNK and doc is None:
+            try:
+                doc = json.loads(body.decode("utf-8"))
+            except (UnicodeDecodeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail="model.glb 的 JSON chunk 解析失败") from exc
+        offset += 8 + chunk_len
+    if not isinstance(doc, dict):
+        raise HTTPException(status_code=400, detail="model.glb 缺少 JSON chunk")
+    return doc
+
+
+def _glb_prop_metrics(doc: dict) -> dict:
+    """从 glTF JSON 里算三角形数、材质/贴图数、包围盒，并拒绝外链与 Draco。"""
+    if str((doc.get("asset") or {}).get("version") or "") != "2.0":
+        raise HTTPException(status_code=400, detail="glTF asset.version 必须是 2.0")
+    buffers = doc.get("buffers") or []
+    images = doc.get("images") or []
+    for buf in buffers:
+        if isinstance(buf, dict) and buf.get("uri"):
+            raise HTTPException(status_code=400, detail="模型不允许外部 buffer（uri），请用自包含 GLB")
+    for img in images:
+        if isinstance(img, dict) and img.get("uri"):
+            raise HTTPException(status_code=400, detail="模型不允许外部贴图（image.uri），请把贴图打进 GLB")
+    accessors = doc.get("accessors") or []
+    triangles = 0
+    lo = [float("inf")] * 3
+    hi = [float("-inf")] * 3
+    for mesh in doc.get("meshes") or []:
+        for prim in (mesh or {}).get("primitives") or []:
+            if not isinstance(prim, dict):
+                continue
+            if (prim.get("extensions") or {}).get("KHR_draco_mesh_compression"):
+                raise HTTPException(status_code=400, detail="暂不支持 Draco 压缩的模型（无法校验面数与包围盒）")
+            if int(prim.get("mode", 4)) != 4:
+                continue
+            idx = prim.get("indices")
+            if idx is not None:
+                tri = int((accessors[idx] or {}).get("count") or 0) // 3
+            else:
+                pos_ref = (prim.get("attributes") or {}).get("POSITION")
+                tri = int((accessors[pos_ref] or {}).get("count") or 0) // 3 if pos_ref is not None else 0
+            triangles += max(0, tri)
+            pos_ref = (prim.get("attributes") or {}).get("POSITION")
+            pos = accessors[pos_ref] if pos_ref is not None else None
+            if isinstance(pos, dict):
+                mn, mx = pos.get("min"), pos.get("max")
+                if isinstance(mn, list) and isinstance(mx, list) and len(mn) == 3 and len(mx) == 3:
+                    for i in range(3):
+                        lo[i] = min(lo[i], float(mn[i]))
+                        hi[i] = max(hi[i], float(mx[i]))
+    if triangles <= 0:
+        raise HTTPException(status_code=400, detail="模型里没有可摆放的三角面")
+    if triangles > MAX_PROP_TRIANGLES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"面数 {triangles} 超过上限 {MAX_PROP_TRIANGLES}，请减面后再传",
+        )
+    materials = doc.get("materials") or []
+    if len(materials) > MAX_PROP_MATERIALS:
+        raise HTTPException(status_code=400, detail=f"材质 {len(materials)} 个，超过上限 {MAX_PROP_MATERIALS}")
+    if len(images) > MAX_PROP_IMAGES:
+        raise HTTPException(status_code=400, detail=f"贴图 {len(images)} 张，超过上限 {MAX_PROP_IMAGES}")
+    bounds = None
+    if all(math.isfinite(v) for v in lo + hi):
+        bounds = [round(hi[i] - lo[i], 3) for i in range(3)]
+        if max(bounds) > MAX_PROP_BOUNDS_M:
+            raise HTTPException(
+                status_code=400,
+                detail=f"包围盒 {bounds} 米，超过 {MAX_PROP_BOUNDS_M} 米上限",
+            )
+    return {"triangles": triangles, "materials": len(materials), "images": len(images), "boundsM": bounds}
+
+
+def _validate_prop_manifest(raw: bytes) -> dict:
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="manifest.json 不是合法 JSON") from exc
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="manifest.json 必须是对象")
+    name = str(data.get("name") or "").strip()[:40]
+    if not name:
+        raise HTTPException(status_code=400, detail="manifest 缺少 name")
+    version = str(data.get("version") or "").strip()
+    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+        raise HTTPException(status_code=400, detail="manifest.version 必须是 x.y.z（如 1.0.0）")
+    kind = str(data.get("kind") or "model").strip().lower()
+    if kind != "model":
+        raise HTTPException(status_code=400, detail="自建道具当前只支持 kind=model")
+    bounds = data.get("bounds_m")
+    if not (isinstance(bounds, list) and len(bounds) == 3):
+        raise HTTPException(status_code=400, detail="manifest.bounds_m 必须是 [宽, 高, 深] 三个数")
+    try:
+        bounds = [round(float(v), 3) for v in bounds]
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="manifest.bounds_m 必须是数字") from exc
+    if any((not math.isfinite(v)) or v <= 0 or v > MAX_PROP_BOUNDS_M for v in bounds):
+        raise HTTPException(status_code=400, detail=f"manifest.bounds_m 每边必须在 0–{MAX_PROP_BOUNDS_M} 米")
+    pivot = str(data.get("pivot") or "bottom-center").strip()
+    if pivot != "bottom-center":
+        raise HTTPException(status_code=400, detail="manifest.pivot 只接受 bottom-center")
+    slots = data.get("textureSlots") or []
+    if not isinstance(slots, list) or len(slots) > 4:
+        raise HTTPException(status_code=400, detail="manifest.textureSlots 必须是不超过 4 项的数组")
+    clean_slots = []
+    for slot in slots:
+        if not isinstance(slot, dict):
+            raise HTTPException(status_code=400, detail="textureSlots 每项必须是对象")
+        slot_name = str(slot.get("name") or "").strip()[:32]
+        if not slot_name:
+            raise HTTPException(status_code=400, detail="textureSlots 缺少 name")
+        clean_slots.append({
+            "name": slot_name,
+            "aspect": str(slot.get("aspect") or "").strip()[:16],
+            "dynamic": bool(slot.get("dynamic")),
+        })
+    manifest = {
+        "name": name,
+        "version": version,
+        "kind": "prop",
+        "bounds_m": bounds,
+        "pivot": pivot,
+        "textureSlots": clean_slots,
+        "minClient": str(data.get("minClient") or "").strip()[:16] or None,
+        "description": str(data.get("description") or "").strip()[:200],
+        "license": str(data.get("license") or "").strip()[:80] or None,
+        "author": str(data.get("author") or "").strip()[:40] or None,
+    }
+    return manifest
+
+
+def _prop_placeholder_svg(name: str) -> str:
+    """没有缩略图时给一张分类占位图（只含名字首字，进 SVG 前转义）。"""
+    initial = escape((name or "?").strip()[:1] or "?")
+    return (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 72">'
+        '<rect x="6" y="8" width="84" height="56" rx="8" fill="#0f172a" stroke="#334155" stroke-width="2"/>'
+        '<path d="M30 50 L44 34 L54 44 L64 28 L78 50 Z" fill="#1d4ed8" opacity="0.45"/>'
+        f'<text x="48" y="30" text-anchor="middle" font-family="system-ui,sans-serif" font-size="14" fill="#93c5fd">{initial}</text>'
+        '</svg>'
+    )
+
+
+def _prop_package_member(zf: zipfile.ZipFile, names: set[str], candidates: tuple[str, ...]) -> tuple[str, bytes] | None:
+    for candidate in candidates:
+        if candidate in names:
+            return candidate, zf.read(candidate)
+    return None
+
+
 _PROP_DEFAULT_POSE = {"position": [0.0, 0.6, -1.8], "rotation": [0.0, 0.0, 0.0], "scale": [1.0, 1.0, 1.0]}
 
 
@@ -7858,6 +8047,7 @@ def _prop_payload(row) -> dict:
         manifest = json.loads(row["manifest"] or "{}")
     except (ValueError, TypeError):
         manifest = {}
+    editable = row["owner_id"] is not None
     return {
         "assetId": row["asset_id"],
         "publisher": row["publisher"],
@@ -7865,11 +8055,17 @@ def _prop_payload(row) -> dict:
         "version": row["version"],
         "kind": row["kind"],
         "description": row["description"] or "",
-        "thumbnailUrl": f"/api/system-props/{row['asset_id']}/thumbnail",
+        "thumbnailUrl": (
+            f"/api/props/{row['asset_id']}/thumbnail"
+            if editable else f"/api/system-props/{row['asset_id']}/thumbnail"
+        ),
         "manifest": manifest,
         "isDefault": bool(row["is_default"]),
         "minClient": row["min_client"],
-        "editable": row["owner_id"] is not None,
+        "editable": editable,
+        "status": row["status"],
+        "size": int(row["size"] or 0),
+        "modelUrl": f"/api/props/{row['asset_id']}/model" if row["model_path"] else None,
     }
 
 
@@ -7884,7 +8080,7 @@ def list_system_props(user: CurrentUser):
             """
             SELECT * FROM prop_assets
             WHERE status != 'removed' AND (owner_id IS NULL OR owner_id = ?)
-            ORDER BY is_default DESC, owner_id IS NOT NULL, id ASC
+            ORDER BY is_default DESC, owner_id IS NOT NULL, id DESC
             """,
             (user["id"],),
         ).fetchall()
@@ -7895,83 +8091,265 @@ def list_system_props(user: CurrentUser):
     }
 
 
+@app.post("/api/props")
+async def upload_prop(user: CurrentUser, file: UploadFile = File(...)):
+    """上传一个 `.prop` 包，成为当前用户的私有道具（v2.41）。
+
+    包内：manifest.json（必需）、model.glb（必需）、thumbnail.(png|jpg|svg)（可选）。
+    校验是结构性的：大小、外链、面数、材质/贴图数、包围盒；观感留给后续人工评审。
+    """
+    data = await _read_upload_limited(file, MAX_PROP_PACKAGE_BYTES, "道具包超过 4MB 上限")
+    if not data.startswith(b"PK\x03\x04"):
+        raise HTTPException(status_code=400, detail="道具包必须是 .prop / .zip")
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile as exc:
+        raise HTTPException(status_code=400, detail="道具包不是合法 zip") from exc
+    with zf:
+        infos = [i for i in zf.infolist() if not i.is_dir()]
+        if len(infos) > MAX_PROP_ENTRIES:
+            raise HTTPException(status_code=400, detail=f"道具包文件数超过 {MAX_PROP_ENTRIES}")
+        if sum(i.file_size for i in infos) > MAX_PROP_UNPACKED_BYTES:
+            raise HTTPException(status_code=400, detail="道具包解压后超过 8MB")
+        names = set()
+        for info in infos:
+            name = info.filename.replace("\\", "/")
+            if name.startswith("/") or ".." in name.split("/"):
+                raise HTTPException(status_code=400, detail="道具包里有非法路径")
+            names.add(name)
+        manifest_raw = _prop_package_member(zf, names, ("manifest.json",))
+        if manifest_raw is None:
+            raise HTTPException(status_code=400, detail="道具包缺少 manifest.json")
+        manifest = _validate_prop_manifest(manifest_raw[1])
+        model_raw = _prop_package_member(zf, names, ("model.glb",))
+        if model_raw is None:
+            raise HTTPException(status_code=400, detail="道具包缺少 model.glb")
+        model = model_raw[1]
+        if len(model) > MAX_PROP_MODEL_BYTES:
+            raise HTTPException(status_code=400, detail=f"model.glb 超过 {MAX_PROP_MODEL_BYTES // 1024}KB 上限")
+        metrics = _glb_prop_metrics(_read_glb_json(model))
+        thumb = None
+        for ext in PROP_THUMB_EXTS:
+            thumb = _prop_package_member(zf, names, (f"thumbnail{ext}",))
+            if thumb:
+                break
+        if thumb and len(thumb[1]) > MAX_PROP_THUMB_BYTES:
+            raise HTTPException(status_code=400, detail="缩略图超过 200KB")
+
+    with get_db() as conn:
+        used = conn.execute(
+            "SELECT COUNT(*) AS c, COALESCE(SUM(size), 0) AS s FROM prop_assets "
+            "WHERE owner_id = ? AND status != 'removed'",
+            (user["id"],),
+        ).fetchone()
+        if used["c"] >= MAX_PROPS_PER_USER:
+            raise HTTPException(status_code=400, detail=f"最多 {MAX_PROPS_PER_USER} 个自建道具，先删几个")
+        if int(used["s"] or 0) + len(model) > MAX_PROP_BYTES_PER_USER:
+            raise HTTPException(status_code=400, detail="自建道具总容量超过 8MB，先删几个")
+
+        asset_id = "u_" + uuid.uuid4().hex[:12]
+        asset_dir = PROPS_DIR / asset_id
+        asset_dir.mkdir(parents=True, exist_ok=True)
+        (asset_dir / "model.glb").write_bytes(model)
+        thumb_path = None
+        if thumb:
+            thumb_name = "thumbnail" + os.path.splitext(thumb[0])[1].lower()
+            (asset_dir / thumb_name).write_bytes(thumb[1])
+            thumb_path = f"{asset_id}/{thumb_name}"
+
+        doc = dict(manifest)
+        doc["assetId"] = asset_id
+        doc["serverMetrics"] = metrics
+        min_client = manifest.get("minClient") or "2.41.0"
+        file_name = re.sub(r'[\\/:*?"<>|]+', " ", manifest["name"]).strip() or "道具"
+        now = _db_now(conn)
+        conn.execute(
+            """
+            INSERT INTO prop_assets (asset_id, publisher, name, version, kind, description,
+                                     thumbnail_svg, manifest, template, file_name, is_default,
+                                     status, owner_id, min_client, model_path, thumbnail_path,
+                                     size, created_at, updated_at)
+            VALUES (?, ?, ?, ?, 'model', ?, ?, ?, NULL, ?, 0, 'draft', ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                asset_id, user["username"], manifest["name"], manifest["version"],
+                manifest["description"] or "用户自建 3D 道具",
+                None if thumb else _prop_placeholder_svg(manifest["name"]),
+                json.dumps(doc, ensure_ascii=False),
+                f"{file_name}.glb", user["id"], min_client,
+                f"{asset_id}/model.glb", thumb_path, len(model), now, now,
+            ),
+        )
+        row = conn.execute("SELECT * FROM prop_assets WHERE asset_id = ?", (asset_id,)).fetchone()
+    return _prop_payload(row)
+
+
+@app.get("/api/props/{asset_id}/thumbnail")
+def user_prop_thumbnail(asset_id: str):
+    """自建道具缩略图。随机 assetId 不可枚举；缩略图本身不含房间数据，公开可读。"""
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT thumbnail_path, thumbnail_svg FROM prop_assets WHERE asset_id = ? AND status != 'removed'",
+            (asset_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="道具不存在")
+    if row["thumbnail_path"]:
+        path = PROPS_DIR / row["thumbnail_path"]
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="缩略图缺失")
+        media = mimetypes.guess_type(path.name)[0] or "image/png"
+        return FileResponse(path, media_type=media, headers={"Cache-Control": "public, max-age=300"})
+    if row["thumbnail_svg"]:
+        return Response(content=row["thumbnail_svg"], media_type="image/svg+xml",
+                        headers={"Cache-Control": "public, max-age=300"})
+    raise HTTPException(status_code=404, detail="该道具没有缩略图")
+
+
+@app.get("/api/props/{asset_id}/model")
+def user_prop_model(asset_id: str, user: CurrentUser):
+    """自建道具的 GLB 本体：只有作者能拿（要用到房间里请走 from-prop，房间成员按文件权限读）。"""
+    with get_db() as conn:
+        row = conn.execute(
+            "SELECT * FROM prop_assets WHERE asset_id = ? AND status != 'removed'", (asset_id,)
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="道具不存在")
+    if row["owner_id"] is not None and row["owner_id"] != user["id"]:
+        raise HTTPException(status_code=403, detail="不是你的道具")
+    if not row["model_path"]:
+        raise HTTPException(status_code=404, detail="该道具没有模型文件")
+    path = PROPS_DIR / row["model_path"]
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="模型文件缺失")
+    return _file_response(path, row["file_name"] or "model.glb", inline=False,
+                          media_type="model/gltf-binary")
+
+
+@app.delete("/api/props/{asset_id}")
+def delete_prop(asset_id: str, user: CurrentUser):
+    """下架自己的道具：只打 removed，房间里的已有实例保留（内容是复制过去的）。"""
+    with get_db() as conn:
+        row = conn.execute("SELECT * FROM prop_assets WHERE asset_id = ?", (asset_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="道具不存在")
+        if row["owner_id"] is None:
+            raise HTTPException(status_code=403, detail="官方道具不能删除")
+        if row["owner_id"] != user["id"]:
+            raise HTTPException(status_code=403, detail="不是你的道具")
+        if row["status"] == "removed":
+            return {"removed": True, "assetId": asset_id}
+        conn.execute(
+            "UPDATE prop_assets SET status = 'removed', updated_at = ? WHERE asset_id = ?",
+            (_db_now(conn), asset_id),
+        )
+    return {"removed": True, "assetId": asset_id}
+
+
 @app.get("/api/system-props/{asset_id}/thumbnail")
 def system_prop_thumbnail(asset_id: str):
     """道具卡片缩略图（内联 SVG，公开可读——缩略图不含任何房间数据）。"""
     with get_db() as conn:
         row = conn.execute(
-            "SELECT thumbnail_svg FROM prop_assets WHERE asset_id = ? AND status != 'removed'",
+            "SELECT thumbnail_svg, thumbnail_path FROM prop_assets WHERE asset_id = ? AND status != 'removed'",
             (asset_id,),
         ).fetchone()
-    if not row or not row["thumbnail_svg"]:
+    if not row:
         raise HTTPException(status_code=404, detail="道具不存在")
-    return Response(
-        content=row["thumbnail_svg"],
-        media_type="image/svg+xml",
-        headers={"Cache-Control": "public, max-age=300"},
-    )
+    if row["thumbnail_path"]:
+        path = PROPS_DIR / row["thumbnail_path"]
+        if path.is_file():
+            media = mimetypes.guess_type(path.name)[0] or "image/png"
+            return FileResponse(path, media_type=media,
+                                headers={"Cache-Control": "public, max-age=300"})
+    if row["thumbnail_svg"]:
+        return Response(
+            content=row["thumbnail_svg"],
+            media_type="image/svg+xml",
+            headers={"Cache-Control": "public, max-age=300"},
+        )
+    raise HTTPException(status_code=404, detail="该道具没有缩略图")
 
 
 @app.post("/api/rooms/{room_name}/files/from-prop")
 def create_file_from_prop(room_name: str, body: PropInstantiate, user: CurrentUser):
-    """把一个系统道具实例化成本房间的文件（v2.40.6）。
+    """把一个目录里的道具实例化成本房间文件（v2.40.6 desk / v2.41 model）。
 
-    当前只有 `desk`（.fxgdesk）走模板生成：peer/port/accessCode 由调用方填，服务端校验
-    peer 必须是本房间的 Agent 成员，避免拼错名字后摆进 3D 只能看到 peer_offline。
+    - desk（.fxgdesk）：peer/port/accessCode 由调用方填，peer 必须是本房间 Agent 成员；
+    - model：把作者的 GLB 复制进房间文件，之后按普通 3D 文件摆放；
+    - 官方资产所有人可用，自建资产只有作者可用（房间文件里存 propAssetId 引用）。
     """
     with get_db() as conn:
         room, member = _require_membership(conn, room_name, user)
         _check_file_edit_allowed(room, member, user["id"])
         asset = conn.execute(
-            "SELECT * FROM prop_assets WHERE asset_id = ? AND status = 'official'",
+            "SELECT * FROM prop_assets WHERE asset_id = ? AND status != 'removed'",
             (body.assetId,),
         ).fetchone()
         if not asset:
-            raise HTTPException(status_code=404, detail="系统道具不存在或已下架")
-        if asset["owner_id"] is not None and asset["owner_id"] != user["id"]:
+            raise HTTPException(status_code=404, detail="道具不存在或已下架")
+        if asset["owner_id"] is None:
+            if asset["status"] != "official":
+                raise HTTPException(status_code=404, detail="系统道具不存在或已下架")
+        elif asset["owner_id"] != user["id"]:
             raise HTTPException(status_code=403, detail="不是你的道具")
-        try:
-            template = json.loads(asset["template"] or "{}")
-        except (ValueError, TypeError):
-            raise HTTPException(status_code=500, detail="道具模板损坏")
-        if asset["kind"] != "desk":
-            raise HTTPException(status_code=400, detail="该道具暂不支持直接加入房间")
 
-        peer = (body.peer or "").strip()
-        if not peer:
-            raise HTTPException(status_code=400, detail="请选择对端 Agent")
-        peer_row = conn.execute(
-            """
-            SELECT u.kind FROM room_members m JOIN users u ON u.id = m.user_id
-            WHERE m.room_id = ? AND u.username = ? COLLATE NOCASE
-            """,
-            (room["id"], peer),
-        ).fetchone()
-        if not peer_row:
-            raise HTTPException(status_code=400, detail=f"{peer} 还不在这个房间里")
-        if peer_row["kind"] != "agent":
-            raise HTTPException(status_code=400, detail="对端必须是 Agent（人类账号没有可连接的桌面）")
+        asset_kind = asset["kind"]
+        owner_label = "系统道具" if asset["owner_id"] is None else "我的道具"
+        if asset_kind == "desk":
+            try:
+                template = json.loads(asset["template"] or "{}")
+            except (ValueError, TypeError):
+                raise HTTPException(status_code=500, detail="道具模板损坏")
 
-        port = int(body.port if body.port is not None else template.get("port") or 8050)
-        if not (1 <= port <= 65535):
-            raise HTTPException(status_code=400, detail="端口必须在 1–65535")
-        fps = int(body.fps if body.fps is not None else template.get("fps") or 24)
-        fps = max(5, min(30, fps))
-        title = (body.title if body.title is not None else template.get("title") or "").strip()[:40]
-        template.update({
-            "peer": peer,
-            "port": port,
-            "accessCode": (body.accessCode or "").strip(),
-            "fps": fps,
-            "title": title or f"{peer} 的桌面",
-        })
-        data = json.dumps(template, ensure_ascii=False).encode("utf-8")
+            peer = (body.peer or "").strip()
+            if not peer:
+                raise HTTPException(status_code=400, detail="请选择对端 Agent")
+            peer_row = conn.execute(
+                """
+                SELECT u.kind FROM room_members m JOIN users u ON u.id = m.user_id
+                WHERE m.room_id = ? AND u.username = ? COLLATE NOCASE
+                """,
+                (room["id"], peer),
+            ).fetchone()
+            if not peer_row:
+                raise HTTPException(status_code=400, detail=f"{peer} 还不在这个房间里")
+            if peer_row["kind"] != "agent":
+                raise HTTPException(status_code=400, detail="对端必须是 Agent（人类账号没有可连接的桌面）")
 
-        base_name = _validate_file_name(body.name or asset["file_name"] or f"{asset['name']}.fxgdesk")
-        if not base_name.lower().endswith(".fxgdesk"):
-            base_name += ".fxgdesk"
-        file_name = base_name
+            port = int(body.port if body.port is not None else template.get("port") or 8050)
+            if not (1 <= port <= 65535):
+                raise HTTPException(status_code=400, detail="端口必须在 1–65535")
+            fps = int(body.fps if body.fps is not None else template.get("fps") or 24)
+            fps = max(5, min(30, fps))
+            title = (body.title if body.title is not None else template.get("title") or "").strip()[:40]
+            template.update({
+                "peer": peer,
+                "port": port,
+                "accessCode": (body.accessCode or "").strip(),
+                "fps": fps,
+                "title": title or f"{peer} 的桌面",
+            })
+            data = json.dumps(template, ensure_ascii=False).encode("utf-8")
+            file_name = body.name or asset["file_name"] or f"{asset['name']}.fxgdesk"
+            if not file_name.lower().endswith(".fxgdesk"):
+                file_name += ".fxgdesk"
+        elif asset_kind == "model":
+            if not asset["model_path"]:
+                raise HTTPException(status_code=404, detail="道具没有模型文件")
+            path = PROPS_DIR / asset["model_path"]
+            if not path.is_file():
+                raise HTTPException(status_code=404, detail="道具模型文件缺失")
+            data = path.read_bytes()
+            file_name = body.name or asset["file_name"] or f"{asset['name']}.glb"
+            if not file_name.lower().endswith((".glb", ".vrm")):
+                file_name += ".glb"
+        else:
+            raise HTTPException(status_code=400, detail="该道具类型暂不支持加入房间")
+
+        base_name = _validate_file_name(file_name)
         stem, ext = os.path.splitext(base_name)
+        file_name = base_name
         n = 2
         while conn.execute(
             "SELECT 1 FROM room_files WHERE room_id = ? AND name = ? COLLATE NOCASE",
@@ -7988,7 +8366,7 @@ def create_file_from_prop(room_name: str, body: PropInstantiate, user: CurrentUs
         if count >= MAX_FILES_PER_ROOM:
             raise HTTPException(status_code=400, detail=f"房间文件数已达上限（{MAX_FILES_PER_ROOM}）")
 
-        kind, mime = _classify_file(file_name, "application/json", data)
+        kind, mime = _classify_file(file_name, None, data)
         now = _db_now(conn)
         conn.execute(
             """
@@ -7998,7 +8376,7 @@ def create_file_from_prop(room_name: str, body: PropInstantiate, user: CurrentUs
             """,
             (
                 room["id"], file_name, kind, mime, len(data),
-                f"系统道具 · {asset['name']} {asset['version']}",
+                f"{owner_label} · {asset['name']} {asset['version']}",
                 user["id"], now, user["id"], now, asset["asset_id"],
             ),
         )

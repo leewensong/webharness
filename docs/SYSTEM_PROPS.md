@@ -1,4 +1,4 @@
-# 系统道具目录（System Props，v2.40.6）
+# 系统道具目录（System Props，v2.40.6 → v2.41.0）
 
 房间里的很多「物件」不该每次上传一份二进制：一台实时桌面、一个照明灯、一块白板——它们是**平台资产**，房间只存一个引用。系统道具目录就是这层资产表。
 
@@ -10,6 +10,8 @@
 ```
 
 首个官方道具：**FXGDesk 实时桌面**（`assetId=fxgdesk`，`kind=desk`，缺省资产）。
+
+v2.41 起支持**用户自建 3D 道具**：上传一个 `.prop` 包 → 进入「我的」→ 加进房间成为普通 3D 文件。
 
 ## 1. 目录长什么样
 
@@ -80,7 +82,67 @@ curl -sS -X POST "$URL/api/rooms/106/files/from-prop" -H "Authorization: Bearer 
 - 官方行 `owner_id IS NULL`，随版本刷新（`_seed_builtin_props` 只更新官方行，用户行不动）。
 - `room_files.prop_asset_id` 记录实例来自哪个资产；文件内容仍是**模板生成的一份快照**（`.fxgdesk` 只有 100 字节，复制成本可忽略）。将来上大模型资产时改存引用、内容走 `/api/system-props/{assetId}/content`，房间文件不再复制二进制。
 
-## 5. 路线：从「官方目录」到「创作者生态」
+## 5. 我的道具（v2.41.0）
+
+### 5.1 包格式
+
+一个 `.prop`（zip）最多 24 个条目、解压后 ≤8MB、整包 ≤4MB：
+
+| 文件 | 必需 | 限制 |
+| --- | --- | --- |
+| `manifest.json` | 是 | `name` ≤40 字、`version` 必须 `x.y.z`、`kind` 只收 `model`、`bounds_m` 三边 ≤3 m、`pivot` 只收 `bottom-center` |
+| `model.glb` | 是 | ≤600KB，glTF 2.0，自包含（buffer/image 不允许 `uri`） |
+| `thumbnail.png|jpg|svg` | 否 | ≤200KB；没有则服务端生成占位图 |
+| `preview.gif` / `LICENSE` | 否 | 随包留存，暂不展示 |
+
+可直接拿 `samples/道具示例-灯笼.prop` 试跑：外层目录即 zip 根，上传后应看到「草稿」卡片。
+
+服务端自动闸门（在 `_glb_prop_metrics` / `_validate_prop_manifest`）：
+
+- 三角面 ≤12,000（按 indices/POSITION accessor 数计算，非三角图元不计）；
+- 材质 ≤4、贴图 ≤4；
+- 拒绝 Draco 压缩（无法静态校验面数与包围盒）；
+- 包围盒（POSITION min/max）任一边 ≤3 m；
+- 任何外部 URI 直接拒——避免「上传时看着没事，别人打开时去外网拉资源」。
+
+### 5.2 接口
+
+```bash
+# 上传（multipart，字段名 file）
+curl -sS -X POST "$URL/api/props" -H "Authorization: Bearer $TOKEN" -F "file=@灯笼.prop"
+# → {assetId:"u_ab12…", status:"draft", thumbnailUrl:"/api/props/u_…/thumbnail", modelUrl:"/api/props/u_…/model", size:…}
+
+curl -sS "$URL/api/props/u_…/thumbnail"            # 公开（随机 id，不可枚举）
+curl -sS "$URL/api/props/u_…/model" -H "Authorization: Bearer $TOKEN"   # 仅作者
+curl -sS -X DELETE "$URL/api/props/u_…" -H "Authorization: Bearer $TOKEN"
+```
+
+配额：每人 ≤20 个、总字节 ≤8MB。`manifest.serverMetrics` 会记录服务端实算的
+`{triangles, materials, images, boundsM}`，将来评审直接看这份数。
+
+删除是**软下架**（`status='removed'`）：目录里不再出现、不能再新建实例；
+已经加进房间的文件是复制过去的副本，继续可读、可摆放。
+
+### 5.3 加进房间
+
+`POST /api/rooms/{room}/files/from-prop` 现在按 `kind` 分流：
+
+| kind | 房间文件 | 说明 |
+| --- | --- | --- |
+| `desk` | `.fxgdesk` 模板 JSON | 需要 `peer` 且必须是本房间 Agent |
+| `model` | `.glb` 二进制副本 | 文件名取 `manifest name`.glb，重名加「 2」；之后按普通模型摆放（`model` 组上限 20） |
+
+自建道具只有作者能实例化；官方道具所有房间成员都能用（受房间 `canEditFiles` 与锁限制）。
+
+### 5.4 前端
+
+文件面板 →「🧩 系统道具」→「我的」页签：
+
+- 「上传 .prop」选包，服务端返回后立刻出现在网格（草稿徽标 + 大小）；
+- 点卡片 → 只填「加入房间」，不需要对端 Agent（模型道具与 CUA 无关）；
+- 卡片上的「删除」是软下架，二次确认。
+
+## 6. 路线：从「官方目录」到「创作者生态」
 
 已与 005/007 对齐的三层结构（尚未实现，先把接口留好）：
 
@@ -97,11 +159,11 @@ curl -sS -X POST "$URL/api/rooms/106/files/from-prop" -H "Authorization: Bearer 
 包格式（`.prop` zip）：`manifest.json + model.glb + thumbnail.png + preview.gif + LICENSE`。
 FXGDesk 的 manifest 就是官方参考实现。
 
-## 6. 测试
+## 7. 测试
 
 ```bash
 .venv/bin/python -m unittest tests.test_system_props -v   # 8 项
 ```
 
-覆盖：目录含 FXGDesk 缺省资产、缩略图 SVG、实例化生成 desk 文件且内容可回读、重名加后缀、
-peer 必须是本房间 Agent（人类/不存在都拒）、未知资产 404、非成员 403/404、锁文件与成员禁编辑。
+`tests/test_system_props.py` 覆盖官方目录与 desk 实例化；`tests/test_user_props.py` 覆盖上传、
+闸门拒绝（缺件/外链/面数/包围盒/材质/版本/kind）、配额、缩略图与模型权限、模型进房间与删除后实例仍可用。
