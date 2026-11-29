@@ -74,6 +74,7 @@ class TaskBoardApiTests(unittest.TestCase):
         self.assertFalse(asset["editable"])
         self.assertEqual({action["name"] for action in asset["actions"]}, {
             "addTask", "updateTask", "moveTask", "deleteTask", "setBoardTitle",
+            "setColumnLabel", "moveColumn",
         })
         renderer = self.client.get(asset["rendererUrl"])
         self.assertEqual(renderer.status_code, 200, renderer.text)
@@ -208,6 +209,35 @@ class TaskBoardMethodTests(unittest.TestCase):
         result = self.call("moveTask", {"taskId": first["id"], "toStatus": "done", "toIndex": 0})
         self.assertEqual(result["task"]["status"], "done")
         self.assertEqual([task["title"] for task in self.board["tasks"] if task["status"] == "done"], ["a", "c"])
+
+    def test_column_label_and_order(self):
+        column = self.call("setColumnLabel", {"status": "assigned", "label": "归属"})["column"]
+        self.assertEqual(column["label"]["zh"], "归属")
+        self.assertEqual(column["label"]["en"], "Assigned")
+        self.call("setColumnLabel", {"status": "assigned", "label": "Owner", "lang": "en"})
+        order = [item["id"] for item in self.call("moveColumn", {"status": "done", "toIndex": 0})["columns"]]
+        self.assertEqual(order[0], "done")
+        self.assertEqual(self.call("moveColumn", {"status": "done", "toIndex": 5})["columns"][5]["id"], "done")
+        with self.assertRaises(methods.PropMethodError) as caught:
+            self.call("setColumnLabel", {"status": "nope", "label": "x"})
+        self.assertEqual(caught.exception.code, "invalid_status")
+        with self.assertRaises(methods.PropMethodError) as caught:
+            self.call("setColumnLabel", {"status": "todo", "label": "x" * 17})
+        self.assertEqual(caught.exception.code, "argument_too_long")
+        with self.assertRaises(methods.PropMethodError) as caught:
+            self.call("moveColumn", {"status": "todo", "toIndex": 9})
+        self.assertEqual(caught.exception.code, "invalid_argument")
+
+    def test_reordered_columns_are_valid_board_data(self):
+        self.call("moveColumn", {"status": "blocked", "toIndex": 0})
+        self.assertEqual(self.board["columns"][0]["id"], "blocked")
+        # 顺序变了还能继续写（旧校验按固定顺序比对，会 422）
+        self.call("addTask", {"title": "顺序变了也能加"})
+        broken = copy.deepcopy(self.board)
+        broken["columns"] = broken["columns"][:-1]
+        with self.assertRaises(methods.PropMethodError) as caught:
+            methods.invoke(broken, "addTask", {"title": "x"}, self.context)
+        self.assertEqual(caught.exception.code, "invalid_board_data")
 
     def test_xr_pick_is_synchronous_boolean(self):
         """XR pick 必须是同步布尔：async 返回的 Promise 恒为真，会吞掉所有点击，

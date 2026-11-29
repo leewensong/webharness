@@ -2,7 +2,7 @@
   "packageFormat": "webharness.prop/2",
   "assetId": "task-board",
   "name": "任务看板",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "kind": "task_board",
   "runtime": "trusted-methods-v1",
   "description": "六列房间任务看板：待办、已分配、进行中、受阻、待审核、完成。",
@@ -13,15 +13,53 @@
     "docs": "README.md",
     "thumbnail": "thumbnail.svg"
   },
-  "capabilities": {"web": true, "xr": true, "agent": true},
+  "capabilities": {
+    "web": true,
+    "xr": true,
+    "agent": true
+  },
   "actions": [
-    {"name": "addTask", "access": "write", "description": "新增任务"},
-    {"name": "updateTask", "access": "write", "description": "编辑任务字段"},
-    {"name": "moveTask", "access": "write", "description": "跨列移动或同列排序"},
-    {"name": "deleteTask", "access": "write", "description": "删除任务"},
-    {"name": "setBoardTitle", "access": "write", "description": "修改看板标题"}
+    {
+      "name": "addTask",
+      "access": "write",
+      "description": "新增任务"
+    },
+    {
+      "name": "updateTask",
+      "access": "write",
+      "description": "编辑任务字段"
+    },
+    {
+      "name": "moveTask",
+      "access": "write",
+      "description": "跨列移动或同列排序"
+    },
+    {
+      "name": "deleteTask",
+      "access": "write",
+      "description": "删除任务"
+    },
+    {
+      "name": "setBoardTitle",
+      "access": "write",
+      "description": "修改看板标题"
+    },
+    {
+      "name": "setColumnLabel",
+      "access": "write",
+      "description": "修改列名（status id 不变）"
+    },
+    {
+      "name": "moveColumn",
+      "access": "write",
+      "description": "调整列顺序"
+    }
   ],
-  "limits": {"tasks": 500, "titleChars": 160, "descriptionChars": 4000},
+  "limits": {
+    "tasks": 500,
+    "titleChars": 160,
+    "descriptionChars": 4000
+  },
   "pricePoints": 0,
   "minClient": "2.42.0",
   "license": "AGPL-3.0"

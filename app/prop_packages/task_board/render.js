@@ -82,6 +82,8 @@ function webText(key, lang) {
     deleteConfirm: ["确定删除这个任务？", "Delete this task?"],
     reasonPrompt: ["请输入受阻原因", "Enter the blocked reason"],
     boardTitlePrompt: ["看板标题", "Board title"],
+    columns: ["栏位", "Columns"],
+    columnsHint: ["改列名 / 调整列顺序", "Rename or reorder columns"],
   };
   return (dict[key] || [key, key])[zh ? 0 : 1];
 }
@@ -109,6 +111,13 @@ export function mountTaskBoard(container, options) {
   } else {
     toolbar.appendChild(el("span", "tb-readonly", webText("readonly", lang)));
   }
+  if (options.canEdit) {
+    const columnsBtn = el("button", "tb-tool", webText("columns", lang));
+    columnsBtn.type = "button";
+    columnsBtn.title = webText("columnsHint", lang);
+    columnsBtn.addEventListener("click", openColumnsDialog);
+    toolbar.appendChild(columnsBtn);
+  }
   const refreshBtn = el("button", "tb-tool", webText("refresh", lang));
   refreshBtn.type = "button";
   refreshBtn.addEventListener("click", refresh);
@@ -119,6 +128,11 @@ export function mountTaskBoard(container, options) {
   function label(status) {
     const column = (data.columns || []).find((c) => c.id === status);
     return (column && column.label && column.label[lang]) || STATUS_LABELS[status][lang === "en" ? 1 : 0];
+  }
+  /* 列顺序随 data.columns（moveColumn 可调）；数据缺列时退回默认顺序，别把看板画空。 */
+  function columnIds() {
+    const ids = (data.columns || []).map((c) => c.id).filter((id) => STATUS_ORDER.includes(id));
+    return ids.length === STATUS_ORDER.length ? ids : STATUS_ORDER.slice();
   }
   function showError(error) {
     const detail = error && error.detail;
@@ -132,7 +146,7 @@ export function mountTaskBoard(container, options) {
   function render() {
     title.textContent = data.title || file.name;
     columns.replaceChildren();
-    for (const status of STATUS_ORDER) {
+    for (const status of columnIds()) {
       const tasks = data.tasks.filter((task) => task.status === status);
       const column = el("section", "tb-column");
       column.dataset.status = status;
@@ -232,6 +246,58 @@ export function mountTaskBoard(container, options) {
     if (task.status === toStatus && toIndex === cards.findIndex((card) => card.dataset.taskId === taskId)) return;
     await invoke("moveTask", { taskId, toStatus, toIndex, blockedReason });
   }
+  /* 栏位：改列名 + 上下移。status id 不动（任务状态机依赖它），只动 label 与 columns 顺序。 */
+  function openColumnsDialog() {
+    if (dialog) dialog.remove();
+    dialog = el("dialog", "tb-dialog");
+    const form = el("form", "tb-form");
+    form.appendChild(el("h3", "tb-wide", webText("columns", lang)));
+    const box = el("div", "tb-wide");
+    box.style.cssText = "display:flex;flex-direction:column;gap:8px";
+    const inputs = new Map();
+    for (const status of columnIds()) {
+      const row = el("div");
+      row.dataset.status = status;
+      row.style.cssText = "display:flex;gap:8px;align-items:center";
+      const input = el("input");
+      input.value = label(status); input.maxLength = 16;
+      input.style.cssText = "flex:1;border:1px solid #435168;border-radius:7px;background:#101823;color:#eef4fc;padding:8px 9px;font:inherit";
+      const up = el("button", "tb-tool", "↑"); up.type = "button";
+      const down = el("button", "tb-tool", "↓"); down.type = "button";
+      up.addEventListener("click", () => { const prev = row.previousElementSibling; if (prev) box.insertBefore(row, prev); });
+      down.addEventListener("click", () => { const next = row.nextElementSibling; if (next) box.insertBefore(next, row); });
+      row.append(input, up, down);
+      inputs.set(status, input);
+      box.appendChild(row);
+    }
+    form.appendChild(box);
+    const actions = el("div", "tb-form-actions");
+    const cancel = el("button", "tb-tool", webText("cancel", lang));
+    cancel.type = "button";
+    cancel.addEventListener("click", () => { dialog.close(); dialog.remove(); dialog = null; });
+    const save = el("button", "tb-tool", webText("save", lang));
+    save.type = "submit";
+    actions.append(cancel, save);
+    form.appendChild(actions);
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const order = [...box.children].map((node) => node.dataset.status);
+      const renamed = [];
+      for (const [status, input] of inputs) {
+        const next = input.value.trim();
+        if (next && next !== label(status)) renamed.push([status, next]);
+      }
+      dialog.close(); dialog.remove(); dialog = null;
+      for (const [status, next] of renamed) await invoke("setColumnLabel", { status, label: next, lang });
+      for (let index = 0; index < order.length; index += 1) {
+        if (columnIds()[index] !== order[index]) await invoke("moveColumn", { status: order[index], toIndex: index });
+      }
+    });
+    dialog.appendChild(form);
+    document.body.appendChild(dialog);
+    dialog.addEventListener("cancel", () => { if (dialog) { dialog.remove(); dialog = null; } }, { once: true });
+    dialog.showModal();
+  }
   function openEditor(task, initialStatus) {
     if (dialog) dialog.remove();
     const isNew = !task;
@@ -256,7 +322,7 @@ export function mountTaskBoard(container, options) {
     controls.title.maxLength = 160;
     const statusLabel = el("label", "", webText("status", lang));
     const status = el("select");
-    STATUS_ORDER.forEach((id) => {
+    columnIds().forEach((id) => {
       const option = el("option", "", label(id)); option.value = id; status.appendChild(option);
     });
     status.value = (task && task.status) || initialStatus;
@@ -334,7 +400,13 @@ export function mountTaskBoard(container, options) {
 
 export async function previewTaskBoard({ file, fetchText }) {
   const data = JSON.parse(await fetchText(file.contentUrl));
-  return [`✅ ${data.title || file.name}`, "", ...STATUS_ORDER.map((id) => `${STATUS_LABELS[id][0]} / ${STATUS_LABELS[id][1]}: ${data.tasks.filter((task) => task.status === id).length}`)];
+  const columns = (data.columns && data.columns.length === STATUS_ORDER.length ? data.columns : null);
+  const order = columns ? columns.map((c) => c.id) : STATUS_ORDER;
+  const labelOf = (id) => {
+    const column = columns && columns.find((c) => c.id === id);
+    return column && column.label ? `${column.label.zh} / ${column.label.en}` : `${STATUS_LABELS[id][0]} / ${STATUS_LABELS[id][1]}`;
+  };
+  return [`✅ ${data.title || file.name}`, "", ...order.map((id) => `${labelOf(id)}: ${data.tasks.filter((task) => task.status === id).length}`)];
 }
 
 /* XR entry point. THREE is supplied by the host so the package carries no duplicate engine. */
@@ -356,6 +428,15 @@ export async function createXRTaskBoard(ctx) {
   object.add(back, screen);
   const box = new THREE.Box3(new THREE.Vector3(-PW / 2, -PH / 2, -.04), new THREE.Vector3(PW / 2, PH / 2, .05));
   let hotspots = [];
+  /* 列顺序跟着 data.columns：moveColumn / setColumnLabel 改完，3D 端这边 draw 就能反映。 */
+  function columnIds() {
+    const ids = (data.columns || []).map((c) => c.id).filter((id) => STATUS_ORDER.includes(id));
+    return ids.length === STATUS_ORDER.length ? ids : STATUS_ORDER.slice();
+  }
+  function columnLabel(status) {
+    const column = (data.columns || []).find((c) => c.id === status);
+    return (column && column.label && column.label.zh) || STATUS_LABELS[status][0];
+  }
   /* 3D 卡片拖拽：按下记起点，移动超过阈值才算「拖」，松手按落点列调 moveTask。
      阈值用画布像素而不是米，避免走近/退远时手感不一样。 */
   const DRAG_MIN_PX = 26;
@@ -382,7 +463,7 @@ export async function createXRTaskBoard(ctx) {
     const gap = 12, margin = 24, top = 120, colW = (W - margin * 2 - gap * 5) / 6;
     hotspots = [];
     const dropTarget = dragState && dragState.moved >= DRAG_MIN_PX ? dragState.target : null;
-    STATUS_ORDER.forEach((status, columnIndex) => {
+    columnIds().forEach((status, columnIndex) => {
       const x = margin + columnIndex * (colW + gap);
       /* 拖拽中的落点列：底色提亮 + 边框，明确「松手会放到这里」 */
       roundRect(x, top, colW, H - top - 24, 12, dropTarget === status ? "#1d2c40" : "#181d25");
@@ -392,7 +473,7 @@ export async function createXRTaskBoard(ctx) {
       }
       g.fillStyle = "#e3ebf5"; g.font = "500 28px sans-serif";
       const tasks = data.tasks.filter((task) => task.status === status);
-      g.fillText(STATUS_LABELS[status][0], x + 18, top + 45);
+      g.fillText(columnLabel(status), x + 18, top + 45);
       g.fillStyle = "#94a3b8"; g.font = "23px sans-serif"; g.fillText(String(tasks.length), x + colW - 45, top + 44);
       let y = top + 70;
       tasks.slice(0, 5).forEach((task) => {
@@ -418,7 +499,7 @@ export async function createXRTaskBoard(ctx) {
       if (ctx.canEdit && ctx.canEdit()) {
         roundRect(x + 12, H - 88, colW - 24, 48, 8, "#242f3e");
         g.fillStyle = "#b8c7db"; g.font = "22px sans-serif";
-        g.fillText(`＋ 添加到${STATUS_LABELS[status][0]}`, x + 25, H - 56);
+        g.fillText(`＋ 添加到${columnLabel(status)}`, x + 25, H - 56);
         hotspots.push({ type: "add", status, x: x + 12, y: H - 88, w: colW - 24, h: 48 });
       }
     });
@@ -467,7 +548,7 @@ export async function createXRTaskBoard(ctx) {
       cancel.addEventListener("click", () => done(null), { once: true });
     });
   }
-  function askTitle(status) { return askText(`添加到${STATUS_LABELS[status][0]}`, "添加"); }
+  function askTitle(status) { return askText(`添加到${columnLabel(status)}`, "添加"); }
   function askReason() { return askText("受阻原因（必填）", "确定"); }
   /* 单击看板 = 选中整块（宿主随即进入移动/旋转/缩放），不抢点击；
      「＋ 添加到列」按钮单击即生效；卡片需要连点两下才展开详情。
@@ -488,8 +569,9 @@ export async function createXRTaskBoard(ctx) {
     const gap = 12, margin = 24, colW = (W - margin * 2 - gap * 5) / 6;
     const x = uv.x * W;
     const index = Math.round((x - margin - colW / 2) / (colW + gap));
-    const clamped = Math.min(STATUS_ORDER.length - 1, Math.max(0, index));
-    return STATUS_ORDER[clamped];
+    const order = columnIds();
+    const clamped = Math.min(order.length - 1, Math.max(0, index));
+    return order[clamped];
   }
   function activate(hit) {
     if (!hit || !hit.uv) return false;
@@ -570,7 +652,7 @@ export async function createXRTaskBoard(ctx) {
     }
     try {
       await invoke("moveTask", { taskId, toStatus, blockedReason });
-      if (ctx.onStatus) ctx.onStatus(`已移到「${STATUS_LABELS[toStatus][0]}」`, "info");
+      if (ctx.onStatus) ctx.onStatus(`已移到「${columnLabel(toStatus)}」`, "info");
     } catch (error) {
       if (ctx.onStatus) ctx.onStatus(error.message, "error");
       await reload(); /* 409 乐观锁/别人的改动：拉最新，别让画面停在旧数据 */

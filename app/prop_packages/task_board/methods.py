@@ -15,6 +15,7 @@ STATUS_IDS = ("todo", "assigned", "in_progress", "blocked", "review", "done")
 KIND = "task_board"
 PRIORITIES = ("low", "normal", "high")
 MAX_TASKS = 500
+MAX_COLUMN_LABEL = 16
 
 
 class PropMethodError(ValueError):
@@ -33,8 +34,14 @@ def _validate_board(data):
     if not isinstance(data, dict) or not isinstance(data.get("tasks"), list):
         _fail("invalid_board_data", "看板数据损坏：缺少 tasks 数组", 422)
     columns = data.get("columns")
-    if not isinstance(columns, list) or [c.get("id") for c in columns if isinstance(c, dict)] != list(STATUS_IDS):
+    column_ids = [c.get("id") for c in columns if isinstance(c, dict)] if isinstance(columns, list) else []
+    # 只要求六列各出现一次：顺序可由 moveColumn 调整，不锁死初始排列
+    if sorted(column_ids) != sorted(STATUS_IDS) or len(column_ids) != len(STATUS_IDS):
         _fail("invalid_board_data", "看板数据损坏：六列定义不完整", 422)
+    for column in columns:
+        label = column.get("label")
+        if not isinstance(label, dict) or not isinstance(label.get("zh"), str) or not isinstance(label.get("en"), str):
+            _fail("invalid_board_data", "看板数据损坏：列名缺失", 422)
     ids = set()
     for task in data["tasks"]:
         if not isinstance(task, dict) or not isinstance(task.get("id"), str) or task.get("status") not in STATUS_IDS:
@@ -240,6 +247,38 @@ def _delete(board, args, context):
     return {"deletedTaskId": task["id"]}
 
 
+def _set_column_label(board, args, context):
+    """改列名：status id 不动（任务状态机依赖它），只改显示标签。"""
+    status = _status(args.get("status"), default=None)
+    label = _string(args, "label", required=True, max_chars=MAX_COLUMN_LABEL)
+    lang = args.get("lang", "zh")
+    if lang not in ("zh", "en"):
+        _fail("invalid_argument", "lang 只接受 zh / en")
+    column = next(item for item in board["columns"] if item["id"] == status)
+    column["label"][lang] = label
+    board["updatedAt"] = context["now"]
+    board["updatedBy"] = context["username"]
+    return {"column": copy.deepcopy(column)}
+
+
+def _move_column(board, args, context):
+    """重排列：把某一列挪到 toIndex（0 起）。任务数据不动。"""
+    status = _status(args.get("status"), default=None)
+    to_index = args.get("toIndex")
+    if isinstance(to_index, bool) or not isinstance(to_index, int):
+        _fail("invalid_argument", "toIndex 必须是整数")
+    if to_index < 0 or to_index >= len(STATUS_IDS):
+        _fail("invalid_argument", f"toIndex 必须在 0–{len(STATUS_IDS) - 1}")
+    order = [item["id"] for item in board["columns"]]
+    order.remove(status)
+    order.insert(to_index, status)
+    by_id = {item["id"]: item for item in board["columns"]}
+    board["columns"] = [by_id[column_id] for column_id in order]
+    board["updatedAt"] = context["now"]
+    board["updatedBy"] = context["username"]
+    return {"columns": copy.deepcopy(board["columns"])}
+
+
 def _set_title(board, args, context):
     board["title"] = _string(args, "title", required=True, max_chars=80)
     board["updatedAt"] = context["now"]
@@ -253,6 +292,8 @@ METHODS = {
     "moveTask": _move,
     "deleteTask": _delete,
     "setBoardTitle": _set_title,
+    "setColumnLabel": _set_column_label,
+    "moveColumn": _move_column,
 }
 
 
