@@ -14,6 +14,21 @@ cd "$REPO_DIR"
 VERSION="${1:-$(grep -oE 'version="[0-9.]+"' app/main.py | head -1 | grep -oE '[0-9.]+')}"
 [ -n "$VERSION" ] || { echo "[error] 无法自动识别版本，请手动指定: $0 <版本>" >&2; exit 1; }
 
+# 构建守卫（2026-11-30 事故后加）：打包是 cp -a 整个工作区，会把别人未提交/未跟踪的半成品
+# 一起上线（当晚工作区混入了未拍板的 task-board 道具系统）。发版纪律＝先 commit 再 build。
+# 这里检查「被打包目录」是否有未提交改动，有则中止；从 HEAD 干净 worktree 构建可天然绕过。
+if [ "${WH_ALLOW_DIRTY:-0}" != "1" ] && git -C "$REPO_DIR" rev-parse --git-dir >/dev/null 2>&1; then
+  DIRTY="$(git -C "$REPO_DIR" status --porcelain -- app static scripts deploy .cursor .kiro docs templates 2>/dev/null || true)"
+  if [ -n "$DIRTY" ]; then
+    echo "[error] 被打包目录存在未提交/未跟踪改动，直接构建会把它们一起上线：" >&2
+    echo "$DIRTY" >&2
+    echo "        请先 commit 你的改动；若工作区混入他人 WIP，从 HEAD 干净 worktree 构建：" >&2
+    echo "          git worktree add --detach /tmp/wh-build HEAD   # 叠你的改动后在那里构建" >&2
+    echo "        确需带未提交改动构建：WH_ALLOW_DIRTY=1 $0" >&2
+    exit 1
+  fi
+fi
+
 PKG_NAME="webharness-$VERSION"
 STAGE="$(mktemp -d)"
 trap 'rm -rf "$STAGE"' EXIT
