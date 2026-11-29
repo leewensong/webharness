@@ -489,8 +489,10 @@ export function createA2ARelay(opts) {
         clearInterval(pingTimer);
         if (ws === sock) ws = null;
         ready = null;
-        /* 死因必须留痕：code/reason 进状态与 console，否则"9 秒断流"永远查不出是哪侧关的
-           （1011=服务端 keepalive 判死 / 4001=本端 pong 超时自杀 / 4002=同身份顶替 / 1006=网络断）。 */
+        /* 死因必须留痕：code/reason 进状态与 console，否则"9 秒断流"永远查不出是哪侧关的。
+           服务端只发 1011(keepalive 判死)/4401(鉴权失败,reason 区分 expired/revoked/in-use)/
+           4403(房间未开隧道)/4429(超 2 条)/1001；本端自杀 4001(pong 超时)/1006(网络断)。
+           注意 4002/superseded 是 cuahost 客户端本地码，服务端从不发，别在这里等它。 */
         const closeInfo = `code=${ev && ev.code != null ? ev.code : "?"}${ev && ev.reason ? " " + ev.reason : ""}`;
         lastClose = { code: ev && ev.code, reason: (ev && ev.reason) || "", at: Date.now() };
         console.warn(`[a2a] relay socket closed ${closeInfo}`);

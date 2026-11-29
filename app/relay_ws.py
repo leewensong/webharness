@@ -41,6 +41,27 @@ def _valid_name(value) -> bool:
     return isinstance(value, str) and 0 < len(value) <= MAX_TEXT_CHARS
 
 
+def _auth_reason(exc: HTTPException) -> str:
+    """把 verify_token 的失败映射成短而稳定的 ASCII 关闭理由。
+
+    WS close reason 上限 123 字节，塞不下中文 detail，所以发一个机器可分支的标签：
+    expired → 重新登录换票；revoked → 找房间刷新 token；in-use → 该 token 的会话
+    被别处接管，别反复换票。客户端据此决定动作，而不是对着同一个空 4401 干猜。
+    """
+    detail = str(getattr(exc, "detail", "") or "")
+    if "接管" in detail or "退出房间" in detail:
+        return "in-use"
+    if "房间已结束" in detail:
+        return "room-ended"
+    if "账号不可用" in detail:
+        return "disabled"
+    if "临时 Agent Token 已失效" in detail:
+        return "revoked"
+    if "无效或已过期" in detail or "登录状态已失效" in detail:
+        return "expired"
+    return "auth-failed"
+
+
 def install_relay(app, *, get_db, verify_token, require_membership,
                   is_shutting_down=lambda: False):
     rooms: dict[int, dict[str, list[RelayConn]]] = {}
@@ -144,8 +165,8 @@ def install_relay(app, *, get_db, verify_token, require_membership,
                 return
             try:
                 verify_token(conn.token, None)
-            except HTTPException:
-                await conn.ws.close(code=4401)
+            except HTTPException as exc:
+                await conn.ws.close(code=4401, reason=_auth_reason(exc))
                 return
 
     app.state.a2a_relay_snapshot = snapshot
@@ -159,23 +180,23 @@ def install_relay(app, *, get_db, verify_token, require_membership,
             try:
                 raw = await asyncio.wait_for(websocket.receive_text(), AUTH_TIMEOUT_SECONDS)
             except asyncio.TimeoutError:
-                await websocket.close(code=4401)
+                await websocket.close(code=4401, reason="auth-timeout")
                 return
             if len(raw) > MAX_FRAME_CHARS:
-                await websocket.close(code=4401)
+                await websocket.close(code=4401, reason="auth-frame-too-large")
                 return
             try:
                 hello = json.loads(raw)
             except json.JSONDecodeError:
-                await websocket.close(code=4401)
+                await websocket.close(code=4401, reason="auth-bad-json")
                 return
             if hello.get("type") != "auth" or not isinstance(hello.get("token"), str):
-                await websocket.close(code=4401)
+                await websocket.close(code=4401, reason="auth-bad-format")
                 return
             try:
                 user = verify_token(hello["token"], websocket)
-            except HTTPException:
-                await websocket.close(code=4401)
+            except HTTPException as exc:
+                await websocket.close(code=4401, reason=_auth_reason(exc))
                 return
             with get_db() as db:
                 room, _member = require_membership(db, room_name, user)

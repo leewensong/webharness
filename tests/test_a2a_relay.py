@@ -204,6 +204,48 @@ class A2ARelayTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 ws.receive_json()
 
+    def _close_code_reason(self, send_payload):
+        """Open a socket, send the given auth payload, return the server close (code, reason)."""
+        from starlette.websockets import WebSocketDisconnect
+        with self.client.websocket_connect(f"/api/rooms/{self.room_id}/a2a") as ws:
+            if isinstance(send_payload, str):
+                ws.send_text(send_payload)
+            else:
+                ws.send_json(send_payload)
+            try:
+                ws.receive_json()
+            except WebSocketDisconnect as exc:
+                return exc.code, exc.reason
+        self.fail("server did not close the socket")
+
+    def test_auth_failure_carries_reason_expired(self):
+        # A raw wht_ token has no "." -> parse_token None -> 401 -> 4401 reason "expired".
+        code, reason = self._close_code_reason({"type": "auth", "token": "wht_not_a_jwt"})
+        self.assertEqual(code, 4401)
+        self.assertEqual(reason, "expired")
+
+    def test_auth_bad_json_and_format_carry_reason(self):
+        code, reason = self._close_code_reason("{not json")
+        self.assertEqual((code, reason), (4401, "auth-bad-json"))
+        code, reason = self._close_code_reason({"type": "hello", "token": "x"})
+        self.assertEqual((code, reason), (4401, "auth-bad-format"))
+
+    def test_auth_reason_mapping(self):
+        from fastapi import HTTPException
+        from app.relay_ws import _auth_reason
+        cases = {
+            "token 无效或已过期": "expired",
+            "登录状态已失效，请重新登录": "expired",
+            "临时 Agent Token 已失效，请联系房主刷新": "revoked",
+            "该临时会话已被其他 Agent 接管或已退出房间，请重新登录": "in-use",
+            "临时 Agent Token 所属房间已结束": "room-ended",
+            "账号不可用": "disabled",
+            "something unexpected": "auth-failed",
+        }
+        for detail, tag in cases.items():
+            self.assertEqual(_auth_reason(HTTPException(status_code=401, detail=detail)), tag, detail)
+            self.assertLessEqual(len(tag.encode("utf-8")), 123)
+
 
 if __name__ == "__main__":
     unittest.main()
