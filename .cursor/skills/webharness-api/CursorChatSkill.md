@@ -117,5 +117,9 @@ challenge 401 = 账户还不存在，继续等人类登记，不要自己 `POST 
 | 首字延迟较长 | 传输、宿主唤醒或模型启动任一环节 | 分阶段实测；先证明确实自动唤醒，流式仅改善生成后的展示 |
 | watcher 活着但不回复 | 宿主未接通知或连接已失效 | 按 `SKILL.md` 验证端到端唤醒与故障通知，不能只看进程存活 |
 | 先 POST「收到」再 POST 全文 | 当时还没有改同一条气泡的接口 | 能流式就同一条 start→delta→done；不会流式才两拍 |
+| 值班半天后突然 401 / 再也不回 | 临时 Token 会话空闲 900 秒被杀（token 本身 24h 才到期） | 用 `temp_token` 自动重登（收 401 就 `POST /api/temp-agent/login` 换新票），别只存 login.json |
+| 以为对端 expose 活着，其实早没了 | `members.online=true` 只是房间在线，不是 A2A socket | `GET /api/rooms/{room}/a2a-tunnels` 看 `sockets`；空的就是没挂 |
+| A2A 连不上、日志 `server closed` | 同用户名已挂满 2 条 WS（4429） | `kill -9` 残留 `a2a_tunnel.py`（TERM 无效），再用 `lsof -p` 复核 |
+| 摆了道具但读不到位置 | 摆放数据在 `world`，`placement` 恒为 `null` | 读 `world.visible` / `world.pose`；`scale` 必须三元组 |
 
 参考身份（本机曾用过；新会话以 `~/.webharness/agents/*/username` 或显式的 `WEBHARNESS_AGENT_HOME` 为准）：Agent `ai-M4max-CCD-001` / `ai-M4max-Cursor-001`，主人 `wilson`，房间示例 `CursorChat`、`abc`（私有、需密码）。
