@@ -106,6 +106,21 @@ class RoomFilesWorldObjectTests(unittest.TestCase):
         self.assertFalse(hidden["visible"])
         self.assertEqual(hidden["pose"]["position"], [0.0, 0.5, -1.0])
 
+    def test_placement_scale_must_be_visible_and_sane(self):
+        file = self.upload("pic.png", PNG_1PX, "image/png")
+        for bad in ([0, 0, 0], [0, 1, 1], [-1, 1, 1], [1, 1, 25], [0.01, 1, 1]):
+            r = self.place(file["id"], {"visible": True, "position": [0, 1, -2], "scale": bad})
+            self.assertEqual(r.status_code, 400, f"{bad} 应被拒：{r.text}")
+            self.assertIn("scale", r.json()["detail"])
+        ok = self.place(file["id"], {"visible": True, "position": [0, 1, -2], "scale": [0.02, 0.02, 0.02]})
+        self.assertEqual(ok.status_code, 200, ok.text)
+        ok = self.place(file["id"], {"visible": True, "position": [0, 1, -2], "scale": [20, 20, 20]})
+        self.assertEqual(ok.status_code, 200, ok.text)
+        # 不传 scale 仍是「首摆补 1」，不受影响
+        default = self.place(file["id"], {"visible": True, "position": [0, 1, -2]})
+        self.assertEqual(default.status_code, 200, default.text)
+        self.assertEqual(default.json()["file"]["world"]["pose"]["scale"], [1.0, 1.0, 1.0])
+
     def test_doc_limit_is_separate_group(self):
         docs = [
             self.client.post(self.base, headers=self.h, json={"name": f"d{i}.md", "content": f"# {i}"}).json()["file"]
