@@ -56,7 +56,7 @@ class PresenceAnimationTests(unittest.TestCase):
         hb = main.PresenceUpdate(p=[1.2, 1.6, -0.4], yaw=1.57)  # 不带 level、不带 animation
         pose = main._presence_validate(hb)
         self.assertNotIn("animation", pose)
-        level = main._presence_carry_animation(pose, prev, hb, main._presence_level(hb))
+        level = main._presence_carry_fields(pose, prev, hb, main._presence_level(hb))
         self.assertEqual(pose["animation"]["id"], "wave-005")
         self.assertEqual(level, 3)
 
@@ -65,7 +65,7 @@ class PresenceAnimationTests(unittest.TestCase):
         prev = self._wave_pose()
         hb = main.PresenceUpdate(level=1, p=[1.2, 1.6, -0.4], yaw=1.57)
         pose = main._presence_validate(hb)
-        level = main._presence_carry_animation(pose, prev, hb, main._presence_level(hb))
+        level = main._presence_carry_fields(pose, prev, hb, main._presence_level(hb))
         self.assertEqual(pose["animation"]["id"], "wave-005")
         self.assertEqual(level, 3)
 
@@ -74,7 +74,7 @@ class PresenceAnimationTests(unittest.TestCase):
         prev = self._wave_pose()
         hb = main.PresenceUpdate(p=[1.3, 1.6, -0.4], yaw=1.57)
         pose = main._presence_validate(hb)
-        main._presence_carry_animation(pose, prev, hb, 1)
+        main._presence_carry_fields(pose, prev, hb, 1)
         mask = main._presence_dirty(prev, pose, animation_sent=False)
         self.assertFalse(mask & main.P_DIRTY_ANIMATION)
         self.assertTrue(mask & main.P_DIRTY_POS)
@@ -88,9 +88,59 @@ class PresenceAnimationTests(unittest.TestCase):
         self.assertEqual(stop_pose["animation"]["action"], "stop")
         hb = main.PresenceUpdate(p=[1.2, 1.6, -0.4], yaw=1.57)
         pose = main._presence_validate(hb)
-        main._presence_carry_animation(pose, stop_pose, hb, 1)
+        main._presence_carry_fields(pose, stop_pose, hb, 1)
         self.assertEqual(pose["animation"]["action"], "stop")
         self.assertFalse(main._presence_dirty(stop_pose, pose, animation_sent=False) & main.P_DIRTY_ANIMATION)
+
+    def _bones_face_pose(self):
+        return main._presence_validate(main.PresenceUpdate(
+            level=3, p=[1.2, 1.6, -0.4], yaw=1.57,
+            bones={"rightUpperArm": [0, 0, 0, 1], "rightLowerArm": [0, 0, 0, 1]},
+            face={"jawOpen": 0.4},
+        ))
+
+    def test_plain_heartbeat_keeps_bones_and_face(self):
+        """007 12254 三行判据：心跳（带或不带 level:1）不得清零骨骼/表情。"""
+        prev = self._bones_face_pose()
+        for hb in (main.PresenceUpdate(p=[1.2, 1.6, -0.4], yaw=1.6),
+                   main.PresenceUpdate(level=1, p=[1.2, 1.6, -0.4], yaw=1.6)):
+            pose = main._presence_validate(hb)
+            level = main._presence_carry_fields(pose, prev, hb, main._presence_level(hb))
+            self.assertEqual(set(pose["bones"]), {"rightUpperArm", "rightLowerArm"})
+            self.assertEqual(pose["face"], {"jawOpen": 0.4})
+            self.assertEqual(level, 3)
+
+    def test_partial_bones_report_merges_joints(self):
+        """只报动过的关节：没报的关节保持，不被整段替换丢掉。"""
+        prev = self._bones_face_pose()
+        hb = main.PresenceUpdate(level=3, p=[1.2, 1.6, -0.4], yaw=1.57,
+                                 bones={"head": [0, 0.1, 0, 0.99]})
+        pose = main._presence_validate(hb)
+        main._presence_carry_fields(pose, prev, hb, 3)
+        self.assertEqual(set(pose["bones"]), {"rightUpperArm", "rightLowerArm", "head"})
+        self.assertEqual(pose["face"], {"jawOpen": 0.4})  # face 没带也保持
+        self.assertTrue(main._presence_dirty(prev, pose) & main.P_DIRTY_BONES)
+
+    def test_explicit_empty_dict_clears_channel(self):
+        """显式 {} 是清空通道（回到程序化动画/中性表情）的唯一合并语义出口。"""
+        prev = self._bones_face_pose()
+        hb = main.PresenceUpdate(p=[1.2, 1.6, -0.4], yaw=1.57, bones={}, face={})
+        pose = main._presence_validate(hb)
+        level = main._presence_carry_fields(pose, prev, hb, main._presence_level(hb))
+        self.assertEqual(pose["bones"], {})
+        self.assertEqual(pose["face"], {})
+        self.assertEqual(level, 1)
+        self.assertTrue(main._presence_dirty(prev, pose) & main.P_DIRTY_BONES)
+
+    def test_unchanged_carry_sets_no_bones_face_dirty(self):
+        prev = self._bones_face_pose()
+        hb = main.PresenceUpdate(p=[1.3, 1.6, -0.4], yaw=1.57)
+        pose = main._presence_validate(hb)
+        main._presence_carry_fields(pose, prev, hb, 1)
+        mask = main._presence_dirty(prev, pose)
+        self.assertFalse(mask & main.P_DIRTY_BONES)
+        self.assertFalse(mask & main.P_DIRTY_FACE)
+        self.assertTrue(mask & main.P_DIRTY_POS)
 
     def test_animation_requires_level_three(self):
         with self.assertRaises(main.HTTPException):

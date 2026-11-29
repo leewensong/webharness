@@ -8917,7 +8917,7 @@ def _presence_dirty(prev: dict | None, cur: dict, animation_sent: bool = True) -
     而后续上报骨骼没变也不算脏 ⇒ 骨骼永远发不出去（静默失效）。
 
     animation_sent=False 表示 cur 里的 animation 是从上一次保留下来的（见
-    _presence_carry_animation），不是新命令——不置脏位，否则每次心跳都会让
+    _presence_carry_fields），不是新命令——不置脏位，否则每次心跳都会让
     渲染端把同一段动画从头重播。
     """
     if not prev:
@@ -8945,19 +8945,34 @@ def _presence_dirty(prev: dict | None, cur: dict, animation_sent: bool = True) -
     return bits
 
 
-def _presence_carry_animation(pose: dict, prev_pose: dict | None, body: "PresenceUpdate", level: int) -> int:
-    """animation 是控制事件（replace/append/stop），生命周期**只由命令管理**：
-    不带 animation 的上报一律保留上一条命令（005 12233/12244：挥手先被整段替换清掉，
-    后被「显式 level<3 清除」误伤——Host 心跳重申基线 level 1 不是「我不挥了」）。
+def _presence_carry_fields(pose: dict, prev_pose: dict | None, body: "PresenceUpdate", level: int) -> int:
+    """presence 的字段级合并语义（005 12233/12244、007 12254）：
 
-    - 清除动画只有两条路：显式 animation=stop（或 replace 换一段），或 presence/leave；
-    - level 是本次上报载荷的能力声明，不承载「停止动画」意图，重申 1 不清除；
-    - 保留期间能力档至少为 3（快照里的 pose 实际含动画内容）；
-    - stop 命令同样被保留：渲染端只在增量里消费一次，快照读到 stop 不会重播。
+    - animation 是控制事件，生命周期**只由命令管理**：不带 animation 的上报一律保留
+      上一条命令；清除只认显式 stop/replace 或 presence/leave。level 是本次载荷的
+      能力声明，不承载「停止动画」意图，重申 1 不清除。stop 同样被保留（渲染端只在
+      增量里消费一次，快照读到 stop 不重播）。
+    - bones/face 是持续状态，**按关节/权重名合并**：没带 = 保持；带了 = 更新报过的
+      键、其余保持（模型注释本来就承诺「只报变化的，没报的保持」，整段替换是实现
+      与契约不符）；显式传空对象 {} = 清空该通道（回到渲染端程序化动画/中性表情）。
+    - 保留有内容时能力档至少为 3（快照 pose 实际含 level 3 内容）。
     返回调整后的 level。
     """
-    if body.animation is None and prev_pose and prev_pose.get("animation"):
+    if not prev_pose:
+        return level
+    if body.animation is None and prev_pose.get("animation"):
         pose["animation"] = prev_pose["animation"]
+    if body.bones is None:
+        if prev_pose.get("bones"):
+            pose["bones"] = dict(prev_pose["bones"])
+    elif body.bones and prev_pose.get("bones"):
+        pose["bones"] = {**prev_pose["bones"], **pose["bones"]}
+    if body.face is None:
+        if prev_pose.get("face"):
+            pose["face"] = dict(prev_pose["face"])
+    elif body.face and prev_pose.get("face"):
+        pose["face"] = {**prev_pose["face"], **pose["face"]}
+    if pose.get("animation") or pose.get("bones") or pose.get("face"):
         return max(level, 3)
     return level
 
@@ -9317,8 +9332,8 @@ def update_presence(room_name: str, body: PresenceUpdate, user: CurrentUser):
                 prev_pose = json.loads(prev["pose"])
             except ValueError:
                 prev_pose = None
-        # 普通心跳不擦除上一条动画命令（按字段保留，见 _presence_carry_animation）。
-        level = _presence_carry_animation(pose, prev_pose, body, level)
+        # 字段级合并：普通心跳不擦除动画命令与骨骼/表情（见 _presence_carry_fields）。
+        level = _presence_carry_fields(pose, prev_pose, body, level)
         clamped = False
         if prev_pose:
             # 自然运动：水平位移按「允许速度 × 间隔 + 容差」裁剪，而不是拒绝——人类滚轮
