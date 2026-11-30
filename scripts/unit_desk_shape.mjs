@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { DESK_SHAPES, deskMetrics } from "../static/xr/xr-desk-shape.js";
 
-test("四种屏形的宽高比与屏幕尺寸", () => {
+test("五种屏形的宽高比与屏幕尺寸（含 Android 576×1280）", () => {
   for (const [shape, ratio] of Object.entries(DESK_SHAPES)) {
     const m = deskMetrics(shape);
     assert.equal(m.shape, shape);
@@ -12,6 +12,10 @@ test("四种屏形的宽高比与屏幕尺寸", () => {
   assert.equal(deskMetrics("desktop").SW, 0.94);
   assert.ok(deskMetrics("phone").SH > deskMetrics("phone").SW, "手机是竖屏");
   assert.ok(deskMetrics("tablet").SW > deskMetrics("tablet").SH, "平板是横屏");
+  const android = deskMetrics("android");
+  assert.ok(Math.abs(android.ratio - 0.45) < 1e-9, "Android 取 576/1280 = 0.45");
+  assert.ok(android.SH > android.SW, "Android 是竖屏");
+  assert.notEqual(android.SH, deskMetrics("phone").SH, "android 与 phone 不是同一块屏");
 });
 
 test("边框与控制条随屏宽等比缩，整体外框把屏幕和控制条包住", () => {

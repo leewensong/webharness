@@ -2,9 +2,11 @@
    手机竖屏 9:19.5 的画面套进 16:9 的显示器框会被拉扁，所以按 shape 算一套尺寸。 */
 
 /* 屏幕形状：不同设备的屏宽高比。Android 版要把云端手机屏摆进 3D，16:9 的显示器形状
-   套 9:19.5 的画面会被拉成胖子，所以按 shape 重建几何。 */
-export const DESK_SHAPES = { desktop: 16 / 9, laptop: 16 / 10, tablet: 4 / 3, phone: 9 / 19.5 };
-const SHAPE_WIDTH = { desktop: 0.94, laptop: 0.94, tablet: 0.72, phone: 0.34 };
+   套 9:19.5 的画面会被拉成胖子，所以按 shape 重建几何。
+   android 取 Pixel 3D 的实际输出帧 576×1280（=0.45），与 phone 的 9:19.5(0.4615) 区分开：
+   CUA 的 Android 端按 576×1280 编码，屏形差 2.5% 就会在四边留黑边或裁画面。 */
+export const DESK_SHAPES = { desktop: 16 / 9, laptop: 16 / 10, tablet: 4 / 3, phone: 9 / 19.5, android: 576 / 1280 };
+const SHAPE_WIDTH = { desktop: 0.94, laptop: 0.94, tablet: 0.72, phone: 0.34, android: 0.36 };
 
 /* 尺寸（米）：按 shape 算一套几何。屏幕宽固定（手机更窄），高按宽高比推，
    边框与控制条都按屏宽等比缩 —— 手机那块看起来才像手机，而不是缩小的显示器。 */

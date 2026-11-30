@@ -229,6 +229,14 @@ class SystemPropsTests(unittest.TestCase):
 
     # ---------- 屏形（v2.48.0）：手机/平板不被拉成显示器 ----------
 
+    def test_desk_shape_accepts_android_576x1280(self):
+        """Android CUA 输出 576×1280：屏形是独立的一档（0.45），不能拿 phone(9:19.5) 顶。"""
+        cfg = self._desk_cfg(self._make_desk(shape="android"))
+        self.assertEqual(cfg["shape"], "android")
+        self.assertNotIn("aspect", cfg)   # 不写 aspect 就按 android 的默认 0.45（前端几何里）
+        file = self._make_desk(shape="android", aspect=0.45)
+        self.assertAlmostEqual(self._desk_cfg(file)["aspect"], 0.45, places=6)
+
     def test_desk_shape_defaults_desktop_and_accepts_phone(self):
         plain = self._desk_cfg(self._make_desk())
         self.assertNotIn("shape", plain)          # 老文件不写 shape，3D 端按 desktop 兜底
