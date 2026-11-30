@@ -304,14 +304,30 @@ export async function createDesk(opts) {
     reconnectTimer = setTimeout(() => { reconnectTimer = 0; connect(); }, ms);
   }
 
+  /* 隧道里的本机身份头：CUA 的 /authorize 校验 Origin==Host，经隧道访问一律改写成对端的 127.0.0.1:<port>，
+     否则 Origin=webharness.chat ≠ Host=127.0.0.1:<port> 会被判 403 AUTH_CSRF_INVALID。
+     探活 /remotedesk/ 用同一套头，保证两条路看到的是同一个「来源」。 */
+  function tunnelHeaders() {
+    const authority = `127.0.0.1:${cfg.port}`;
+    return { Host: authority, Origin: `http://${authority}`, "User-Agent": "fxgdesk/1.0" };
+  }
+
+  /* 免票探活：/remotedesk/ 能过就说明这台开着「隧道来源免票」（CUA_TRUST_TUNNEL_DESK=on），
+     直接带空票走播放器；401/403 才算要票。 */
+  async function probeOpen() {
+    const probe = await withTimeout(
+      a2aHttp(stream, { baseUrl: origin, headers: tunnelHeaders(), method: "GET", path: "/remotedesk/" }),
+      10000, t("deskTicketTimeout"),
+    );
+    return probe.status >= 200 && probe.status < 400;
+  }
+
   async function exchangeTicket(code) {
-    const ua = "fxgdesk/1.0";
     /* CUA 的 /authorize/api/browser-login 要求 Origin 与 Host 相等
        （cua-core gateway/human_authorization.go:authorizationSameOrigin）；
        经隧道访问时必须把 Host 和 Origin 一起改写成对端的 127.0.0.1:<port>，
        否则 Origin=webharness.chat ≠ Host=127.0.0.1:<port> 会被判 403 AUTH_CSRF_INVALID。 */
-    const authority = `127.0.0.1:${cfg.port}`;
-    const base = { baseUrl: origin, headers: { Host: authority, Origin: `http://${authority}`, "User-Agent": ua } };
+    const base = { baseUrl: origin, headers: tunnelHeaders() };
     const r1 = await a2aHttp(stream, { ...base, method: "GET", path: "/authorize/api/browser" });
     if (r1.status !== 200) throw new Error(`authorize ${r1.status}`);
     let csrf = "";
@@ -356,13 +372,24 @@ export async function createDesk(opts) {
         };
       }
       if (!ticket) {
+        /* 换票只是其中一条路：CUA 0.5.7 起支持「隧道来源免票」（CUA_TRUST_TUNNEL_DESK=on），
+           这种机器上根本不需要票。所以先把换票当可选：失败也不判死，再探一次 /remotedesk/。
+           以前只要 accessCode 非空就死等换票，一条过期密码能把已经开好免票的机器挡在门外。 */
+        let loginErr = null;
         if (cfg.accessCode) {
           setStatus(t("deskExchanging"), "");
-          ticket = await withTimeout(exchangeTicket(cfg.accessCode), 20000, t("deskTicketTimeout"));
-        } else {
-          /* 无访问码：先探一下 /remotedesk/ 是否放行（本机免授权模式），不放行就提示 */
-          const probe = await withTimeout(a2aHttp(stream, { ...base, method: "GET", path: "/remotedesk/" }), 10000, t("deskTicketTimeout"));
-          if (probe.status === 401 || probe.status === 403) throw new Error("need_code");
+          try {
+            ticket = await withTimeout(exchangeTicket(cfg.accessCode), 20000, t("deskTicketTimeout"));
+          } catch (err) {
+            loginErr = err;
+          }
+        }
+        if (!ticket) {
+          let open = false;
+          try { open = await probeOpen(); } catch (e) { open = false; }
+          if (open) setStatus(t("deskTrustTunnel"), "");
+          else if (loginErr) throw loginErr; /* 探也不通：报真实原因（访问码错/超时），别盖成「需要访问码」 */
+          else throw new Error("need_code");
         }
       }
       if (disposed) return;
