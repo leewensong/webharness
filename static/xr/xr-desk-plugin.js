@@ -39,6 +39,7 @@ function adaptDesk(desk) {
       status: desk.status(), state: desk.state(),
       controlling: desk.isControlling(), focused: desk.isFocused(),
       latency: desk.latency(),
+      probe: typeof desk.probe === "function" ? desk.probe() : null,
     }),
   };
 }

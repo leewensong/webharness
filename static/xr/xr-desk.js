@@ -111,6 +111,16 @@ export async function createDesk(opts) {
   /* 实测帧率：meta 的 fps 是「配置值」，不等于真正到手的帧数（005 实测 f141 meta=30、真实 9.5）。
      状态条一律显示实测值，否则永远看不出采集在掉速。 */
   let meaFps = 0, fpsWinStart = 0, fpsWinN = 0;
+  /* 诊断：最近一条二进制帧的样本数/类型/前 24 字节，用来判断 trun 解析到底吃没吃到 */
+  let dbgSamples = 0, dbgKind = "", dbgHead = "";
+  /* 样本解析连续失败时不要把「解析不出来」伪装成「画面很慢」：攒到第 3 帧还是 0 就标记存疑，
+     状态条显示 `fps?`，让人知道这个数字不可信（005 的建议，错得安静比错得明显更危险）。 */
+  let fpsZeroRun = 0, fpsSuspect = false;
+  function headHex(bytes) {
+    let out = "";
+    for (let k = 0; k < Math.min(24, bytes.length); k++) out += bytes[k].toString(16).padStart(2, "0");
+    return out;
+  }
   /* avc-fmp4 是「一消息 = 一个 fragment（100ms）= 多个样本」，按消息数当帧数会系统性低报约 3 倍
      （f141 实测 9.8 msg/s 其实是 29 fps）。所以这里必须取 trun.sample_count 求和；jpeg 后端一消息一帧。 */
   function fmp4SampleCount(bytes) {
@@ -128,6 +138,19 @@ export async function createDesk(opts) {
         }
         return out;
       };
+      /* 兜底：CUA 的 fMP4 分片在隧道里可能出现「首个 moof 的 size 字段被吃掉」的错位
+         （实测 head = 6d6f6f66 00000010 6d666864…，即从 'moof' 开始、少了前 4 字节 size），
+         盒遍历会对不齐。这里不依赖对齐，直接扫 'trun' 的 4 字节类型标记：
+         trun 布局 = size(4) 'trun'(4) version+flags(4) sample_count(4) → 类型起点 +8 即样本数。 */
+      const scanTrun = () => {
+        for (let p = 0; p + 12 <= u8.byteLength; p++) {
+          if (u8[p] === 0x74 && u8[p + 1] === 0x72 && u8[p + 2] === 0x75 && u8[p + 3] === 0x6e) {
+            const n = dv.getUint32(p + 8, false);
+            if (n > 0 && n < 1000) return n;
+          }
+        }
+        return 0;
+      };
       for (const moof of boxes(0, u8.byteLength)) {
         if (moof.type !== "moof") continue;
         for (const traf of boxes(moof.body, moof.end)) {
@@ -139,6 +162,7 @@ export async function createDesk(opts) {
           }
         }
       }
+      return scanTrun();
     } catch (e) { /* 解析失败按 1 帧算，不阻塞画面 */ }
     return 0;
   }
@@ -168,7 +192,13 @@ export async function createDesk(opts) {
     if (!h || !h.epoch_ms) return;
     lastEpochMs = Number(h.epoch_ms) || 0;
     lastFrameAt = nowWall();
-    noteFrame(lastFrameAt, f.kind === "fmp4" ? fmp4SampleCount(f.payload) : 1);
+    const n = f.kind === "fmp4" ? fmp4SampleCount(f.payload) : 1;
+    dbgSamples = n; dbgKind = f.kind; dbgHead = headHex(f.payload);
+    if (f.kind === "fmp4") {
+      if (n > 0) { fpsZeroRun = 0; fpsSuspect = false; }
+      else if (++fpsZeroRun >= 3) fpsSuspect = true;
+    }
+    noteFrame(lastFrameAt, n);
     const oneWay = lastFrameAt - lastEpochMs;
     if (oneWay > -5000 && oneWay < 30000) {
       skewSamples.push(oneWay);
@@ -303,7 +333,7 @@ export async function createDesk(opts) {
     let info = "";
     if (lastState && lastState.connected && lastState.width) {
       const fps = meaFps || liveFps || cfg.fps;
-      info = `${lastState.width}×${lastState.height} · ${fps}fps · ${lastState.codec || lastState.format || ""}`;
+      info = `${lastState.width}×${lastState.height} · ${fps}${fpsSuspect ? "?" : ""}fps · ${lastState.codec || lastState.format || ""}`;
       const lat = latencyMs();
       if (lat) info += ` · ≈${Math.round(lat.ms)}ms`;
     }
@@ -498,7 +528,7 @@ export async function createDesk(opts) {
       /* 分辨率与帧率由云端 CUA 启动时 pin（0.3.22 起忽略观看端 max_width/fps），
          这里不再下发 maxWidth/fps；播放器缺省 1920/30 只对旧版端点有意义。 */
       lastFrames = 0; /* 新一轮起流从这里数帧，用来判断「秒关还是真出过错」 */
-      meaFps = 0; fpsWinStart = 0; fpsWinN = 0; /* 实测帧率也要从这一轮重新起算 */
+      meaFps = 0; fpsWinStart = 0; fpsWinN = 0; fpsZeroRun = 0; fpsSuspect = false; /* 实测帧率也要从这一轮重新起算 */
       controller.start({ ticket, trustTunnel, baseHttpUrl: origin, wsPath: "/remotedesk/ws", format: "auto" });
     } catch (err) {
       const msg = String((err && err.message) || err || "");
@@ -628,6 +658,7 @@ export async function createDesk(opts) {
     isControlling: () => controlling, isFocused: () => focused,
     state: () => lastState, status: () => ({ text: lastStatus, kind: lastKind }),
     latency: latencyMs,
+    probe: () => ({ fps: meaFps, samples: dbgSamples, kind: dbgKind, head: dbgHead, bytes: (lastState && lastState.frames) || 0 }),
     act, tick, dispose,
   };
 }
