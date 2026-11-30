@@ -202,6 +202,9 @@ export async function createDesk(opts) {
     try { f = Cua.parseBinaryFrame(data); } catch (e) { return; }
     const h = f && f.header;
     if (!h || !h.epoch_ms) return;
+    /* reset=true = 新的一段（init segment / gap 后重连）。005 实测过「gap 之后 7 个 fragment 挤在 34ms 内」，
+       跨段累计会让那个窗口的帧率虚高一截，所以分段就重开统计窗口，宁可从 0 起算。 */
+    if (h.reset) { fpsWinStart = 0; fpsWinN = 0; }
     lastEpochMs = Number(h.epoch_ms) || 0;
     lastFrameAt = nowWall();
     /* CUA 0.5.12 起 header 直接给 samples（服务端已按 trun 算好）；
