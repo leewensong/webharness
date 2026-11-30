@@ -192,7 +192,10 @@ export async function createDesk(opts) {
     if (!h || !h.epoch_ms) return;
     lastEpochMs = Number(h.epoch_ms) || 0;
     lastFrameAt = nowWall();
-    const n = f.kind === "fmp4" ? fmp4SampleCount(f.payload) : 1;
+    /* CUA 0.5.12 起 header 直接给 samples（服务端已按 trun 算好）；
+       老 host 没有这个字段时再自己扫 trun（隧道里首个 moof 的 size 曾缺失，见 fmp4SampleCount 注释）。 */
+    const hs = Number(h.samples);
+    const n = f.kind === "fmp4" ? (hs > 0 ? hs : fmp4SampleCount(f.payload)) : 1;
     dbgSamples = n; dbgKind = f.kind; dbgHead = headHex(f.payload);
     if (f.kind === "fmp4") {
       if (n > 0) { fpsZeroRun = 0; fpsSuspect = false; }
