@@ -550,7 +550,8 @@ export async function createDesk(opts) {
       /* 分辨率与帧率由云端 CUA 启动时 pin（0.3.22 起忽略观看端 max_width/fps），
          这里不再下发 maxWidth/fps；播放器缺省 1920/30 只对旧版端点有意义。 */
       lastFrames = 0; /* 新一轮起流从这里数帧，用来判断「秒关还是真出过错」 */
-      meaFps = 0; fpsWinStart = 0; fpsWinN = 0; fpsZeroRun = 0; fpsSuspect = false; /* 实测帧率也要从这一轮重新起算 */
+      meaFps = 0; fpsWinStart = 0; fpsWinN = 0; fpsZeroRun = 0; fpsSuspect = false;
+    stalledAt = 0; stalledPrev = null; /* 实测帧率也要从这一轮重新起算 */
       controller.start({ ticket, trustTunnel, baseHttpUrl: origin, wsPath: "/remotedesk/ws", format: "auto" });
     } catch (err) {
       const msg = String((err && err.message) || err || "");
@@ -654,7 +655,26 @@ export async function createDesk(opts) {
   function typeText(text) { if (canInput() && text) controller.sendText(text); }
 
   /* ---------- 生命周期 ---------- */
+  /* 「进程在、画面死」是这台机器最阴的一种状态：meta 还在、状态栏还写着「已连接」，
+     但一帧都不来（005 那边实测过 Mac 桥进程被回收后就是这个画面）。tick 里按帧龄判停滞，
+     恢复时把原状态还回去，不占用有人工语义的状态文本（如「已开启人类接管」）。 */
+  let stalledAt = 0, stalledPrev = null;
+  function checkStall() {
+    if (!(lastState && lastState.connected) || !lastFrameAt) { stalledAt = 0; stalledPrev = null; return; }
+    const now = nowWall();
+    const age = now - lastFrameAt;
+    if (age > 6000 && !stalledAt) {
+      stalledAt = lastFrameAt;
+      stalledPrev = { text: lastStatus, kind: lastKind };
+      setStatus(t("deskStalled").replace("{s}", String(Math.round(age / 1000))), "error");
+    } else if (stalledAt && lastFrameAt > stalledAt) {
+      stalledAt = 0;
+      if (stalledPrev) setStatus(stalledPrev.text, stalledPrev.kind);
+      stalledPrev = null;
+    }
+  }
   function tick(dt) {
+    checkStall();
     if (onScreenTex === jpegTex) jpegTex.needsUpdate = true;
     else if (controller && !videoTex && video.readyState >= 2) {
       const vt = ensureVideoTex(); if (vt) setScreenTexture(vt, "video");
