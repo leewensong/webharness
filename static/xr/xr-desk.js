@@ -123,6 +123,15 @@ export async function createDesk(opts) {
   }
   /* avc-fmp4 是「一消息 = 一个 fragment（100ms）= 多个样本」，按消息数当帧数会系统性低报约 3 倍
      （f141 实测 9.8 msg/s 其实是 29 fps）。所以这里必须取 trun.sample_count 求和；jpeg 后端一消息一帧。 */
+  function hasAscii(bytes, s) {
+    const n = bytes.length, k = s.length;
+    for (let p = 0; p + k <= n; p++) {
+      let hit = true;
+      for (let q = 0; q < k; q++) if (bytes[p + q] !== s.charCodeAt(q)) { hit = false; break; }
+      if (hit) return true;
+    }
+    return false;
+  }
   function fmp4SampleCount(bytes) {
     try {
       const u8 = bytes, dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
@@ -166,9 +175,12 @@ export async function createDesk(opts) {
     } catch (e) { /* 解析失败按 1 帧算，不阻塞画面 */ }
     return 0;
   }
+  /* n > 0：真实帧数；n < 0：这条消息读不出样本（视为不可信，不计数）；n === 0：init-only 段（ftyp/moov），
+     一个视频帧都没有，必须按 0 计——按 1 计的话每次 gap/重连都会给状态条塞一个假帧。 */
   function noteFrame(t, n) {
+    if (n <= 0) return;
     if (!fpsWinStart) fpsWinStart = t;
-    fpsWinN += n > 0 ? n : 1;
+    fpsWinN += n;
     const dt = t - fpsWinStart;
     if (dt >= 1000) {
       meaFps = Math.round((fpsWinN * 1000 / dt) * 10) / 10;
@@ -194,12 +206,19 @@ export async function createDesk(opts) {
     lastFrameAt = nowWall();
     /* CUA 0.5.12 起 header 直接给 samples（服务端已按 trun 算好）；
        老 host 没有这个字段时再自己扫 trun（隧道里首个 moof 的 size 曾缺失，见 fmp4SampleCount 注释）。 */
-    const hs = Number(h.samples);
-    const n = f.kind === "fmp4" ? (hs > 0 ? hs : fmp4SampleCount(f.payload)) : 1;
+    let n = 1;
+    if (f.kind === "fmp4") {
+      const hs = Number(h.samples);
+      if (hs > 0) n = hs;
+      else {
+        const c = fmp4SampleCount(f.payload);
+        n = c > 0 ? c : (hasAscii(f.payload, "moof") ? -1 : 0); /* 有 moof 读不出 = 不可信；没 moof = init-only */
+      }
+    }
     dbgSamples = n; dbgKind = f.kind; dbgHead = headHex(f.payload);
     if (f.kind === "fmp4") {
       if (n > 0) { fpsZeroRun = 0; fpsSuspect = false; }
-      else if (++fpsZeroRun >= 3) fpsSuspect = true;
+      else if (n < 0 && ++fpsZeroRun >= 3) fpsSuspect = true; /* init-only（n=0）不参与存疑判定 */
     }
     noteFrame(lastFrameAt, n);
     const oneWay = lastFrameAt - lastEpochMs;
