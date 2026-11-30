@@ -73,6 +73,8 @@ export async function createDesk(opts) {
   let stream = null, controller = null, ticket = "";
   let disposed = false, connecting = false, reconnectTimer = 0, retryIdx = 0;
   let controlling = false, focused = false;
+  /* 最后一次注入的屏幕坐标（0–1，v 向下）；抬起没有命中时回到这里而不是屏幕中心 */
+  let lastPointer = null;
   let lastStatus = "", lastKind = "", lastState = null;
   let onScreenTex = null; /* 当前屏幕纹理（video / jpeg canvas / 状态画布） */
 
@@ -401,6 +403,7 @@ export async function createDesk(opts) {
   function disconnect() {
     clearRetry();
     focused = false; controlling = false;
+    lastPointer = null; /* 断线后不沿用旧坐标：下次接管从真实按下点重新记 */
     lastEpochMs = 0; lastFrameAt = 0; liveFps = 0; skewSamples = []; skewMs = 0; /* 延迟估算/实时帧率随连接重置 */
     if (controller) { try { controller.stop(); } catch (e) {} controller = null; }
     if (stream) { try { stream.close(); } catch (e) {} stream = null; }
@@ -442,6 +445,7 @@ export async function createDesk(opts) {
   function pointerDown(uv) {
     if (!canInput()) return false;
     const { x, y } = toXY(uv);
+    lastPointer = { x, y };
     dragButton = 0;
     controller.pointer(x, y);
     controller.button(x, y, dragButton, true, 1);
@@ -451,12 +455,16 @@ export async function createDesk(opts) {
   function pointerMove(uv) {
     if (!controller || !controlling) return false;
     const { x, y } = toXY(uv);
+    lastPointer = { x, y };
     controller.pointer(x, y);
     return true;
   }
   function pointerUp(uv) {
     if (!controller || !controlling) return false;
-    const { x, y } = toXY(uv || { x: 0.5, y: 0.5 });
+    const ok = uv && Number.isFinite(uv.x) && Number.isFinite(uv.y);
+    const { x, y } = ok ? toXY(uv) : (lastPointer || { x: 0.5, y: 0.5 });
+    lastPointer = { x, y };
+    controller.pointer(x, y);
     controller.button(x, y, dragButton, false, 1);
     return true;
   }

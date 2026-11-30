@@ -102,6 +102,16 @@ const api = async (url, options) => {
   if (body.visible) f.world.pose = { position: body.position, rotation: body.rotation, scale: body.scale };
   return clone({ file: f, revision: ++state.revision });
 };
+/* 桩道具：只为验证「按下/抬起的位置别丢」这条宿主契约（真实 FXGDesk 在浏览器端另测） */
+const pointerLog = [];
+const stubPropPlugin = { kind: 'stubprop', icon: '🧪', create: async () => {
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, .1), new THREE.MeshBasicMaterial());
+  return { object: mesh, box: new THREE.Box3().setFromObject(mesh), pick: () => false,
+    pointerDown: hit => { pointerLog.push(['down', hit && hit.uv ? +hit.uv.x.toFixed(3) : null]);
+      return { input: 'screen' }; },
+    pointerMove: hit => { pointerLog.push(['move', hit && hit.uv ? +hit.uv.x.toFixed(3) : null]); },
+    pointerUp: hit => { pointerLog.push(['up', hit && hit.uv ? +hit.uv.x.toFixed(3) : null]); } };
+} };
 let scene, camera, files, app;
 if (location.search.includes('main')) {
   const { createXR } = await import('/static/xr/xr-main.js');
@@ -116,7 +126,7 @@ if (location.search.includes('main')) {
     immersive: () => false, setVoiceSpatial: () => {},
     sendText: async text => { state.sentTexts.push(text); },
     onExit: () => { state.exited = true; },
-    I18N, t, tf });
+    I18N, t, tf, xrPropPlugins: [stubPropPlugin] });
   files = window.__xrDebug.files(); camera = window.__xrDebug.camera; scene = camera.parent.parent;
 } else {
 scene = new THREE.Scene(); camera = new THREE.PerspectiveCamera();
@@ -125,12 +135,13 @@ files = createXRFiles({ scene, camera, api, roomName: () => 'test', canEdit: () 
   t, tf, statusEl: document.createElement('span'), hud: document.createElement('div'),
   placeChatModel: async id => { state.temps.add(id); return true; },
   removeChatModel: id => { state.temps.delete(id); state.removedTemps.push(id); return true; },
+  xrPropPlugins: [stubPropPlugin],
   disposeObjectTree: object => { state.disposals++; object.traverse(o => { o.geometry?.dispose();
     for (const m of (Array.isArray(o.material) ? o.material : [o.material])) m?.dispose(); }); },
 });
 scene.add(files.group);
 }
-window.__test = { files, state, scene, camera, app, poll: () => poll(),
+window.__test = { files, state, scene, camera, app, pointerLog, poll: () => poll(),
   open: () => { files.openPanel(); scene.updateMatrixWorld(true); },
   click: (act, id) => { scene.updateMatrixWorld(true); const h = files._dbg.state().hotspots.find(h => h.act === act && (id == null || h.fileId === id));
     if (!h) return false; return files._dbg.click(h.x + h.w / 2, h.y + h.h / 2); },
@@ -605,4 +616,93 @@ test('text/markdown files place as a scrollable document scrollbox', () => withP
   // 收起后对象从世界移除
   await page.evaluate(() => __test.files._dbg.unplaceById(9));
   await page.waitForFunction(() => __test.files._dbg.docState(9) === null);
+}));
+
+test('道具插件抬起时带上真实松手位置（鼠标松开事件不再丢坐标）', () => withPage(async page => {
+  await page.evaluate(() => {
+    __test.state.files.push({ id: 11, name: 'stub.prop', kind: 'stubprop', size: 1, contentUrl: '/api/stub/11',
+      updatedAt: '2026-11-30 00:00:00', updatedBy: 'test',
+      world: { visible: true, pose: { position: [0, 1.2, -2], rotation: [0, 0, 0], scale: [1, 1, 1] } } });
+    __test.state.revision++;  /* 让轮询判定为「变了」，走 syncWorld 把道具挂进世界 */
+    __test.poll();
+  });
+  await page.waitForFunction(() => __test.files._dbg.state().world === 1);
+  await page.waitForFunction(() => !!__test.records().find(r => r.id === 11));
+  await page.evaluate(() => __test.files.closePanel());
+
+  /* 一次完整的按下-拖动-抬起，抬起这一下不给射线（取消 / WebXR 会话结束 / 手柄丢事件） */
+  const noRay = await page.evaluate(() => {
+    __test.scene.updateMatrixWorld(true);
+    const drag = __test.files.beginDrag(__test.files._dbg.rayTo(0, 1.2, -2));
+    if (!drag || drag.kind !== 'xrfile-prop') return { kind: drag && drag.kind };
+    __test.files.dragMove(drag, __test.files._dbg.rayTo(.35, 1.2, -2));
+    const lastMove = __test.pointerLog.filter(e => e[0] === 'move').at(-1)[1];
+    __test.files.dragEnd(drag);
+    const up = __test.pointerLog.filter(e => e[0] === 'up').at(-1)[1];
+    return { kind: drag.kind, lastMove, up };
+  });
+  assert.equal(noRay.kind, 'xrfile-prop', '按在道具上进入插件输入路由');
+  assert.ok(noRay.lastMove > .7, '拖动时把指针坐标交给插件');
+  assert.equal(noRay.up, noRay.lastMove, '没有射线时抬起沿用最后一次指针位置，而不是退回屏幕中心');
+
+  /* 抬起带射线：按取消前的松手点收尾，而不是按下点 */
+  const withRay = await page.evaluate(() => {
+    __test.scene.updateMatrixWorld(true);
+    const drag = __test.files.beginDrag(__test.files._dbg.rayTo(-.35, 1.2, -2)); /* 左半边按下 */
+    const down = __test.pointerLog.filter(e => e[0] === 'down').at(-1)[1];
+    __test.files.dragMove(drag, __test.files._dbg.rayTo(.35, 1.2, -2));
+    __test.files.dragEnd(drag, __test.files._dbg.rayTo(.35, 1.2, -2)); /* 右半边松手 */
+    const up = __test.pointerLog.filter(e => e[0] === 'up').at(-1)[1];
+    return { down, up };
+  });
+  assert.ok(withRay.up > .75, '抬起用的是松手那一刻的命中点');
+  assert.ok(Math.abs(withRay.up - withRay.down) > .5, '抬起点不再被按下点顶替');
+
+  /* 没拖动的单击：抬起落回按下点 */
+  const click = await page.evaluate(() => {
+    __test.scene.updateMatrixWorld(true);
+    const drag = __test.files.beginDrag(__test.files._dbg.rayTo(.3, 1.2, -2));
+    __test.files.dragEnd(drag);
+    const log = __test.pointerLog.slice();
+    return { down: log.filter(e => e[0] === 'down').at(-1)[1], up: log.filter(e => e[0] === 'up').at(-1)[1] };
+  });
+  assert.equal(click.up, click.down, '原地单击的抬起落在按下点');
+}));
+
+test('在途保存期间旧轮询不会把模型拉回原位（松手弹回原点）', () => withPage(async page => {
+  await page.evaluate(() => { __test.files._dbg.placeById(1); });
+  await page.waitForFunction(() => __test.files._dbg.state().world === 1);
+  await page.waitForFunction(() => __test.files._dbg.files().find(f => f.id === 1)?.visible);
+  await page.evaluate(() => __test.files.closePanel());
+
+  const out = await page.evaluate(() => {
+    const before = __test.files._dbg.worldPos(1);
+    __test.state.revision++;      /* 服务端版本先往前走一格，让下面这条快照不再被版本守卫挡住 */
+    __test.state.delayGets = true; /* 这条 GET 的快照里是拖动前的位姿 */
+    __test.poll();
+    __test.files._dbg.tryAdjust(1);
+    __test.state.delayWrites.add(1); /* 保存挂在路上（真实网络里的几十~几百毫秒） */
+    __test.scene.updateMatrixWorld(true);
+    const drag = __test.files.beginDrag(__test.files._dbg.rayTo(before[0], before[1], before[2]));
+    if (!drag || drag.kind !== 'xrfile-model') return { started: false };
+    __test.files.dragMove(drag, __test.files._dbg.rayTo(before[0] + .5, before[1], before[2]));
+    const moved = __test.files._dbg.worldPos(1);
+    __test.files.dragEnd(drag);     /* flushSave → PUT 在途 */
+    __test.files.exitAdjust();      /* 松手后点 Done：adjust 清空，轮询又能改位姿了 */
+    return { started: true, before, moved };
+  });
+  assert.equal(out.started, true, '按在模型上开始拖拽');
+  assert.ok(out.moved[0] > out.before[0] + .2, '拖动确实改变了 x');
+
+  await page.evaluate(() => { __test.state.delayGets = false; __test.state.pendingGets.shift()(); });
+  await page.waitForTimeout(80);
+  const inFlight = await page.evaluate(() => __test.files._dbg.worldPos(1));
+  assert.ok(inFlight[0] > out.before[0] + .2, '在途保存期间旧轮询不得把模型拉回原位');
+
+  await page.evaluate(() => { __test.state.delayWrites.delete(1); __test.releaseWrite(1); });
+  await page.waitForTimeout(80);
+  await page.evaluate(() => __test.poll());
+  await page.waitForTimeout(80);
+  const settled = await page.evaluate(() => __test.files._dbg.worldPos(1));
+  assert.ok(Math.abs(settled[0] - out.moved[0]) < .02, '落库后仍停在松手的位置');
 }));

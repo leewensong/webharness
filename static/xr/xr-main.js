@@ -1177,7 +1177,7 @@ export async function createXR(ctx) {
     if (dragInfo && dragInfo.id === e.pointerId) {
       /* 原地按下-抬起（未达 6px / 400ms 门控）仍是点击；按在滚行条上则按下已跳转 */
       if (dragInfo.moved < 6 && performance.now() - dragInfo.t < 400 && dragInfo.mode !== "bar") handlePanelClick(e);
-      dragEnd(dragInfo.drag);
+      dragEnd(dragInfo.drag, pointerRay(e)); /* 抬起点要传下去：道具插件按真实松手位置收尾 */
       dragInfo = null;
     }
   });
@@ -2081,7 +2081,7 @@ export async function createXR(ctx) {
     if (!xrDrag || xrDrag.c !== c) return;
     const drag = xrDrag;
     xrDrag = null;
-    dragEnd(drag);
+    dragEnd(drag, xrRayFrom(c)); /* 手柄抬起的射线同样带上 */
     /* 未越阈值的按下-抬起 = 点击（翻段/聚焦/播放语音/放模型/文件面板行） */
     if (drag.mode === "log" && drag.moved < LOG_DRAG_MIN) handlePick(rayFromStored(drag));
     else if (drag.kind === "xrfile-panel" && (drag.moved || 0) < LOG_DRAG_MIN) handlePick(rayFromStored(drag));

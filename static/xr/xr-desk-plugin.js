@@ -17,7 +17,9 @@ function adaptDesk(desk) {
       return desk.pointerDown(hit.uv) ? { input: "screen" } : false;
     },
     pointerMove(hit) { if (hit && hit.part === "screen" && hit.uv) desk.pointerMove(hit.uv); },
-    pointerUp() { desk.pointerUp(null); },
+    /* 抬起带命中就注入到该点；没有命中（拖出屏幕/取消）由 desk 退回最后一次指针位置，
+       绝不能再默默用屏幕中心——那会让远端把按下和松开判成两个位置。 */
+    pointerUp(hit) { desk.pointerUp(hit && hit.part === "screen" && hit.uv ? hit.uv : null); },
     hover(hit) {
       return !!(hit && hit.part === "screen" && hit.uv && desk.pointerMove(hit.uv));
     },

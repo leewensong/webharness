@@ -930,7 +930,9 @@ export function createXRFiles(opts) {
           rec.pendingPlace = false; /* 另一客户端已摆入，按远端位姿显示，不重新计算 */
           rec.pendingScale = null;
           rec.pendingRespawn = false;
-          if (rec.state === "ready") applyPose(rec);
+          /* 本地还有未落库的位姿（节流计时器/在途 PUT）时，绝不能用轮询里的旧位姿覆盖：
+             拖到一半被 2.5s 轮询拉回去、松手瞬间弹回原点都是这个原因。 */
+          if (rec.state === "ready" && !localPosePending(rec.file.id)) applyPose(rec);
         }
       }
     }
@@ -1311,12 +1313,24 @@ export function createXRFiles(opts) {
     })();
     poseWrites.set(fileId, write);
     try {
-      await write;
+      const payload = await write;
+      /* 写成功就把服务端版本号吃进来：否则轮询里一条「发出早于这次保存、带回旧位姿的 GET」
+         版本号不会低于本地，守卫拦不住 → applyPose 把刚拖到的地方拉回去（松手弹回原点）。
+         同时把这条文件的世界位姿换成自己刚写的，缓存与场景别各说各话。 */
+      if (payload && payload.revision != null) revision = Math.max(revision, payload.revision);
+      if (payload && payload.file) {
+        const i = filesCache.findIndex((f) => f.id === fileId);
+        if (i >= 0) filesCache[i] = payload.file;
+      }
     } catch (err) {
       if (statusEl) statusEl.textContent = (err && err.message) || t("xrSendFail");
     } finally {
       if (poseWrites.get(fileId) === write) poseWrites.delete(fileId);
     }
+  }
+  /* 本地位姿是否还在路上（节流计时器未触发或 PUT 未回包） */
+  function localPosePending(fileId) {
+    return !!(fileId != null && (saveTimers.has(fileId) || poseWrites.has(fileId)));
   }
   function scheduleSave(fileId) {
     if (saveTimers.has(fileId)) return;
@@ -1721,7 +1735,8 @@ export function createXRFiles(opts) {
         const rec0 = worldRecs.get(w0.fileId);
         if (rec0 && rec0.prop) {
           const propState = rec0.prop.pointerDown(w0);
-          if (propState !== false && propState != null) return { kind: "xrfile-prop", fileId: w0.fileId, propState };
+          /* hit0：按下时的命中，抬起时若拿不到新射线就沿用它，别把「在哪抬起」丢掉 */
+          if (propState !== false && propState != null) return { kind: "xrfile-prop", fileId: w0.fileId, propState, hit0: w0 };
         }
       }
     }
@@ -1826,6 +1841,7 @@ export function createXRFiles(opts) {
       const rec = worldRecs.get(drag.fileId);
       if (rec && rec.prop) {
         const hit = worldPick(ray);
+        drag.lastHit = hit; /* 抬起时没有射线就沿用它，保证指针坐标连续 */
         rec.prop.pointerMove(hit && hit.fileId === drag.fileId ? hit : null, drag.propState);
       }
       return;
@@ -1880,13 +1896,20 @@ export function createXRFiles(opts) {
       }
     }
   }
-  function dragEnd(drag) {
+  function dragEnd(drag, ray) {
     if (!drag) return;
     if (drag.kind === "xrfile-prop") {
       const rec = worldRecs.get(drag.fileId);
       if (rec && rec.prop) {
         const state = drag.propState;
-        rec.prop.pointerUp(null, state);
+        /* 抬起必须带上「在哪抬起」：以前一律传 null，插件的 pointerUp 只能退回屏幕中心，
+           于是远端看到的是「在按钮上按下、在屏幕正中松开」——按钮点不动、拖窗口松手回弹都是它。
+           优先用抬起那一刻的射线，没有射线（取消/会话结束/单测）就用拖动中最后一次命中、再退到按下点。 */
+        const released = ray ? worldPick(ray) : null;
+        const hit = (released && released.fileId === drag.fileId ? released : null)
+          || (drag.lastHit && drag.lastHit.fileId === drag.fileId ? drag.lastHit : null)
+          || (drag.hit0 && drag.hit0.fileId === drag.fileId ? drag.hit0 : null);
+        rec.prop.pointerUp(hit, state);
         /* 插件接管了按下/抬起（例如看板抓卡片），但判成「没拖动 = 单击」时，
            它没法自己进摆放调整；用 requestSelect 把这次点击还给宿主的选中流程，
            否则「点卡片选中整块看板」会失效。 */
