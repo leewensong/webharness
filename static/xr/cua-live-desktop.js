@@ -688,7 +688,9 @@
     function start(params) {
       const p = params || {};
       stop(false);
-      if (!p.ticket) {
+      /* 免票隧道（CUA_TRUST_TUNNEL_DESK=on，desk 侧已用 GET /remotedesk/ 探通）不需要票：
+         这种情况下戴空票起流是正常的，别在这里拦掉——2.48.4 的回退路径就是被这一行挡死的。 */
+      if (!p.ticket && !p.trustTunnel) {
         emitStatus('请先登录测试台再开启实时画面。', 'error');
         return false;
       }

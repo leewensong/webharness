@@ -71,6 +71,9 @@ export async function createDesk(opts) {
   stage.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1280, height: 720, right: 1280, bottom: 720, x: 0, y: 0 });
 
   let stream = null, controller = null, ticket = "";
+  /* 免票隧道：probeOpen() 通过（GET /remotedesk/ 2xx/3xx）= 这台开了 CUA_TRUST_TUNNEL_DESK，
+     此时门票为空是合法的，要显式告诉播放器，否则它会按「没登录测试台」直接拒流。 */
+  let trustTunnel = false;
   let disposed = false, connecting = false, reconnectTimer = 0, retryIdx = 0;
   let controlling = false, focused = false;
   /* 最后一次注入的屏幕坐标（0–1，v 向下）；抬起没有命中时回到这里而不是屏幕中心 */
@@ -394,7 +397,7 @@ export async function createDesk(opts) {
         if (!ticket) {
           let open = false;
           try { open = await probeOpen(); } catch (e) { open = false; }
-          if (open) setStatus(t("deskTrustTunnel"), "");
+          if (open) { trustTunnel = true; setStatus(t("deskTrustTunnel"), ""); }
           else if (loginErr) throw loginErr; /* 探也不通：报真实原因（访问码错/超时），别盖成「需要访问码」 */
           else throw new Error("need_code");
         }
@@ -425,7 +428,7 @@ export async function createDesk(opts) {
       });
       /* 分辨率与帧率由云端 CUA 启动时 pin（0.3.22 起忽略观看端 max_width/fps），
          这里不再下发 maxWidth/fps；播放器缺省 1920/30 只对旧版端点有意义。 */
-      controller.start({ ticket, baseHttpUrl: origin, wsPath: "/remotedesk/ws", format: "auto" });
+      controller.start({ ticket, trustTunnel, baseHttpUrl: origin, wsPath: "/remotedesk/ws", format: "auto" });
     } catch (err) {
       const msg = String((err && err.message) || err || "");
       if (msg === "need_code") setStatus(t("deskNeedCode"), "error");
@@ -441,6 +444,7 @@ export async function createDesk(opts) {
     lastEpochMs = 0; lastFrameAt = 0; liveFps = 0; skewSamples = []; skewMs = 0; /* 延迟估算/实时帧率随连接重置 */
     if (controller) { try { controller.stop(); } catch (e) {} controller = null; }
     if (stream) { try { stream.close(); } catch (e) {} stream = null; }
+    trustTunnel = false; /* 下次连接重新探活，别把上一条隧道的结论带过去 */
     setScreenTexture(statusTex, "");
     setStatus(t("deskIdle"), "");
   }
