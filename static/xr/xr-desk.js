@@ -74,6 +74,9 @@ export async function createDesk(opts) {
   /* 免票隧道：probeOpen() 通过（GET /remotedesk/ 2xx/3xx）= 这台开了 CUA_TRUST_TUNNEL_DESK，
      此时门票为空是合法的，要显式告诉播放器，否则它会按「没登录测试台」直接拒流。 */
   let trustTunnel = false;
+  /* 最近一次换票失败原因（换票是可选的，失败不抛，但要留着给「ws 秒关」兜底显示） */
+  let startLoginErr = "";
+  let lastFrames = 0;   /* 当前这轮连接的帧数（0 帧就断 = 鉴权/能力问题） */
   let disposed = false, connecting = false, reconnectTimer = 0, retryIdx = 0;
   let controlling = false, focused = false;
   /* 最后一次注入的屏幕坐标（0–1，v 向下）；抬起没有命中时回到这里而不是屏幕中心 */
@@ -279,6 +282,7 @@ export async function createDesk(opts) {
   }
   function onState(st) {
     lastState = st;
+    lastFrames = Number(st && st.frames) || 0;
     /* 接管态以服务端广播为准（meta/collab 都会回 control_enabled） */
     controlling = !!st.controlEnabled;
     if (!st.connected) { controlling = false; focused = false; }
@@ -386,6 +390,7 @@ export async function createDesk(opts) {
            这种机器上根本不需要票。所以先把换票当可选：失败也不判死，再探一次 /remotedesk/。
            以前只要 accessCode 非空就死等换票，一条过期密码能把已经开好免票的机器挡在门外。 */
         let loginErr = null;
+        startLoginErr = "";
         if (cfg.accessCode) {
           setStatus(t("deskExchanging"), "");
           try {
@@ -397,6 +402,7 @@ export async function createDesk(opts) {
         if (!ticket) {
           let open = false;
           try { open = await probeOpen(); } catch (e) { open = false; }
+          startLoginErr = loginErr ? String(loginErr.message || loginErr) : "";
           if (open) { trustTunnel = true; setStatus(t("deskTrustTunnel"), ""); }
           else if (loginErr) throw loginErr; /* 探也不通：报真实原因（访问码错/超时），别盖成「需要访问码」 */
           else throw new Error("need_code");
@@ -424,10 +430,18 @@ export async function createDesk(opts) {
           });
           return sock;
         }, /* 播放器用 new WS()：箭头函数不能当构造器 */
-        onState, onStatus: (text, kind) => setStatus(text, kind),
+        onState, onStatus: (text, kind) => {
+          /* ws 起来了但一帧没有就被对端关掉 = 鉴权/能力问题，不是网络抖动。
+             这时把被吞掉的换票真实原因顶上去（AUTH_CSRF_INVALID / INVALID_ACCESS_CODE / 超时），
+             别只留一句「实时桌面流已断开」，否则每台新机都要靠猜。 */
+          const dead = /已断开|disconnected/i.test(text || "") && lastFrames === 0;
+          if (dead && startLoginErr) setStatus(`${t("deskConnectFail")}: ${startLoginErr}`, "error");
+          else setStatus(text, kind);
+        },
       });
       /* 分辨率与帧率由云端 CUA 启动时 pin（0.3.22 起忽略观看端 max_width/fps），
          这里不再下发 maxWidth/fps；播放器缺省 1920/30 只对旧版端点有意义。 */
+      lastFrames = 0; /* 新一轮起流从这里数帧，用来判断「秒关还是真出过错」 */
       controller.start({ ticket, trustTunnel, baseHttpUrl: origin, wsPath: "/remotedesk/ws", format: "auto" });
     } catch (err) {
       const msg = String((err && err.message) || err || "");
