@@ -201,11 +201,15 @@ export async function createDesk(opts) {
     let f = null;
     try { f = Cua.parseBinaryFrame(data); } catch (e) { return; }
     const h = f && f.header;
-    if (!h || !h.epoch_ms) return;
+    if (!h) return;
+    /* jpeg 后端的帧头只有 width/height/seq，没有 epoch_ms；以前在这里一刀切 return，
+       结果 jpeg（Android / 只读 Mac）的实测帧率、帧龄、「画面停滞」判据全部失效，probe 也一直全零。
+       epoch_ms 只影响延迟估算，缺了就不算延迟，帧照样计。 */
+    const epoch = Number(h.epoch_ms) || 0;
     /* reset=true = 新的一段（init segment / gap 后重连）。005 实测过「gap 之后 7 个 fragment 挤在 34ms 内」，
        跨段累计会让那个窗口的帧率虚高一截，所以分段就重开统计窗口，宁可从 0 起算。 */
     if (h.reset) { fpsWinStart = 0; fpsWinN = 0; }
-    lastEpochMs = Number(h.epoch_ms) || 0;
+    if (epoch > 0) lastEpochMs = epoch;
     lastFrameAt = nowWall();
     /* CUA 0.5.12 起 header 直接给 samples（服务端已按 trun 算好）；
        老 host 没有这个字段时再自己扫 trun（隧道里首个 moof 的 size 曾缺失，见 fmp4SampleCount 注释）。 */
@@ -224,7 +228,7 @@ export async function createDesk(opts) {
       else if (n < 0 && ++fpsZeroRun >= 3) fpsSuspect = true; /* init-only（n=0）不参与存疑判定 */
     }
     noteFrame(lastFrameAt, n);
-    const oneWay = lastFrameAt - lastEpochMs;
+    const oneWay = epoch > 0 ? lastFrameAt - epoch : NaN;
     if (oneWay > -5000 && oneWay < 30000) {
       skewSamples.push(oneWay);
       if (skewSamples.length > SKEW_WINDOW) skewSamples.shift();
