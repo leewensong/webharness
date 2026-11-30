@@ -459,8 +459,23 @@
              重启后又得从头攒缓冲 —— 于是 3 秒一循环，永远看不到画面。
              现在：连续 6 拍（≈6s）才算停滞，且两次请求至少隔 10 秒，避免把对端拖进重启循环。 */
           let lastKeyframeAsk = 0;
+          /* 对端静默（隧道换了进程、旧 socket 还挂着但不再送包）时，光靠"停滞"文案永远等不到恢复：
+             socket 没关、onclose 不触发、重连链根本不会跑。加一条硬超时——15 秒没有新包就主动关掉，
+             交给既有的 onclose → 1.5/3/5 秒退避重连。这是 01:31 那次"隧道切换后永久停住"的兜底。 */
+          let silentSince = 0;
+          const SILENT_CLOSE_MS = 15000;
           mseWatchdog = setInterval(() => {
             if (gen !== mseGen || !liveActive || activeFormat === 'jpeg' || (doc && doc.hidden)) return;
+            const lastPktAt = lastPacketMeta && lastPacketMeta.at ? lastPacketMeta.at : 0;
+            if (!lastPktAt) { if (!silentSince) silentSince = Date.now(); }
+            else silentSince = 0;
+            const silentFor = lastPktAt ? Date.now() - lastPktAt : (silentSince ? Date.now() - silentSince : 0);
+            if (silentFor > SILENT_CLOSE_MS) {
+              silentSince = 0;
+              emitStatus('对端 15 秒无数据，正在重新建立连接…', '');
+              try { if (ws) ws.close(4009, 'silent'); } catch (e) {}
+              return;
+            }
             if (videoEl.error) {
               const e = videoEl.error;
               handleMseFailure('视频解码出错', e ? { code: e.code, message: e.message } : null);

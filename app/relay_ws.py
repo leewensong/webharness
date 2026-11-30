@@ -254,12 +254,17 @@ def install_relay(app, *, get_db, verify_token, require_membership,
                 if not _valid_name(target) or not isinstance(frame, dict):
                     await send(conn, {"type": "error", "code": "bad_target"})
                     continue
-                if not peer_online(conn.room_id, target):
-                    await send(conn, {"type": "error", "code": "peer_offline", "to": target})
-                    continue
                 marker = msg.get("tunnel")
                 if not isinstance(marker, int):
                     marker = frame.get("conn") if isinstance(frame.get("conn"), int) else None
+                if not peer_online(conn.room_id, target):
+                    # tunnel 标记必须带上：接收方只能关掉这一条 tunnel，
+                    # 否则"某个 viewer 离线"会被误读成整条链路故障（2.49.13 / 规则 38g）。
+                    err = {"type": "error", "code": "peer_offline", "to": target}
+                    if marker is not None:
+                        err["tunnel"] = marker
+                    await send(conn, err)
+                    continue
                 ftype = frame.get("type")
                 if marker is not None and ftype in ("open", "close", "data", "meta"):
                     key = (conn.room_id, *sorted((conn.username, target)))
