@@ -107,7 +107,20 @@ export async function createDesk(opts) {
   const SKEW_WINDOW = 40;
   let skewSamples = [];
   let skewMs = 0;
-  let liveFps = 0;          /* meta 帧上报的真实帧率（0.3.22 起由云端 pin，忽略观看端请求） */
+  let liveFps = 0;          /* meta 帧上报的配置帧率（0.3.22 起由云端 pin，忽略观看端请求） */
+  /* 实测帧率：meta 的 fps 是「配置值」，不等于真正到手的帧数（005 实测 f141 meta=30、真实 9.5）。
+     状态条一律显示实测值，否则永远看不出采集在掉速。 */
+  let meaFps = 0, fpsWinStart = 0, fpsWinN = 0;
+  function noteFrame(t) {
+    if (!fpsWinStart) fpsWinStart = t;
+    fpsWinN += 1;
+    const dt = t - fpsWinStart;
+    if (dt >= 1000) {
+      meaFps = Math.round((fpsWinN * 1000 / dt) * 10) / 10;
+      fpsWinStart = t; fpsWinN = 0;
+      drawControls();
+    }
+  }
   function peekFrame(data) {
     if (typeof data === "string") {
       /* 文本帧：meta 里的 fps 才是云端实际在跑的帧率 */
@@ -124,6 +137,7 @@ export async function createDesk(opts) {
     if (!h || !h.epoch_ms) return;
     lastEpochMs = Number(h.epoch_ms) || 0;
     lastFrameAt = nowWall();
+    noteFrame(lastFrameAt);
     const oneWay = lastFrameAt - lastEpochMs;
     if (oneWay > -5000 && oneWay < 30000) {
       skewSamples.push(oneWay);
@@ -257,7 +271,8 @@ export async function createDesk(opts) {
     g.textAlign = "right"; g.fillStyle = "#9fb0cc";
     let info = "";
     if (lastState && lastState.connected && lastState.width) {
-      info = `${lastState.width}×${lastState.height} · ${liveFps || cfg.fps}fps · ${lastState.codec || lastState.format || ""}`;
+      const fps = meaFps || liveFps || cfg.fps;
+      info = `${lastState.width}×${lastState.height} · ${fps}fps · ${lastState.codec || lastState.format || ""}`;
       const lat = latencyMs();
       if (lat) info += ` · ≈${Math.round(lat.ms)}ms`;
     }
@@ -452,6 +467,7 @@ export async function createDesk(opts) {
       /* 分辨率与帧率由云端 CUA 启动时 pin（0.3.22 起忽略观看端 max_width/fps），
          这里不再下发 maxWidth/fps；播放器缺省 1920/30 只对旧版端点有意义。 */
       lastFrames = 0; /* 新一轮起流从这里数帧，用来判断「秒关还是真出过错」 */
+      meaFps = 0; fpsWinStart = 0; fpsWinN = 0; /* 实测帧率也要从这一轮重新起算 */
       controller.start({ ticket, trustTunnel, baseHttpUrl: origin, wsPath: "/remotedesk/ws", format: "auto" });
     } catch (err) {
       const msg = String((err && err.message) || err || "");
@@ -466,6 +482,7 @@ export async function createDesk(opts) {
     focused = false; controlling = false;
     lastPointer = null; /* 断线后不沿用旧坐标：下次接管从真实按下点重新记 */
     lastEpochMs = 0; lastFrameAt = 0; liveFps = 0; skewSamples = []; skewMs = 0; /* 延迟估算/实时帧率随连接重置 */
+    meaFps = 0; fpsWinStart = 0; fpsWinN = 0;
     if (controller) { try { controller.stop(); } catch (e) {} controller = null; }
     if (stream) { try { stream.close(); } catch (e) {} stream = null; }
     trustTunnel = false; /* 下次连接重新探活，别把上一条隧道的结论带过去 */
