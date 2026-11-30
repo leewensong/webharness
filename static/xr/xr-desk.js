@@ -111,9 +111,40 @@ export async function createDesk(opts) {
   /* 实测帧率：meta 的 fps 是「配置值」，不等于真正到手的帧数（005 实测 f141 meta=30、真实 9.5）。
      状态条一律显示实测值，否则永远看不出采集在掉速。 */
   let meaFps = 0, fpsWinStart = 0, fpsWinN = 0;
-  function noteFrame(t) {
+  /* avc-fmp4 是「一消息 = 一个 fragment（100ms）= 多个样本」，按消息数当帧数会系统性低报约 3 倍
+     （f141 实测 9.8 msg/s 其实是 29 fps）。所以这里必须取 trun.sample_count 求和；jpeg 后端一消息一帧。 */
+  function fmp4SampleCount(bytes) {
+    try {
+      const u8 = bytes, dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+      const boxes = (start, end) => {
+        const out = []; let p = start;
+        while (p + 8 <= end) {
+          let size = dv.getUint32(p, false);
+          const type = String.fromCharCode(u8[p + 4], u8[p + 5], u8[p + 6], u8[p + 7]);
+          if (size === 0) size = end - p;
+          if (size < 8) break;
+          out.push({ type, body: p + 8, end: Math.min(end, p + size) });
+          p += size;
+        }
+        return out;
+      };
+      for (const moof of boxes(0, u8.byteLength)) {
+        if (moof.type !== "moof") continue;
+        for (const traf of boxes(moof.body, moof.end)) {
+          if (traf.type !== "traf") continue;
+          for (const trun of boxes(traf.body, traf.end)) {
+            if (trun.type !== "trun") continue;
+            const n = dv.getUint32(trun.body + 4, false); /* version+flags 4B 之后是 sample_count */
+            if (n > 0 && n < 1000) return n;
+          }
+        }
+      }
+    } catch (e) { /* 解析失败按 1 帧算，不阻塞画面 */ }
+    return 0;
+  }
+  function noteFrame(t, n) {
     if (!fpsWinStart) fpsWinStart = t;
-    fpsWinN += 1;
+    fpsWinN += n > 0 ? n : 1;
     const dt = t - fpsWinStart;
     if (dt >= 1000) {
       meaFps = Math.round((fpsWinN * 1000 / dt) * 10) / 10;
@@ -137,7 +168,7 @@ export async function createDesk(opts) {
     if (!h || !h.epoch_ms) return;
     lastEpochMs = Number(h.epoch_ms) || 0;
     lastFrameAt = nowWall();
-    noteFrame(lastFrameAt);
+    noteFrame(lastFrameAt, f.kind === "fmp4" ? fmp4SampleCount(f.payload) : 1);
     const oneWay = lastFrameAt - lastEpochMs;
     if (oneWay > -5000 && oneWay < 30000) {
       skewSamples.push(oneWay);
