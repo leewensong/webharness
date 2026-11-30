@@ -354,8 +354,18 @@ export async function createDesk(opts) {
     });
     const body = await r2.text();
     let tk = "";
-    try { const j = JSON.parse(body); tk = j.ticket || j.token || ""; } catch (e) {}
-    if (r2.status !== 200 || !tk) throw new Error(`login ${r2.status} ${body.slice(0, 160)}`);
+    let errCode = "";
+    try {
+      const j = JSON.parse(body) || {};
+      tk = j.ticket || j.token || "";
+      /* 失败时 CUA 回 {error|code: "INVALID_ACCESS_CODE"}：只捞机器码，
+         别把整个 JSON（含 csrf_token）塞进状态栏——那是排查噪声，不是给人看的原因。 */
+      errCode = String(j.error || j.code || j.error_code || "").trim();
+    } catch (e) {}
+    if (r2.status !== 200 || !tk) {
+      if (r2.status === 200) throw new Error(t("deskLoginNoTicket"));
+      throw new Error(`login ${r2.status} ${errCode || "no_detail"}`);
+    }
     return tk;
   }
 
