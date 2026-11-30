@@ -454,6 +454,11 @@
         });
         if (typeof setInterval === 'function') {
           let prevFrames = frameCount;
+          /* 低帧率流（Android 8~9fps）会周期性欠载：缓冲追到末端、currentTime 停住，
+             但 frames 还在涨。以前每 3 拍就发一次 keyframe，宿主收到就把整条管线重启（reset），
+             重启后又得从头攒缓冲 —— 于是 3 秒一循环，永远看不到画面。
+             现在：连续 6 拍（≈6s）才算停滞，且两次请求至少隔 10 秒，避免把对端拖进重启循环。 */
+          let lastKeyframeAsk = 0;
           mseWatchdog = setInterval(() => {
             if (gen !== mseGen || !liveActive || activeFormat === 'jpeg' || (doc && doc.hidden)) return;
             if (videoEl.error) {
@@ -466,12 +471,13 @@
               const ct = Number(videoEl.currentTime || 0);
               if (mseLastVideoTime >= 0 && Math.abs(ct - mseLastVideoTime) < 0.001) {
                 mseStallTicks++;
-                if (mseStallTicks >= 3) {
+                if (mseStallTicks >= 6) {
                   mseStallTicks = 0;
                   mseConsecutiveStalls++;
                   if (platform === 'macos' && mseConsecutiveStalls >= 2) {
                     requestJpegFallback('HEVC 播放连续停滞');
-                  } else {
+                  } else if (Date.now() - lastKeyframeAsk > 10000) {
+                    lastKeyframeAsk = Date.now();
                     emitStatus('画面停滞，正在请求关键帧恢复…', '');
                     sendJson({ type: 'keyframe' });
                   }
