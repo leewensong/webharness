@@ -256,7 +256,26 @@ export async function createDesk(opts) {
   /* ---------- 几何 ---------- */
   const root = new THREE.Group();
   const frameMat = new THREE.MeshStandardMaterial({ color: FRAME_COLOR, roughness: 0.55, metalness: 0.15 });
-  const frame = new THREE.Mesh(new THREE.BoxGeometry(FW, FH, FD), frameMat);
+  /* 手机 / Android 是「一块手持屏」，不是缩小版显示器：机身用圆角，脖子和底座都不装。
+     以前这两档也套了显示器外壳（细颈 + 小底座），3D 里一眼就是"没做完"。
+     数值仍走 deskMetrics（比例、边框、控制条不变），只是外形换成人手能拿的样子。 */
+  const HANDSET = cfg.shape === "android" || cfg.shape === "phone";
+  function roundedRectShape(w, h, r) {
+    const x = -w / 2, y = -h / 2, s = new THREE.Shape();
+    s.moveTo(x + r, y);
+    s.lineTo(x + w - r, y); s.quadraticCurveTo(x + w, y, x + w, y + r);
+    s.lineTo(x + w, y + h - r); s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    s.lineTo(x + r, y + h); s.quadraticCurveTo(x, y + h, x, y + h - r);
+    s.lineTo(x, y + r); s.quadraticCurveTo(x, y, x + r, y);
+    return s;
+  }
+  const frame = HANDSET
+    ? new THREE.Mesh((() => {
+      const g = new THREE.ExtrudeGeometry(roundedRectShape(FW, FH, Math.min(FW, FH) * 0.09), { depth: FD, bevelEnabled: false, curveSegments: 8 });
+      g.translate(0, 0, -FD / 2);
+      return g;
+    })(), frameMat)
+    : new THREE.Mesh(new THREE.BoxGeometry(FW, FH, FD), frameMat);
   frame.userData.mediaPart = "frame";
   root.add(frame);
 
@@ -286,7 +305,7 @@ export async function createDesk(opts) {
   const base = new THREE.Mesh(new THREE.BoxGeometry(BASE_W, BASE_H, BASE_D), frameMat);
   base.position.set(0, -FH / 2 - NECK_H - BASE_H / 2, 0.01);
   base.userData.mediaPart = "frame";
-  root.add(neck); root.add(base);
+  if (!HANDSET) { root.add(neck); root.add(base); }   /* 手持屏没有颈和底座 */
 
   function setScreenTexture(tex, kind) {
     if (onScreenTex === tex) return;
