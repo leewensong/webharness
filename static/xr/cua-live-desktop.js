@@ -108,6 +108,12 @@
     let liveActive = false;
     let livePausedForHuman = false;
     let controlEnabled = false;
+    /* meta 给的能力位（不是运行时接管态）：
+       capture_granted = 这张票能不能看；input_granted = 这张票能不能注入。
+       只读档（授权页选「仅观察」）会给 input_granted:false，桌面三键据此置灰，
+       别再拿 control_enabled 判 —— 它默认 false，接管被接受后才 true。 */
+    let inputGranted = null;      /* null = 对端没报，按「未知」处理（保持可点） */
+    let captureGranted = null;
     let sessionGen = 0;
     let serverConfig = null;
     let platform = '';
@@ -202,6 +208,8 @@
           liveActive,
           pausedForHuman: livePausedForHuman,
           controlEnabled,
+          inputGranted,
+          captureGranted,
           platform,
           width: videoWidth,
           height: videoHeight,
@@ -756,6 +764,8 @@
               videoHeight = msg.height || videoHeight;
               livePausedForHuman = !!msg.paused_for_human;
               controlEnabled = !!msg.control_enabled;
+              if (typeof msg.input_granted === 'boolean') inputGranted = msg.input_granted;
+              if (typeof msg.capture_granted === 'boolean') captureGranted = msg.capture_granted;
               emitState();
             } else if (msg.type === 'collab') {
               livePausedForHuman = !!msg.paused_for_human;
@@ -792,6 +802,7 @@
         pendingResumeControl = controlEnabled;
         livePausedForHuman = false;
         controlEnabled = false;
+        inputGranted = null; captureGranted = null;   /* 能力位随连接生命周期，重连后由新 meta 重报 */
         teardownMse();
         teardownCanvas();
         // Never retry a socket that never opened: that is an auth/handshake

@@ -207,11 +207,18 @@ export async function createDesk(opts) {
   }
 
   /* ---------- 控制条 ---------- */
+  /* 只读档（对端 meta 明确报 input_granted:false）时，Takeover / Keyboard 不可用：
+     置灰 + 点击只给一句提示，不往 ws 发包。判据必须是 input_granted 这个「票的能力」，
+     不能是 control_enabled —— 后者默认 false，把它当只读会把本来可接管的机器一起灰掉。 */
+  function inputBlocked() {
+    return !!(lastState && lastState.connected && lastState.inputGranted === false);
+  }
   function btnList() {
+    const blocked = inputBlocked();
     return [
       { id: "power", label: (controller && lastState && lastState.connected) ? t("deskDisconnect") : t("deskConnect") },
-      { id: "control", label: controlling ? t("deskObserve") : t("deskTakeover") },
-      { id: "keyboard", label: t("deskKeyboard") + (focused ? " ●" : "") },
+      { id: "control", label: controlling ? t("deskObserve") : t("deskTakeover"), disabled: blocked },
+      { id: "keyboard", label: t("deskKeyboard") + (focused ? " ●" : ""), disabled: blocked },
     ];
   }
   /* 控制条排版：手机/平板的屏窄，三个 150px 的按钮会撞在一起，就平均分宽度。
@@ -231,9 +238,9 @@ export async function createDesk(opts) {
     for (let i = 0; i < list.length; i++) {
       const { x, w, fs } = list[i];
       const active = (list[i].id === "control" && controlling) || (list[i].id === "keyboard" && focused);
-      g.fillStyle = active ? "#2f6fed" : "#1f2a3d";
+      g.fillStyle = list[i].disabled ? "#161d29" : (active ? "#2f6fed" : "#1f2a3d");
       roundRect(g, x, 8, w, CTRL_PX_H - 16, 10); g.fill();
-      g.fillStyle = "#e6edf7"; g.textAlign = "center";
+      g.fillStyle = list[i].disabled ? "#5b6a84" : "#e6edf7"; g.textAlign = "center";
       let size = fs;
       g.font = `600 ${size}px system-ui, sans-serif`;
       while (size > 12 && g.measureText(list[i].label).width > w - 16) { size -= 2; g.font = `600 ${size}px system-ui, sans-serif`; }
@@ -441,6 +448,10 @@ export async function createDesk(opts) {
   /* ---------- 控制 ---------- */
   function act(id) {
     if (id === "power") { if (controller) disconnect(); else connect(); }
+    else if ((id === "control" || id === "keyboard") && inputBlocked()) {
+      setStatus(t("deskReadOnly"), "");
+      return;
+    }
     else if (id === "control") {
       if (!controller || !lastState || !lastState.connected) { setStatus(t("deskNotConnected"), "error"); return; }
       const want = !controlling;
