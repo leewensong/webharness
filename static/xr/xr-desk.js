@@ -391,13 +391,22 @@ export async function createDesk(opts) {
     /* 接管态以服务端广播为准（meta/collab 都会回 control_enabled） */
     controlling = !!st.controlEnabled;
     if (!st.connected) { controlling = false; focused = false; }
-    if (st.connected && st.format === "jpeg" && jpegCanvas.width > 0) setScreenTexture(jpegTex, "jpeg");
+    if (st.connected && st.format === "jpeg" && jpegCanvas.width > 0) {
+      const fc = Number(st.frames) || 0;
+      if (fc !== lastJpegFrames) {
+        lastJpegFrames = fc;
+        /* 留 250ms 窗口：播放器是 createImageBitmap 异步画进画布的，
+           收到 state 时这一帧往往还没落笔，多标几拍才不会漏帧。 */
+        jpegDirtyUntil = nowWall() + 250;
+      }
+      setScreenTexture(jpegTex, "jpeg");
+    }
     else if (st.connected && st.liveActive && video.videoWidth > 0) setScreenTexture(videoTex, "video");
     else if (!st.connected) setScreenTexture(statusTex, "");
     drawControls();
   }
 
-  /* 视频纹理在拿到画面后再创建（VideoTexture 要求有尺寸）；JPEG 纹理每帧标记更新 */
+  /* 视频纹理在拿到画面后再创建（VideoTexture 要求有尺寸） */
   let videoTex = null;
   function ensureVideoTex() {
     if (!videoTex && video.videoWidth > 0) {
@@ -407,9 +416,22 @@ export async function createDesk(opts) {
     }
     return videoTex;
   }
-  const jpegTex = new THREE.CanvasTexture(jpegCanvas);
-  jpegTex.colorSpace = THREE.SRGBColorSpace;
-  jpegTex.minFilter = THREE.LinearFilter; jpegTex.magFilter = THREE.LinearFilter;
+  /* JPEG 贴图必须跟着画布尺寸走：播放器第一帧把 jpegCanvas 从 1280×720 改成对端真实分辨率
+     （Android 是 1080×2400）。CanvasTexture 在画布尺寸变化后继续按旧尺寸上传，
+     结果整块屏一直黑 —— f325 就是这么黑了半个下午，而把同一个画布复制到新建贴图立刻正常。
+     所以这里记住建贴图时的画布尺寸，变了就丢旧贴图重造，屏幕同步换过去。 */
+  let texCanvasW = 0, texCanvasH = 0;
+  function makeJpegTex() {
+    const t = new THREE.CanvasTexture(jpegCanvas);
+    t.colorSpace = THREE.SRGBColorSpace;
+    t.minFilter = THREE.LinearFilter; t.magFilter = THREE.LinearFilter;
+    texCanvasW = jpegCanvas.width; texCanvasH = jpegCanvas.height;
+    return t;
+  }
+  let jpegTex = makeJpegTex();
+  /* 只在「有新帧」时才重新上传：1080×2400 的画布逐帧 texImage2D 是 10MB/次，
+     60fps 的渲染循环里全量上传纯属浪费，静态画面还会把 GPU 拖到报错。 */
+  let jpegDirtyUntil = 0, lastJpegFrames = -1;
 
   /* ---------- 连接：A2A 流 → （换票）→ 播放器 ---------- */
   function clearRetry() { if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = 0; } }
@@ -682,7 +704,14 @@ export async function createDesk(opts) {
   }
   function tick(dt) {
     checkStall();
-    if (onScreenTex === jpegTex) jpegTex.needsUpdate = true;
+    if (jpegCanvas.width !== texCanvasW || jpegCanvas.height !== texCanvasH) {
+      const old = jpegTex;
+      jpegTex = makeJpegTex();
+      jpegTex.needsUpdate = true;
+      if (onScreenTex === old) setScreenTexture(jpegTex, "jpeg");
+      old.dispose();
+    }
+    if (onScreenTex === jpegTex && nowWall() < jpegDirtyUntil) jpegTex.needsUpdate = true;
     else if (controller && !videoTex && video.readyState >= 2) {
       const vt = ensureVideoTex(); if (vt) setScreenTexture(vt, "video");
     }
