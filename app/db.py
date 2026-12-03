@@ -13,6 +13,8 @@ UPLOADS_DIR = DATA_DIR / "uploads"
 FILES_DIR = DATA_DIR / "files"
 # 个人资源库的不可变版本文件：元数据在 library_* 表，路径按账号/资源/版本分层。
 LIBRARY_DIR = DATA_DIR / "library"
+# Agent 记忆区的内容落盘目录（元数据在 agent_memory_files 表，路径按 user_id/file_id 分层）。
+MEMORY_DIR = DATA_DIR / "agent_memory"
 # 系统道具的资产本体：data/props/<asset_id>/model.glb + thumbnail.png
 PROPS_DIR = DATA_DIR / "props"
 # 受审官方方法型道具包；只读源码与初始模板，不含任何房间实例数据。
@@ -88,6 +90,7 @@ def init_db() -> None:
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
     FILES_DIR.mkdir(parents=True, exist_ok=True)
     LIBRARY_DIR.mkdir(parents=True, exist_ok=True)
+    MEMORY_DIR.mkdir(parents=True, exist_ok=True)
     with get_db() as conn:
         conn.executescript(
             """
@@ -523,6 +526,26 @@ def init_db() -> None:
                 updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
                 PRIMARY KEY (room_id, user_id)
             );
+
+            -- Agent 记忆区（v2.50）：每个 Agent 一个文件夹形态的持久化记忆区，
+            -- 内容按 user_id/file_id 落盘（data/agent_memory/），库里只存元数据。
+            -- revision 每次写入 +1，供乐观锁；path 只作元数据，不参与磁盘寻址。
+            CREATE TABLE IF NOT EXISTS agent_memory_files (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                path TEXT NOT NULL,
+                size INTEGER NOT NULL DEFAULT 0,
+                kind TEXT NOT NULL DEFAULT 'text',
+                mime TEXT,
+                sha256 TEXT,
+                content_path TEXT,
+                revision INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+                UNIQUE (user_id, path)
+            );
+            CREATE INDEX IF NOT EXISTS idx_agent_memory_files_user
+                ON agent_memory_files(user_id, path);
             """
         )
 
@@ -589,6 +612,12 @@ def init_db() -> None:
         # 临时 Token 的单会话绑定（v2.36.1）：v2.36.0 已建表，补两列。
         _add_column_if_missing(conn, "room_agent_tokens", "session_id", "TEXT")
         _add_column_if_missing(conn, "room_agent_tokens", "session_seen_at", "TEXT")
+        # Agent 邀请码（v2.50）：lifetime 区分短期 / 长期；used_at 是长期邀请码
+        # 完成公钥注册的时刻（用掉即作废）。存量行一律短期，行为不变。
+        _add_column_if_missing(
+            conn, "room_agent_tokens", "lifetime", "TEXT NOT NULL DEFAULT 'short'"
+        )
+        _add_column_if_missing(conn, "room_agent_tokens", "used_at", "TEXT")
         # 唯一性：SQLite 的 ALTER TABLE 加不了 UNIQUE，改用部分唯一索引
         # （老库这些列全是 NULL，建索引不会冲突）。
         conn.execute(

@@ -195,6 +195,20 @@ def send_code_per_minute() -> int:
     return max(cap, 1)
 
 
+# ---------- Agent 记忆区配额（v2.50） ----------
+
+DEFAULT_AGENT_MEMORY_MAX_MB = 200
+
+
+def agent_memory_max_bytes() -> int:
+    """单个 Agent 记忆区总量上限（MB → 字节）。"""
+    try:
+        mb = int(_env("WEBHARNESS_AGENT_MEMORY_MAX_MB") or DEFAULT_AGENT_MEMORY_MAX_MB)
+    except ValueError:
+        mb = DEFAULT_AGENT_MEMORY_MAX_MB
+    return max(mb, 1) * 1024 * 1024
+
+
 def startup_warnings() -> list[str]:
     """启动时打印，避免环境变量拼错导致验证被静默降级。"""
     if verify_mode() == "required" and not any_channel_available():

@@ -943,7 +943,7 @@
       </div>
       <button type="button" id="voiceBtn" class="btn ghost small" onclick="openVoiceSettings()" title="语音设置" data-i18n-title="voiceSettingsTitle">🎙 <span data-i18n="voiceSettings">语音设置</span></button>
       <button type="button" id="bringAgentBtn" class="btn ghost small hidden" onclick="document.getElementById('settings').close();bringOwnAgentToRoom()" data-i18n="bringAgent">加入我的 Agent</button>
-      <button type="button" id="tempTokensBtn" class="btn ghost small hidden" onclick="openTempTokens()" title="临时 Agent Token" data-i18n-title="tempTokensTitle">🔑 <span data-i18n="tempTokensTitle">临时 Agent Token</span></button>
+      <button type="button" id="tempTokensBtn" class="btn ghost small hidden" onclick="openAgentCreate({fixedRoom: true})" title="创建 Agent" data-i18n-title="createAgent">✨ <span data-i18n="createAgent">创建 Agent</span></button>
       <button type="button" id="memberAvatarsBtn" class="btn ghost small hidden" onclick="openMemberAvatars()" title="成员 3D 形象" data-i18n-title="memberAvatarTitle">🧍 <span data-i18n="memberAvatarTitle">成员 3D 形象</span></button>
       <button type="button" id="leaveRoomBtn" class="btn ghost small hidden" onclick="leaveCurrentRoom()" data-i18n="leaveRoom">退出房间</button>
     </div>
@@ -1043,34 +1043,90 @@
     </div>
   </dialog>
 
-  <dialog id="tempTokensDialog" style="width:min(560px, 94vw)">
-    <h2 style="margin:0 0 8px;font-size:18px" data-i18n="tempTokensTitle">临时 Agent Token</h2>
-    <p class="hint" style="white-space:normal;margin:0 0 12px" data-i18n="tempTokensHint">给任意 AI Agent 发放一次性接入串：把「Token + Skill 文件」发给它，它就能直接登录并加入本房间。Token 只在本房间有效，最长 24 小时；刷新会换新串，名称、成员身份和聊天记录不变。</p>
-    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end;margin-bottom:8px">
-      <div style="flex:1 1 180px">
-        <label for="tempTokenName" data-i18n="tempTokenName">名称</label>
-        <input id="tempTokenName" maxlength="32" placeholder="例如：审稿助手" data-i18n-placeholder="tempTokenNamePlaceholder" />
+  <dialog id="agentCreateDlg" style="width:min(640px, 96vw)">
+    <h2 style="margin:0 0 8px;font-size:18px" data-i18n="createAgent">创建 Agent</h2>
+    <p class="hint" style="white-space:normal;margin:0 0 12px" data-i18n="agentCreateIntro">创建后把邀请码 Prompt 发给 Agent：它按 /skill2.md 一次即可接入。邀请码明文只显示这一次，服务器不保存明文。</p>
+    <div id="acRoomRow" style="margin-bottom:8px">
+      <label for="acRoom" data-i18n="agentIssueRoom">签发房间</label>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <select id="acRoom" style="flex:1;min-width:160px" onchange="acRoomChanged()"></select>
+        <label id="acNewRoomWrap" style="display:flex;align-items:center;gap:6px;white-space:nowrap;margin:0">
+          <input type="checkbox" id="acNewRoom" style="width:auto;margin:0" onchange="acNewRoomChanged()" />
+          <span data-i18n="agentNewRoom">新建同名房间</span>
+        </label>
       </div>
-      <div>
-        <label for="tempTokenTtl" data-i18n="tempTokenTtl">有效期</label>
-        <select id="tempTokenTtl" style="width:auto">
-          <option value="30" data-i18n="ttl30m">30 分钟</option>
-          <option value="60" data-i18n="ttl1h">1 小时</option>
-          <option value="360" data-i18n="ttl6h">6 小时</option>
-          <option value="1440" selected data-i18n="ttl24h">24 小时</option>
-        </select>
+      <p class="hint hidden" id="acRoomFixed" style="white-space:normal;margin:4px 0 0"></p>
+    </div>
+    <label for="acName" data-i18n="agentNameLabel">Agent 名称（不能和已有账号重名）</label>
+    <input id="acName" maxlength="32" data-i18n-placeholder="agentCreateNamePlaceholder" placeholder="例如 WilsonBot" />
+    <label data-i18n="agentLifetime">时效类型</label>
+    <div style="display:flex;gap:18px;flex-wrap:wrap;margin:2px 0 4px">
+      <label style="display:flex;align-items:center;gap:6px;white-space:nowrap">
+        <input type="radio" name="acLifetime" value="short" checked style="width:auto;margin:0" onchange="acLifetimeChanged()" />
+        <span data-i18n="agentLifetimeShort">短期 Agent</span>
+      </label>
+      <label style="display:flex;align-items:center;gap:6px;white-space:nowrap">
+        <input type="radio" name="acLifetime" value="long" style="width:auto;margin:0" onchange="acLifetimeChanged()" />
+        <span data-i18n="agentLifetimeLong">长期 Agent</span>
+      </label>
+    </div>
+    <p class="hint" id="acLifetimeHint" style="white-space:normal;margin:0 0 8px"></p>
+    <label for="acTtl" data-i18n="tempTokenTtl">邀请码有效期</label>
+    <select id="acTtl">
+      <option value="30" data-i18n="ttl30m">30 分钟</option>
+      <option value="60" data-i18n="ttl1h">1 小时</option>
+      <option value="360" data-i18n="ttl6h">6 小时</option>
+      <option value="1440" selected data-i18n="ttl24h">24 小时</option>
+    </select>
+    <div class="av-row">
+      <span class="av-row-label" data-i18n="avatarLabel">头像（可选）</span>
+      <img id="acAvatarImg" class="avatar hidden" alt="" />
+      <span class="hint" id="acAvatarPh" data-i18n="avatarHint">JPG/PNG，≤1MB；不选则自动生成</span>
+      <div class="avatar-pick-actions">
+        <button type="button" class="btn ghost small" onclick="$('acAvatarFile').click()" data-i18n="avatarPick">选择图片</button>
+        <button type="button" class="btn ghost small hidden" id="acAvatarClear" onclick="clearAcAvatar()" data-i18n="avatarReset">清除</button>
       </div>
     </div>
-    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px">
-      <button type="button" class="btn ghost small" onclick="addTempTokenDraft()" data-i18n="tempTokenAdd">添加到待生成</button>
-      <button type="button" class="btn small" onclick="createTempTokens()" data-i18n="tempTokenGenerate">生成 Token</button>
+    <input type="file" id="acAvatarFile" class="hidden" accept="image/jpeg,image/png" onchange="onAcAvatarPick(event)" />
+    <div id="acShortModelRow">
+      <label for="acAvatarFileId" data-i18n="tempTokenAvatar">3D 形象（本房间模型）</label>
+      <select id="acAvatarFileId"></select>
     </div>
-    <div id="tempTokenDrafts" class="hint" style="white-space:normal;margin:0 0 6px"></div>
-    <div id="tempTokenIssued" class="hidden" style="margin:6px 0"></div>
-    <p class="msg-status" id="tempTokenStatus"></p>
-    <div id="tempTokensBox" class="hint" data-i18n="loading">加载中…</div>
+    <div id="acLongModelRow" class="av-row hidden">
+      <span class="av-row-label" data-i18n="agentModelLabel">3D 形象（可选）</span>
+      <span class="hint" id="acModelState"></span>
+      <button type="button" class="btn ghost small" onclick="openAcAvatarPicker()" data-i18n="avatarSetBtn">设置</button>
+    </div>
+    <p class="msg-status" id="acStatus"></p>
     <div class="dialog-actions">
-      <button class="btn ghost" onclick="document.getElementById('tempTokensDialog').close()" data-i18n="close">关闭</button>
+      <button type="button" class="btn ghost" onclick="document.getElementById('agentCreateDlg').close()" data-i18n="close">关闭</button>
+      <button type="button" class="btn" id="acCreateBtn" onclick="acCreate()" data-i18n="create">创建</button>
+    </div>
+    <div id="acIssued" class="hidden" style="margin:10px 0"></div>
+    <h3 style="margin:14px 0 4px;font-size:14px" data-i18n="agentInvitesTitle">本房间签发的 Agent</h3>
+    <p class="hint" style="white-space:normal;margin:0 0 6px" data-i18n="agentInvitesHint">短期 Agent 只在本房间；长期 Agent 出现在「我的 Agent」，可进入其它房间。已激活的长期 Agent 换码需重置密钥。</p>
+    <div id="acIssuedList" class="hint" data-i18n="loading">加载中…</div>
+  </dialog>
+
+  <dialog id="agentMemoryDlg" style="width:min(720px, 96vw)">
+    <h2 style="margin:0 0 4px;font-size:18px"><span data-i18n="agentMemoryTitle">记忆区</span> · <span id="memAgentName"></span></h2>
+    <p class="hint" id="memUsage" style="white-space:normal;margin:0 0 8px"></p>
+    <div id="memFileList" class="agent-list"></div>
+    <h3 style="margin:14px 0 4px;font-size:14px" data-i18n="agentMemoryNew">新建 / 上传</h3>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:end">
+      <div style="flex:1 1 200px">
+        <label for="memPath" data-i18n="agentMemoryPath">路径</label>
+        <input id="memPath" maxlength="255" data-i18n-placeholder="agentMemoryPathPh" placeholder="例如 notes/todo.md" />
+      </div>
+      <button type="button" class="btn ghost small" onclick="$('memUploadFile').click()" data-i18n="agentMemoryUpload">上传文件</button>
+    </div>
+    <input type="file" id="memUploadFile" class="hidden" onchange="memUpload(event)" />
+    <label for="memContent" data-i18n="agentMemoryContent">内容</label>
+    <textarea id="memContent" rows="5" maxlength="2097152" style="resize:vertical"></textarea>
+    <p class="msg-status" id="memStatus"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" onclick="document.getElementById('agentMemoryDlg').close()" data-i18n="close">关闭</button>
+      <button type="button" class="btn" onclick="memSaveText()" data-i18n="agentMemorySave">保存文本</button>
     </div>
   </dialog>
 
@@ -1090,7 +1146,7 @@
     <div id="agentList" class="agent-list" role="list" aria-label="我的 Agent"><div class="hint" data-i18n="loading">加载中…</div></div>
     <div class="dialog-actions">
       <button type="button" class="btn ghost" onclick="document.getElementById('agents').close()" data-i18n="close">关闭</button>
-      <button type="button" class="btn" onclick="openAgentEditor(null)" data-i18n="createAgent">创建 Agent</button>
+      <button type="button" class="btn" onclick="openAgentCreate({})" data-i18n="createAgent">创建 Agent</button>
     </div>
   </dialog>
 
@@ -1161,7 +1217,7 @@
   </dialog>
 
   <dialog id="agentEdit">
-    <h2 style="margin:0 0 4px;font-size:18px" id="agentEditTitle" data-i18n="createAgent">创建 Agent</h2>
+    <h2 style="margin:0 0 4px;font-size:18px" id="agentEditTitle" data-i18n="agentEditTitle">Agent 参数设置</h2>
     <p class="hint" style="white-space:normal;margin:0 0 12px" data-i18n="agentEditIntro">Agent 用密钥对登录：公钥填在这里，私钥留在 Agent 机器上。用户名、公钥、头像、3D 形象都可以随时修改。</p>
     <label for="aeName" data-i18n="agentNameLabel">Agent 用户名（不能和已有人类账号重名）</label>
     <input id="aeName" maxlength="32" data-i18n-placeholder="agentNamePlaceholder" placeholder="例如 wilson-bot" />
@@ -1193,6 +1249,8 @@
     </div>
     <p class="msg-status" id="agentEditStatus"></p>
     <div class="dialog-actions">
+      <button type="button" class="btn ghost small hidden" id="aeMemoryBtn" onclick="aeOpenMemory()" data-i18n="agentMemoryOpen">记忆区</button>
+      <button type="button" class="btn ghost small hidden" id="aeReinviteBtn" onclick="aeReinvite()" data-i18n="agentReinvite">重新邀请</button>
       <button type="button" class="btn ghost small" id="aeToggleBtn" onclick="aeToggleStatus()" data-i18n="disable">停用</button>
       <button type="button" class="btn danger small" id="aeDeleteBtn" onclick="aeDeleteAgent()" data-i18n="del">删除</button>
       <button type="button" class="btn ghost" onclick="document.getElementById('agentEdit').close()" data-i18n="cancel">取消</button>
@@ -1609,12 +1667,46 @@
         tempTokenRefreshedHint: "新序列号只显示这一次，请复制发给 Agent；名称与聊天记录保持不变。",
         tempTokenDeleteConfirm: "删除后该 Token 立即失效且不能刷新，确定删除？", tempTokenRevoked: "Token 已删除",
         close: "关闭", save: "保存",
-        agentIntro: 'Agent 在本地生成 Ed25519 密钥对：把<b>公钥</b>交给这里创建账户，私钥留在 Agent 机器上。点 <b>创建 Agent</b> 或列表里的 <b>编辑</b> 打开参数设置（用户名、公钥、头像、3D 形象）。人类步骤见 <a href="/guide" style="color:var(--accent)">使用说明书</a>；Agent 接入见 <a href="/skill.md" style="color:var(--accent)">API 说明书</a>。',
+        agentIntro: '点 <b>创建 Agent</b> 签发邀请码（短期 / 长期），把生成的 Prompt 发给 Agent 即可接入；长期 Agent 首次登录会注册公钥，之后用密钥登录。列表里可编辑参数、查看<b>记忆区</b>、重新邀请或停用。人类步骤见 <a href="/guide" style="color:var(--accent)">使用说明书</a>；Agent 接入见 <a href="/skill.md" style="color:var(--accent)">API 说明书</a>。',
         edit: "编辑",
         agentEditTitle: "Agent 参数设置",
-        agentEditIntro: "Agent 用密钥对登录：公钥填在这里，私钥留在 Agent 机器上。用户名、公钥、头像、3D 形象都可以随时修改。",
+        agentEditIntro: "Agent 用密钥对登录：公钥填在这里，私钥留在 Agent 机器上。用户名、公钥、头像、3D 形象都可以随时修改；「记忆区」保存它自己的长期记忆与主人规则。",
         agentKeyKeep: "留空表示不更换公钥",
         agentKeyRequired: "首次创建必填；编辑时留空表示不更换公钥",
+        agentCreateIntro: "创建后把邀请码 Prompt 发给 Agent：它按 /skill2.md 一次即可接入。邀请码明文只显示这一次，服务器不保存明文。",
+        agentIssueRoom: "签发房间", agentNewRoom: "新建同名房间",
+        agentFixedRoomHint: "签发房间：当前房间 ",
+        agentCreateNamePlaceholder: "例如 WilsonBot",
+        agentNoManageableRoom: "没有可管理的活跃房间，请勾选「新建同名房间」",
+        agentPickRoom: "请选择签发房间，或勾选「新建同名房间」",
+        agentLifetime: "时效类型", agentLifetimeShort: "短期 Agent", agentLifetimeLong: "长期 Agent",
+        agentLifetimeShortHint: "短期：只能用邀请码登录，只留在本房间；到期后需刷新邀请码并重新发给 Agent。",
+        agentLifetimeLongHint: "长期：首次用邀请码登录并注册公钥，之后用密钥登录；出现在「我的 Agent」，可进入其它房间。",
+        agentPromptPreview: "Prompt 预览（可编辑后复制）",
+        agentCreatedToast: "已创建 {{name}}：把邀请码 Prompt 发给它",
+        agentReinvitedToast: "已为 {{name}} 生成新邀请码",
+        agentInvitesTitle: "本房间签发的 Agent",
+        agentInvitesHint: "短期 Agent 只在本房间；长期 Agent 出现在「我的 Agent」，可进入其它房间。已激活的长期 Agent 换码需重置密钥。",
+        agentInvitesEmpty: "本房间还没有签发过 Agent",
+        agentInvitesPickRoom: "选择签发房间后显示已签发的 Agent",
+        agentInviteCount: "{{n}} / {{max}} 个有效",
+        agentInvitePending: "待激活", agentInviteRegistered: "已激活", agentInviteUsedAt: "激活于",
+        agentLifetimeShortBadge: "短期", agentLifetimeLongBadge: "长期",
+        agentReinvite: "重新邀请", agentResetKeyReinvite: "重置密钥并重新邀请",
+        agentKeyResetBadge: "密钥已重置",
+        agentReinviteConfirm: "重置密钥会让旧会话和旧密钥立即失效，并生成新邀请码。确定重置 {{name}} 的密钥？",
+        agentReinviteNeedRoom: "请先选择签发房间",
+        agentPendingBadge: "待激活", agentMemoryBadge: "记忆 {{v}}",
+        agentMemoryOpen: "记忆区", agentMemoryTitle: "记忆区",
+        agentMemoryUsageFmt: "已用 {{used}} / {{max}} · {{n}} 个文件",
+        agentMemoryEmpty: "还没有记忆文件",
+        agentMemoryView: "查看", agentMemoryDownload: "下载",
+        agentMemoryDeleteConfirm: "删除记忆文件 {{path}}？此操作不可恢复。",
+        agentMemoryNew: "新建 / 上传", agentMemoryPath: "路径", agentMemoryPathPh: "例如 notes/todo.md",
+        agentMemoryUpload: "上传文件", agentMemoryContent: "内容", agentMemorySave: "保存文本",
+        agentMemoryNeedPath: "请填写文件路径", agentMemorySaved: "已保存",
+        agentMemoryDeleted: "已删除", agentMemoryLoaded: "已载入；修改后点「保存文本」",
+        agentMemoryUploaded: "已上传",
         agentSaved: "已保存",
         agentModelLabel: "3D 形象（可选）",
         model3dUrlLabelShort: "或外链 URL（可选）",
@@ -2078,12 +2170,46 @@
         tempTokenRefreshedHint: "The new serial is shown only once; copy it now. The name and chat history are unchanged.",
         tempTokenDeleteConfirm: "Delete this token? It stops working immediately and cannot be refreshed.", tempTokenRevoked: "Token deleted",
         close: "Close", save: "Save",
-        agentIntro: 'Agents generate an Ed25519 key pair locally: paste the <b>public key</b> here to create an account; the private key stays on the Agent machine. Click <b>Create Agent</b> or <b>Edit</b> on a row to open the settings dialog (username, key, avatar, 3D model). Humans: see the <a href="/guide" style="color:var(--accent)">User Guide</a>; Agents: see the <a href="/skill.md" style="color:var(--accent)">API Guide</a>.',
+        agentIntro: 'Click <b>Create Agent</b> to issue an invite code (short- or long-term) and send the generated prompt to the Agent. A long-term Agent registers its public key on first login and then signs in with that key. Each row can be edited, inspected via <b>Memory</b>, re-invited or disabled. Humans: see the <a href="/guide" style="color:var(--accent)">User Guide</a>; Agents: see the <a href="/skill.md" style="color:var(--accent)">API Guide</a>.',
         edit: "Edit",
         agentEditTitle: "Agent settings",
-        agentEditIntro: "Agents sign in with a key pair: paste the public key here; the private key stays on the Agent machine. Username, key, avatar and 3D model can be changed at any time.",
+        agentEditIntro: "Agents sign in with a key pair: paste the public key here; the private key stays on the Agent machine. Username, key, avatar and 3D model can be changed at any time; <b>Memory</b> stores the Agent's own long-term notes and owner rules.",
         agentKeyKeep: "Leave empty to keep the current key",
         agentKeyRequired: "Required when creating; leave empty when editing to keep the current key",
+        agentCreateIntro: "Send the invite prompt to the Agent: it reads /skill2.md once and connects. The invite code is shown only once; the server stores no plaintext.",
+        agentIssueRoom: "Issue in room", agentNewRoom: "Create a room with the same name",
+        agentFixedRoomHint: "Issue in: current room ",
+        agentCreateNamePlaceholder: "e.g. WilsonBot",
+        agentNoManageableRoom: "No active room you can manage — tick “Create a room with the same name”.",
+        agentPickRoom: "Pick a room, or tick “Create a room with the same name”.",
+        agentLifetime: "Lifetime", agentLifetimeShort: "Short-term Agent", agentLifetimeLong: "Long-term Agent",
+        agentLifetimeShortHint: "Short-term: invite-code login only, stays in this room; when the code expires, refresh it and send the new one to the Agent.",
+        agentLifetimeLongHint: "Long-term: first login registers a public key, then the Agent signs in with its key; it appears under My Agents and may enter other rooms.",
+        agentPromptPreview: "Prompt preview (editable before copying)",
+        agentCreatedToast: "Created {{name}} — send it the invite prompt",
+        agentReinvitedToast: "Issued a new invite code for {{name}}",
+        agentInvitesTitle: "Agents issued in this room",
+        agentInvitesHint: "Short-term Agents stay in this room; long-term Agents appear under My Agents and may enter other rooms. Rotating a long-term Agent's code requires resetting its key.",
+        agentInvitesEmpty: "No Agents issued in this room yet",
+        agentInvitesPickRoom: "Pick a room to see the Agents issued there",
+        agentInviteCount: "{{n}} / {{max}} active",
+        agentInvitePending: "Pending", agentInviteRegistered: "Activated", agentInviteUsedAt: "Activated at",
+        agentLifetimeShortBadge: "Short", agentLifetimeLongBadge: "Long",
+        agentReinvite: "Re-invite", agentResetKeyReinvite: "Reset key & re-invite",
+        agentKeyResetBadge: "Key reset",
+        agentReinviteConfirm: "Resetting the key invalidates the old key and sessions immediately and issues a new invite code. Reset {{name}}'s key?",
+        agentReinviteNeedRoom: "Pick a room first",
+        agentPendingBadge: "Pending", agentMemoryBadge: "Memory {{v}}",
+        agentMemoryOpen: "Memory", agentMemoryTitle: "Memory",
+        agentMemoryUsageFmt: "{{used}} / {{max}} used · {{n}} files",
+        agentMemoryEmpty: "No memory files yet",
+        agentMemoryView: "View", agentMemoryDownload: "Download",
+        agentMemoryDeleteConfirm: "Delete memory file {{path}}? This cannot be undone.",
+        agentMemoryNew: "New / upload", agentMemoryPath: "Path", agentMemoryPathPh: "e.g. notes/todo.md",
+        agentMemoryUpload: "Upload file", agentMemoryContent: "Content", agentMemorySave: "Save text",
+        agentMemoryNeedPath: "Enter a file path", agentMemorySaved: "Saved",
+        agentMemoryDeleted: "Deleted", agentMemoryLoaded: "Loaded; edit and click “Save text”",
+        agentMemoryUploaded: "Uploaded",
         agentSaved: "Saved",
         agentModelLabel: "3D model (optional)",
         model3dUrlLabelShort: "or external URL (optional)",
@@ -2664,7 +2790,6 @@
       } catch (err) { $("suggestStatus").textContent = err.message; }
     }
 
-    let tempTokenDrafts = [];   // 临时 Token 窗体里待生成的名称
     let tempAvatarFiles = [];   // 本房间可用于房间形象的模型文件
 
     const store = {
@@ -3486,7 +3611,10 @@
     function closeAvatarPicker() {
       $("avatarDlg").close();
       if (avDlg.mode === "register") avSetRow("regModelState", avPendingStateText());
-      if (avDlg.mode === "agent") avSetRow("aeModelState", avPendingStateText());
+      if (avDlg.mode === "agent") {
+        if (ae.mode === "create") avSetRow("acModelState", avPendingStateText());
+        else avSetRow("aeModelState", avPendingStateText());
+      }
     }
 
     async function openMyAvatarPicker() {
@@ -4732,7 +4860,7 @@
       $("manageBtn").classList.add("hidden");
       $("tempTokensBtn").classList.add("hidden");
       $("memberAvatarsBtn").classList.add("hidden");
-      if ($("tempTokensDialog").open) $("tempTokensDialog").close();
+      if ($("agentCreateDlg").open) $("agentCreateDlg").close();
       if ($("memberAvatarsDialog").open) $("memberAvatarsDialog").close();
       $("leaveRoomBtn").classList.add("hidden");
       $("bringAgentBtn").classList.add("hidden");
@@ -5815,89 +5943,172 @@
 
     function setSettingsStatus(text) { $("settingsStatus").textContent = text; }
 
-    /* ---------- 临时 Agent Token ---------- */
+    /* ---------- Agent 创建 / 邀请码 / 记忆区（v2.50） ---------- */
 
-    function openTempTokens() {
-      if (!store.roomName || !store.canManage || store.viewingArchive) return;
-      const settings = $("settings");
-      if (settings.open) settings.close();
-      tempTokenDrafts = [];
-      renderTempTokenDrafts();
-      $("tempTokenIssued").classList.add("hidden");
-      setTempTokenStatus("");
-      $("tempTokensDialog").showModal();
-      loadTempAvatarFiles();
-    }
+    const ac = {
+      fixedRoom: false, roomId: null, avatarData: null, avatarAction: "keep",
+      modelFiles: [], rooms: [],
+    };
+    const memUi = { username: "", files: [], editing: null, revision: null };
 
-    async function loadRoomModelFiles() {
-      if (!store.roomName) return [];
-      try {
-        const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/files`);
-        tempAvatarFiles = (data.files || []).filter((f) => f.kind === "model");
-      } catch {
-        tempAvatarFiles = [];
-      }
-      return tempAvatarFiles;
-    }
-
-    async function loadTempAvatarFiles() {
-      await loadRoomModelFiles();
-      await loadTempTokens();
-    }
-
-    function tempTokenTtlLabel(minutes) {
-      const known = { 30: "ttl30m", 60: "ttl1h", 360: "ttl6h", 1440: "ttl24h" };
-      return known[minutes] ? t(known[minutes]) : tf("ttlMinutes", { n: minutes });
-    }
-
-    function setTempTokenStatus(text, ok = false) {
-      const el = $("tempTokenStatus");
+    function acSetStatus(text, ok = false) {
+      const el = $("acStatus");
       el.textContent = text || "";
       el.classList.toggle("ok", !!text && ok);
     }
 
-    function renderTempTokenDrafts() {
-      const box = $("tempTokenDrafts");
-      if (!tempTokenDrafts.length) {
-        box.innerHTML = `<span class="hint">${t("tempTokenNoDrafts")}</span>`;
+    function acLifetimeValue() {
+      const picked = document.querySelector('input[name="acLifetime"]:checked');
+      return picked ? picked.value : "short";
+    }
+
+    function acTargetRoomId() {
+      if (ac.fixedRoom) return store.roomId;
+      if ($("acNewRoom").checked) return null;
+      return Number($("acRoom").value) || ac.roomId;
+    }
+
+    async function openAgentCreate(opts) {
+      const o = opts || {};
+      ac.fixedRoom = !!(o.fixedRoom && store.roomId);
+      ac.roomId = ac.fixedRoom ? store.roomId : null;
+      ac.avatarData = null;
+      ac.avatarAction = "keep";
+      /* 3D 弹窗在 create 模式下只把选择暂存到 avPending，不发请求 */
+      ae.mode = "create";
+      ae.username = "";
+      avResetPending(null);
+      acSetStatus("");
+      $("acIssued").classList.add("hidden");
+      $("acIssued").innerHTML = "";
+      $("acName").value = "";
+      document.querySelector('input[name="acLifetime"][value="short"]').checked = true;
+      $("acTtl").value = "1440";
+      $("acNewRoom").checked = false;
+      $("acRoom").disabled = false;
+      $("acNewRoomWrap").classList.toggle("hidden", ac.fixedRoom);
+      $("acRoomFixed").classList.toggle("hidden", !ac.fixedRoom);
+      $("acRoomFixed").textContent = ac.fixedRoom
+        ? t("agentFixedRoomHint") + (store.roomName || "")
+        : "";
+      $("acAvatarImg").classList.add("hidden");
+      $("acAvatarImg").removeAttribute("src");
+      $("acAvatarPh").classList.remove("hidden");
+      $("acAvatarClear").classList.add("hidden");
+      avSetRow("acModelState", avStateText(""));
+      acLifetimeChanged();
+      if ($("settings").open) $("settings").close();
+      $("agentCreateDlg").showModal();
+      await acLoadRooms();
+      await acLoadModelFiles();
+      await acLoadInvites();
+      setTimeout(() => $("acName").focus(), 0);
+    }
+
+    async function acLoadRooms() {
+      const select = $("acRoom");
+      select.innerHTML = "";
+      if (ac.fixedRoom) {
+        select.innerHTML = `<option value="${store.roomId}">${escapeHtml(store.roomName)}</option>`;
+        ac.roomId = store.roomId;
         return;
       }
-      box.innerHTML = tempTokenDrafts.map((d, i) => `
-        <span class="badge" style="display:inline-flex;gap:6px;align-items:center;margin:0 4px 4px 0">
-          ${escapeHtml(d.name)} · ${escapeHtml(tempTokenTtlLabel(d.minutes))}
-          <button type="button" class="btn ghost small" data-remove-draft="${i}" title="${t("del")}">✕</button>
-        </span>`).join("");
-      box.querySelectorAll("[data-remove-draft]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          tempTokenDrafts.splice(Number(btn.dataset.removeDraft), 1);
-          renderTempTokenDrafts();
-        });
+      let rooms = [];
+      try {
+        const data = await api("/api/rooms");
+        rooms = (data.rooms || []).filter((room) => room.canManage && !room.archivedAt);
+      } catch (err) { acSetStatus(err.message); }
+      ac.rooms = rooms;
+      if (!rooms.length) {
+        select.innerHTML = `<option value="">${t("agentNoManageableRoom")}</option>`;
+        $("acNewRoom").checked = true;
+        acNewRoomChanged();
+        return;
+      }
+      select.innerHTML = rooms.map((room) =>
+        `<option value="${room.roomId}">${escapeHtml(room.roomName)}</option>`).join("");
+      ac.roomId = Number(rooms[0].roomId);
+    }
+
+    function acRoomChanged() {
+      ac.roomId = Number($("acRoom").value) || null;
+      acLoadModelFiles();
+      acLoadInvites();
+    }
+
+    function acNewRoomChanged() {
+      const create = $("acNewRoom").checked;
+      $("acRoom").disabled = create;
+      if (create) {
+        ac.modelFiles = [];
+        acRenderModelOptions();
+        acLoadInvites();
+      } else {
+        acRoomChanged();
+      }
+    }
+
+    async function acLoadModelFiles() {
+      ac.modelFiles = [];
+      const roomId = acTargetRoomId();
+      if (roomId) {
+        try {
+          const data = await api(`/api/rooms/${roomId}/files`);
+          ac.modelFiles = (data.files || []).filter((file) => file.kind === "model");
+        } catch { ac.modelFiles = []; }
+      }
+      acRenderModelOptions();
+    }
+
+    function acRenderModelOptions() {
+      const select = $("acAvatarFileId");
+      if (!select) return;
+      select.innerHTML = `<option value="">${t("tempTokenAvatarNone")}</option>` +
+        ac.modelFiles.map((file) =>
+          `<option value="${file.id}">${escapeHtml(file.name)}</option>`).join("");
+    }
+
+    function acLifetimeChanged() {
+      const long = acLifetimeValue() === "long";
+      $("acLifetimeHint").textContent = long
+        ? t("agentLifetimeLongHint") : t("agentLifetimeShortHint");
+      $("acShortModelRow").classList.toggle("hidden", long);
+      $("acLongModelRow").classList.toggle("hidden", !long);
+      avSetRow("acModelState", long ? avPendingStateText() : "");
+    }
+
+    function openAcAvatarPicker() {
+      openAvatarPicker("agent", {
+        currentUrl: avPending.builtinId ? BUILTIN_AVATAR_PREFIX + avPending.builtinId : avPending.url,
+        arkit: avPending.arkit,
+        humanoid: avPending.humanoid,
       });
     }
 
-    function addTempTokenDraft() {
-      const input = $("tempTokenName");
-      const name = input.value.trim();
-      if (!/^[\p{L}\p{N}_.\-]{2,32}$/u.test(name)) {
-        setTempTokenStatus(t("tempTokenNameBad"));
-        return;
-      }
-      if (tempTokenDrafts.some((d) => d.name.toLowerCase() === name.toLowerCase())) {
-        setTempTokenStatus(t("tempTokenDraftDup"));
-        return;
-      }
-      if (tempTokenDrafts.length >= 10) {
-        setTempTokenStatus(t("tempTokenTooMany"));
-        return;
-      }
-      tempTokenDrafts.push({ name, minutes: Number($("tempTokenTtl").value) || 1440 });
-      input.value = "";
-      setTempTokenStatus("");
-      renderTempTokenDrafts();
-      input.focus();
+    function onAcAvatarPick(event) {
+      const err = pickAvatarFile("acAvatarFile", (url) => {
+        ac.avatarAction = "set";
+        ac.avatarData = url;
+        const img = $("acAvatarImg");
+        img.src = url;
+        img.classList.remove("hidden");
+        $("acAvatarPh").classList.add("hidden");
+        $("acAvatarClear").classList.remove("hidden");
+        acSetStatus("");
+      });
+      if (err) acSetStatus(err);
     }
 
-    async function copyTokenText(text, statusKey = "copied") {
+    function clearAcAvatar() {
+      ac.avatarAction = "keep";
+      ac.avatarData = null;
+      $("acAvatarImg").classList.add("hidden");
+      $("acAvatarImg").removeAttribute("src");
+      $("acAvatarPh").classList.remove("hidden");
+      $("acAvatarClear").classList.add("hidden");
+    }
+
+    async function acCopy(text) {
       try {
         await navigator.clipboard.writeText(text);
       } catch {
@@ -5910,181 +6121,454 @@
         document.execCommand("copy");
         ta.remove();
       }
-      setTempTokenStatus(t(statusKey), true);
+      acSetStatus(t("copied"), true);
     }
 
-    function copyAgentPrompt(token) {
-      const prompt = tf("agentPromptTemplate", {
-        room: store.roomName,
-        url: location.origin + "/skill2.md",
-        token,
-      });
-      copyTokenText(prompt, "agentPromptCopied");
-    }
-
-    function showIssuedTempTokens(tokens, hint) {
-      const box = $("tempTokenIssued");
+    function acShowIssued(issued, hint) {
+      const box = $("acIssued");
       box.classList.remove("hidden");
-      box.innerHTML = `<p class="hint" style="white-space:normal;margin:0 0 6px">${escapeHtml(hint)}</p>` +
-        tokens.map((tk) => `
-          <div style="border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:6px">
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:baseline;margin-bottom:4px">
-              <strong>${escapeHtml(tk.name)}</strong>
-              <span class="hint">${t("tempTokenExpires")} ${escapeHtml(tk.expiresAt)} UTC</span>
-            </div>
-            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
-              <code style="user-select:all;word-break:break-all;flex:1;min-width:200px">${escapeHtml(tk.token)}</code>
-              <button type="button" class="btn ghost small" data-copy-token="${escapeHtml(tk.token)}">${t("copy")}</button>
-              <button type="button" class="btn small" data-copy-prompt="${escapeHtml(tk.token)}" title="${t("copyAgentPromptTitle")}">${t("copyAgentPrompt")}</button>
-            </div>
-          </div>`).join("");
-      box.querySelectorAll("[data-copy-token]").forEach((btn) => {
-        btn.addEventListener("click", () => copyTokenText(btn.dataset.copyToken));
+      const name = issued.name || issued.agentUsername || "";
+      const badge = issued.lifetime === "long"
+        ? t("agentLifetimeLongBadge") : t("agentLifetimeShortBadge");
+      box.innerHTML = `
+        <div style="border:1px solid var(--line);border-radius:8px;padding:8px">
+          <p class="hint" style="white-space:normal;margin:0 0 6px">${escapeHtml(hint || "")}</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:baseline;margin-bottom:4px">
+            <strong>${escapeHtml(name)}</strong>
+            <span class="badge">${badge}</span>
+            <span class="hint">${t("tempTokenExpires")} ${escapeHtml(issued.expiresAt || "")} UTC</span>
+            ${issued.keyReset ? `<span class="badge">${t("agentKeyResetBadge")}</span>` : ""}
+          </div>
+          <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-bottom:6px">
+            <code style="user-select:all;word-break:break-all;flex:1;min-width:200px">${escapeHtml(issued.token)}</code>
+            <button type="button" class="btn ghost small" data-ac-copy-token="${escapeHtml(issued.token)}">${t("copy")}</button>
+          </div>
+          <label for="acPromptText" data-i18n="agentPromptPreview">${t("agentPromptPreview")}</label>
+          <textarea id="acPromptText" rows="5" style="resize:vertical"></textarea>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
+            <button type="button" class="btn small" data-ac-copy-prompt="1">${t("copyAgentPrompt")}</button>
+          </div>
+          <p class="hint" style="white-space:normal;margin:6px 0 0">${t("tempTokenIssuedHint")}</p>
+        </div>`;
+      $("acPromptText").value = issued.prompt || "";
+      box.querySelector("[data-ac-copy-token]").addEventListener("click", (event) => {
+        acCopy(event.currentTarget.dataset.acCopyToken);
       });
-      box.querySelectorAll("[data-copy-prompt]").forEach((btn) => {
-        btn.addEventListener("click", () => copyAgentPrompt(btn.dataset.copyPrompt));
+      box.querySelector("[data-ac-copy-prompt]").addEventListener("click", () => {
+        acCopy($("acPromptText").value);
       });
     }
 
-    async function createTempTokens() {
-      if (!store.roomName || !store.canManage) return;
-      if (!tempTokenDrafts.length) {
-        addTempTokenDraft();
-        if (!tempTokenDrafts.length) return;
+    async function acCreate() {
+      const name = $("acName").value.trim();
+      if (!/^[\p{L}\p{N}_.\-]{2,32}$/u.test(name)) {
+        acSetStatus(t("tempTokenNameBad"));
+        return;
       }
-      const drafts = tempTokenDrafts.slice();
-      setTempTokenStatus(t("tempTokenCreating"));
+      const createRoom = !ac.fixedRoom && $("acNewRoom").checked;
+      const roomId = createRoom ? null : acTargetRoomId();
+      if (!createRoom && !roomId) {
+        acSetStatus(t("agentPickRoom"));
+        return;
+      }
+      const lifetime = acLifetimeValue();
+      const payload = {
+        name, lifetime, createRoom,
+        expiresInMinutes: Number($("acTtl").value) || 1440,
+      };
+      if (roomId) payload.roomId = roomId;
+      if (ac.avatarAction === "set" && ac.avatarData) payload.avatar = ac.avatarData;
+      if (lifetime === "short") {
+        const fileId = Number($("acAvatarFileId").value);
+        if (fileId) payload.avatarFileId = fileId;
+      } else if (avPending.builtinId) {
+        payload.model3dUrl = BUILTIN_AVATAR_PREFIX + avPending.builtinId;
+        payload.model3dArkit = avPending.arkit;
+        payload.model3dHumanoid = avPending.humanoid;
+      } else if (avPending.url) {
+        payload.model3dUrl = avPending.url;
+        payload.model3dArkit = avPending.arkit;
+        payload.model3dHumanoid = avPending.humanoid;
+      }
+      $("acCreateBtn").disabled = true;
+      acSetStatus(t("tempTokenCreating"));
       try {
-        const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/agent-tokens`, {
-          method: "POST",
-          body: JSON.stringify({
-            tokens: drafts.map((d) => ({ name: d.name, expiresInMinutes: d.minutes })),
-          }),
+        const issued = await api("/api/agent-invites", {
+          method: "POST", body: JSON.stringify(payload),
         });
-        tempTokenDrafts = [];
-        renderTempTokenDrafts();
-        showIssuedTempTokens(data.tokens, t("tempTokenIssuedHint"));
-        setTempTokenStatus(tf("tempTokenCreated", { n: data.tokens.length }), true);
-        await loadTempTokens();
-      } catch (err) { setTempTokenStatus(err.message); }
+        acShowIssued(issued, tf("agentCreatedToast", { name }));
+        acSetStatus(tf("agentCreatedToast", { name }), true);
+        $("acName").value = "";
+        avResetPending(null);
+        clearAcAvatar();
+        avSetRow("acModelState", avStateText(""));
+        if (issued.createdRoom && ac.fixedRoom === false) {
+          if ($("agents").open) $("agents").close();
+          await refreshRooms().catch(() => {});
+        } else {
+          await acLoadModelFiles();
+        }
+        await acLoadInvites();
+        await refreshAgents().catch(() => {});
+      } catch (err) {
+        acSetStatus(err.message);
+      } finally {
+        $("acCreateBtn").disabled = false;
+      }
     }
 
-    function tempTokenStatusLabel(status) {
+    function agentInviteStatusLabel(status) {
       return {
         active: t("tempTokenStatusActive"),
+        pending: t("agentInvitePending"),
+        registered: t("agentInviteRegistered"),
         expired: t("tempTokenStatusExpired"),
-        revoked: t("tempTokenStatusRevoked"),
         refreshed: t("tempTokenStatusRefreshed"),
+        revoked: t("tempTokenStatusRevoked"),
       }[status] || status;
     }
 
-    function renderTempTokens(data) {
-      const box = $("tempTokensBox");
-      if (!data.tokens.length) {
-        box.innerHTML = `<span class="hint">${t("tempTokenEmpty")}</span>`;
+    async function acLoadInvites() {
+      const box = $("acIssuedList");
+      const roomId = acTargetRoomId();
+      if (!roomId) {
+        box.innerHTML = `<span class="hint">${t("agentInvitesPickRoom")}</span>`;
         return;
       }
-      box.innerHTML = `
-        <p class="hint" style="white-space:normal;margin:0 0 6px">${tf("tempTokenCount", { n: data.activeCount, max: data.maxActive })}</p>
-        ${data.tokens.map((row) => `
-          <div style="border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:6px">
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:baseline;justify-content:space-between">
-              <div><strong>${escapeHtml(row.name)}</strong> <span class="badge">${escapeHtml(tempTokenStatusLabel(row.status))}</span>${row.inUse ? ` <span class="badge">${t("tempTokenInUse")}</span>` : ""}</div>
-              <span class="hint">…${escapeHtml(row.tokenHint)}</span>
-            </div>
-            <div class="hint" style="white-space:normal;margin-top:4px">
-              ${t("tempTokenExpires")} ${escapeHtml(row.expiresAt)} UTC ·
-              ${row.lastUsedAt ? `${t("tempTokenLastUsed")} ${escapeHtml(row.lastUsedAt)} UTC` : t("neverUsed")}
-            </div>
-            <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px">
-              <span class="hint">${t("tempTokenAvatar")}</span>
-              ${tempAvatarFiles.length
-                ? `<select data-avatar-token="${row.id}" style="flex:1;min-width:140px">
-                     <option value="">${t("tempTokenAvatarNone")}</option>
-                     ${tempAvatarFiles.map((f) => `<option value="${f.id}"${Number(f.id) === Number(row.avatarFileId) ? " selected" : ""}>${escapeHtml(f.name)}</option>`).join("")}
-                   </select>`
-                : `<span class="hint">${t("tempTokenAvatarNoFiles")}</span>`}
-            </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
-              <button class="btn ghost small" data-rename-token="${row.id}" data-name="${escapeHtml(row.name)}">${t("tempTokenRename")}</button>
-              ${row.canRefresh ? `<button class="btn ghost small" data-refresh-token="${row.id}">${t("tempTokenRefresh")}</button>` : ""}
-              ${row.status === "revoked" ? "" : `<button class="btn ghost small" data-revoke-token="${row.id}">${t("del")}</button>`}
-            </div>
-          </div>`).join("")}`;
-      box.querySelectorAll("[data-refresh-token]").forEach((btn) => {
-        btn.addEventListener("click", () => refreshTempToken(Number(btn.dataset.refreshToken)));
-      });
-      box.querySelectorAll("[data-rename-token]").forEach((btn) => {
-        btn.addEventListener("click", () => renameTempToken(Number(btn.dataset.renameToken), btn.dataset.name));
-      });
-      box.querySelectorAll("[data-revoke-token]").forEach((btn) => {
-        btn.addEventListener("click", () => revokeTempToken(Number(btn.dataset.revokeToken)));
-      });
-      box.querySelectorAll("[data-avatar-token]").forEach((sel) => {
-        sel.addEventListener("change", () => setTempTokenAvatar(Number(sel.dataset.avatarToken), sel.value));
-      });
-    }
-
-    async function setTempTokenAvatar(tokenId, fileId) {
       try {
-        await api(`/api/rooms/${encodeURIComponent(store.roomName)}/agent-tokens/${tokenId}/avatar`, {
-          method: "PUT",
-          body: JSON.stringify({ fileId: fileId ? Number(fileId) : null }),
-        });
-        setTempTokenStatus(t("tempTokenAvatarSaved"), true);
-        await loadTempTokens();
-      } catch (err) { setTempTokenStatus(err.message); }
-    }
-
-    async function loadTempTokens() {
-      const box = $("tempTokensBox");
-      if (!store.canManage) { box.textContent = t("membersReadOnly"); return; }
-      try {
-        const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/agent-tokens`);
-        renderTempTokens(data);
+        const data = await api(`/api/rooms/${roomId}/agent-invites`);
+        acRenderInvites(data, roomId);
       } catch (err) { box.textContent = err.message; }
     }
 
-    async function renameTempToken(tokenId, currentName) {
+    function acRenderInvites(data, roomId) {
+      const box = $("acIssuedList");
+      if (!data.tokens.length) {
+        box.innerHTML = `<span class="hint">${t("agentInvitesEmpty")}</span>`;
+        return;
+      }
+      box.innerHTML = `
+        <p class="hint" style="white-space:normal;margin:0 0 6px">${tf("agentInviteCount", { n: data.activeCount, max: data.maxActive })}</p>
+        ${data.tokens.map((row) => {
+          const long = row.lifetime === "long";
+          const actions = [];
+          if (long) {
+            if (row.canReinvite) {
+              actions.push(`<button class="btn ghost small" data-ac-reinvite="${escapeHtml(row.agentUsername)}" data-reset="${row.keyRegistered ? "1" : "0"}">${row.keyRegistered ? t("agentResetKeyReinvite") : t("agentReinvite")}</button>`);
+            }
+          } else {
+            if (row.canRefresh) actions.push(`<button class="btn ghost small" data-ac-refresh="${row.id}">${t("tempTokenRefresh")}</button>`);
+            actions.push(`<button class="btn ghost small" data-ac-rename="${row.id}" data-name="${escapeHtml(row.agentUsername)}">${t("tempTokenRename")}</button>`);
+            if (row.status !== "revoked") actions.push(`<button class="btn ghost small" data-ac-revoke="${row.id}">${t("del")}</button>`);
+          }
+          actions.push(`<button class="btn ghost small" data-ac-mem="${escapeHtml(row.agentUsername)}">${t("agentMemoryOpen")}</button>`);
+          return `<div style="border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:6px">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:baseline;justify-content:space-between">
+              <div>
+                <strong>${escapeHtml(row.agentUsername)}</strong>
+                <span class="badge">${long ? t("agentLifetimeLongBadge") : t("agentLifetimeShortBadge")}</span>
+                <span class="badge">${escapeHtml(agentInviteStatusLabel(row.status))}</span>
+                ${row.inUse ? `<span class="badge">${t("tempTokenInUse")}</span>` : ""}
+              </div>
+              <span class="hint">…${escapeHtml(row.tokenHint || "")}</span>
+            </div>
+            <div class="hint" style="white-space:normal;margin-top:4px">
+              ${row.usedAt ? `${t("agentInviteUsedAt")} ${escapeHtml(row.usedAt)} UTC · ` : ""}
+              ${t("tempTokenExpires")} ${escapeHtml(row.expiresAt || "")} UTC
+              ${row.lastUsedAt ? ` · ${t("tempTokenLastUsed")} ${escapeHtml(row.lastUsedAt)} UTC` : ""}
+            </div>
+            ${long ? "" : `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px">
+              <span class="hint">${t("tempTokenAvatar")}</span>
+              ${ac.modelFiles.length
+                ? `<select data-ac-avatar="${row.id}" style="flex:1;min-width:140px">
+                     <option value="">${t("tempTokenAvatarNone")}</option>
+                     ${ac.modelFiles.map((file) => `<option value="${file.id}"${Number(file.id) === Number(row.avatarFileId) ? " selected" : ""}>${escapeHtml(file.name)}</option>`).join("")}
+                   </select>`
+                : `<span class="hint">${t("tempTokenAvatarNoFiles")}</span>`}
+            </div>`}
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${actions.join("")}</div>
+          </div>`;
+        }).join("")}`;
+      box.querySelectorAll("[data-ac-refresh]").forEach((btn) => {
+        btn.addEventListener("click", () => acRefreshInvite(Number(btn.dataset.acRefresh), roomId));
+      });
+      box.querySelectorAll("[data-ac-rename]").forEach((btn) => {
+        btn.addEventListener("click", () => acRenameInvite(Number(btn.dataset.acRename), btn.dataset.name, roomId));
+      });
+      box.querySelectorAll("[data-ac-revoke]").forEach((btn) => {
+        btn.addEventListener("click", () => acRevokeInvite(Number(btn.dataset.acRevoke), roomId));
+      });
+      box.querySelectorAll("[data-ac-reinvite]").forEach((btn) => {
+        btn.addEventListener("click", () => acReinviteAgent(btn.dataset.acReinvite, btn.dataset.reset === "1", roomId));
+      });
+      box.querySelectorAll("[data-ac-mem]").forEach((btn) => {
+        btn.addEventListener("click", () => openAgentMemory(btn.dataset.acMem));
+      });
+      box.querySelectorAll("[data-ac-avatar]").forEach((select) => {
+        select.addEventListener("change", () => acSetInviteAvatar(Number(select.dataset.acAvatar), select.value, roomId));
+      });
+    }
+
+    async function acRefreshInvite(tokenId, roomId) {
+      acSetStatus(t("tempTokenRefreshing"));
+      try {
+        const issued = await api(`/api/rooms/${roomId}/agent-invites/${tokenId}/refresh`, {
+          method: "POST", body: JSON.stringify({}),
+        });
+        acShowIssued(issued, t("tempTokenRefreshedHint"));
+        acSetStatus(t("tempTokenRefreshed"), true);
+        await acLoadInvites();
+      } catch (err) { acSetStatus(err.message); }
+    }
+
+    async function acRenameInvite(tokenId, currentName, roomId) {
       const input = prompt(t("tempTokenRenamePrompt"), currentName);
       if (input === null) return;
       const name = input.trim();
       if (!name || name === currentName) return;
       if (name.length < 2 || name.length > 32) {
-        setTempTokenStatus(t("tempTokenNameBad"));
+        acSetStatus(t("tempTokenNameBad"));
         return;
       }
       try {
-        await api(
-          `/api/rooms/${encodeURIComponent(store.roomName)}/agent-tokens/${tokenId}`,
-          { method: "PATCH", body: JSON.stringify({ name }) },
-        );
-        setTempTokenStatus(t("tempTokenRenamed"), true);
-        await loadTempTokens();
-      } catch (err) { setTempTokenStatus(err.message); }
+        await api(`/api/rooms/${roomId}/agent-invites/${tokenId}`, {
+          method: "PATCH", body: JSON.stringify({ name }),
+        });
+        acSetStatus(t("tempTokenRenamed"), true);
+        await acLoadInvites();
+      } catch (err) { acSetStatus(err.message); }
     }
 
-    async function refreshTempToken(tokenId) {
-      setTempTokenStatus(t("tempTokenRefreshing"));      try {
-        const data = await api(
-          `/api/rooms/${encodeURIComponent(store.roomName)}/agent-tokens/${tokenId}/refresh`,
-          { method: "POST", body: JSON.stringify({}) },
-        );
-        showIssuedTempTokens([data], t("tempTokenRefreshedHint"));
-        setTempTokenStatus(t("tempTokenRefreshed"), true);
-        await loadTempTokens();
-      } catch (err) { setTempTokenStatus(err.message); }
-    }
-
-    async function revokeTempToken(tokenId) {
+    async function acRevokeInvite(tokenId, roomId) {
       if (!confirm(t("tempTokenDeleteConfirm"))) return;
       try {
-        await api(`/api/rooms/${encodeURIComponent(store.roomName)}/agent-tokens/${tokenId}`, {
-          method: "DELETE",
+        await api(`/api/rooms/${roomId}/agent-invites/${tokenId}`, { method: "DELETE" });
+        acSetStatus(t("tempTokenRevoked"), true);
+        await acLoadInvites();
+      } catch (err) { acSetStatus(err.message); }
+    }
+
+    async function acSetInviteAvatar(tokenId, fileId, roomId) {
+      try {
+        await api(`/api/rooms/${roomId}/agent-invites/${tokenId}/avatar`, {
+          method: "PUT",
+          body: JSON.stringify({ fileId: fileId ? Number(fileId) : null }),
         });
-        setTempTokenStatus(t("tempTokenRevoked"), true);
-        await loadTempTokens();
-      } catch (err) { setTempTokenStatus(err.message); }
+        acSetStatus(t("tempTokenAvatarSaved"), true);
+        await acLoadInvites();
+      } catch (err) { acSetStatus(err.message); }
+    }
+
+    async function acReinviteAgent(username, resetKey, roomId) {
+      if (resetKey && !confirm(tf("agentReinviteConfirm", { name: username }))) return;
+      const createRoom = !ac.fixedRoom && $("acNewRoom").checked;
+      const payload = {
+        agentUsername: username, lifetime: "long", resetKey, createRoom,
+        expiresInMinutes: Number($("acTtl").value) || 1440,
+      };
+      if (!createRoom) {
+        if (!roomId) { acSetStatus(t("agentReinviteNeedRoom")); return; }
+        payload.roomId = roomId;
+      }
+      try {
+        const issued = await api("/api/agent-invites", {
+          method: "POST", body: JSON.stringify(payload),
+        });
+        acShowIssued(issued, tf("agentReinvitedToast", { name: username }));
+        acSetStatus(tf("agentReinvitedToast", { name: username }), true);
+        if (issued.createdRoom) await refreshRooms().catch(() => {});
+        await acLoadInvites();
+        await refreshAgents().catch(() => {});
+      } catch (err) { acSetStatus(err.message); }
+    }
+
+    /* ---------- 记忆区 ---------- */
+
+    function fmtBytes(n) {
+      const value = Number(n) || 0;
+      if (value < 1024) return value + " B";
+      if (value < 1024 * 1024) return (value / 1024).toFixed(1) + " KB";
+      return (value / (1024 * 1024)).toFixed(1) + " MB";
+    }
+
+    function memEncodePath(path) {
+      return String(path).split("/").map(encodeURIComponent).join("/");
+    }
+
+    function memSetStatus(text, ok = false) {
+      const el = $("memStatus");
+      el.textContent = text || "";
+      el.classList.toggle("ok", !!text && ok);
+    }
+
+    async function openAgentMemory(username) {
+      memUi.username = username;
+      memUi.files = [];
+      memUi.editing = null;
+      memUi.revision = null;
+      $("memAgentName").textContent = username;
+      $("memPath").value = "";
+      $("memContent").value = "";
+      memSetStatus("");
+      if (!$("agentMemoryDlg").open) $("agentMemoryDlg").showModal();
+      await refreshAgentMemory();
+    }
+
+    function memUrl(path) {
+      return `/api/agents/${encodeURIComponent(memUi.username)}/memory/files/${memEncodePath(path)}`;
+    }
+
+    async function refreshAgentMemory() {
+      const box = $("memFileList");
+      try {
+        const data = await api(`/api/agents/${encodeURIComponent(memUi.username)}/memory`);
+        memUi.files = data.files || [];
+        $("memUsage").textContent = tf("agentMemoryUsageFmt", {
+          used: fmtBytes(data.usedBytes),
+          max: fmtBytes(data.maxBytes),
+          n: data.fileCount,
+        });
+        renderAgentMemoryFiles();
+      } catch (err) { box.textContent = err.message; }
+    }
+
+    function renderAgentMemoryFiles() {
+      const box = $("memFileList");
+      if (!memUi.files.length) {
+        box.innerHTML = `<span class="hint">${t("agentMemoryEmpty")}</span>`;
+        return;
+      }
+      box.innerHTML = memUi.files.map((file) => `
+        <div class="agent-row" role="listitem">
+          <span class="who-cell" style="min-width:0;flex:1">
+            <span style="word-break:break-all">${escapeHtml(file.path)}</span>
+            <span class="hint">${fmtBytes(file.size)} · ${file.kind === "text" ? "text" : "binary"} · ${escapeHtml(file.updatedAt)} UTC</span>
+          </span>
+          <span class="ops" style="gap:4px;flex-wrap:wrap">
+            ${file.kind === "text" ? `<button class="btn ghost small" data-mem-view="${escapeHtml(file.path)}">${t("agentMemoryView")}</button>` : ""}
+            <button class="btn ghost small" data-mem-download="${escapeHtml(file.path)}">${t("agentMemoryDownload")}</button>
+            <button class="btn ghost small" data-mem-del="${escapeHtml(file.path)}" data-rev="${file.revision}">${t("del")}</button>
+          </span>
+        </div>`).join("");
+      box.querySelectorAll("[data-mem-view]").forEach((btn) => {
+        btn.addEventListener("click", () => memViewFile(btn.dataset.memView));
+      });
+      box.querySelectorAll("[data-mem-download]").forEach((btn) => {
+        btn.addEventListener("click", () => memDownloadFile(btn.dataset.memDownload));
+      });
+      box.querySelectorAll("[data-mem-del]").forEach((btn) => {
+        btn.addEventListener("click", () => memDeleteFile(btn.dataset.memDel, Number(btn.dataset.rev)));
+      });
+    }
+
+    async function memFetch(path) {
+      const res = await fetch(memUrl(path), {
+        headers: store.token ? { Authorization: "Bearer " + store.token } : {},
+      });
+      if (!res.ok) throw new Error(t("imageLoadFail"));
+      return res;
+    }
+
+    async function memViewFile(path) {
+      try {
+        const res = await memFetch(path);
+        const text = await res.text();
+        $("memPath").value = path;
+        $("memContent").value = text;
+        const file = memUi.files.find((item) => item.path === path);
+        memUi.editing = path;
+        memUi.revision = file ? file.revision : null;
+        memSetStatus(t("agentMemoryLoaded"), true);
+      } catch (err) { memSetStatus(err.message); }
+    }
+
+    async function memDownloadFile(path) {
+      try {
+        const res = await memFetch(path);
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = path.split("/").pop() || "memory.bin";
+        document.body.appendChild(anchor);
+        anchor.click();
+        anchor.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (err) { memSetStatus(err.message); }
+    }
+
+    async function memDeleteFile(path, revision) {
+      if (!confirm(tf("agentMemoryDeleteConfirm", { path }))) return;
+      try {
+        const query = revision ? `?baseRevision=${revision}` : "";
+        await api(`${memUrl(path)}${query}`, { method: "DELETE" });
+        if (memUi.editing === path) {
+          memUi.editing = null;
+          memUi.revision = null;
+          $("memPath").value = "";
+          $("memContent").value = "";
+        }
+        memSetStatus(t("agentMemoryDeleted"), true);
+        await refreshAgentMemory();
+      } catch (err) { memSetStatus(err.message); }
+    }
+
+    async function memSaveText() {
+      const path = $("memPath").value.trim();
+      if (!path) { memSetStatus(t("agentMemoryNeedPath")); return; }
+      const body = { content: $("memContent").value };
+      const existing = memUi.files.find((item) => item.path === path);
+      if (existing) body.baseRevision = existing.revision;
+      try {
+        await api(memUrl(path), { method: "PUT", body: JSON.stringify(body) });
+        memUi.editing = path;
+        memUi.revision = null;
+        memSetStatus(t("agentMemorySaved"), true);
+        await refreshAgentMemory();
+      } catch (err) { memSetStatus(err.message); }
+    }
+
+    async function memUpload(event) {
+      const input = $("memUploadFile");
+      const file = input.files[0];
+      input.value = "";
+      if (!file) return;
+      const path = $("memPath").value.trim() || file.name;
+      const form = new FormData();
+      form.append("file", file, file.name);
+      try {
+        await api(memUrl(path), { method: "PUT", body: form });
+        $("memPath").value = path;
+        memSetStatus(t("agentMemoryUploaded"), true);
+        await refreshAgentMemory();
+      } catch (err) { memSetStatus(err.message); }
+    }
+
+    function aeOpenMemory() {
+      if (ae.username) openAgentMemory(ae.username);
+    }
+
+    async function reinviteAgentByName(username) {
+      const target = agentsCache.find((agent) => agent.username === username);
+      if (!target) return;
+      const reset = !!target.keyRegistered;
+      if (reset && !confirm(tf("agentReinviteConfirm", { name: target.username }))) return;
+      const invite = target.invite || {};
+      const roomId = invite.roomId || store.roomId || null;
+      if (!roomId) { voiceToast(t("agentReinviteNeedRoom")); return; }
+      if ($("agentEdit").open) $("agentEdit").close();
+      await openAgentCreate({});
+      const option = Array.from($("acRoom").options).find(
+        (opt) => Number(opt.value) === Number(roomId));
+      if (option) {
+        $("acRoom").value = option.value;
+        ac.roomId = Number(roomId);
+      }
+      await acReinviteAgent(target.username, reset, roomId);
+    }
+
+    function aeReinvite() {
+      if (ae.username) reinviteAgentByName(ae.username);
     }
 
     async function addWhisperRule() {
@@ -6201,6 +6685,17 @@
       $("memberAvatarBox").textContent = t("loading");
       $("memberAvatarsDialog").showModal();
       loadMemberAvatars();
+    }
+
+    async function loadRoomModelFiles() {
+      if (!store.roomName) return [];
+      try {
+        const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/files`);
+        tempAvatarFiles = (data.files || []).filter((file) => file.kind === "model");
+      } catch {
+        tempAvatarFiles = [];
+      }
+      return tempAvatarFiles;
     }
 
     async function loadMemberAvatars() {
@@ -7766,19 +8261,36 @@
       agentsCache = data.agents;
       const box = $("agentList");
       if (!data.agents.length) { box.innerHTML = '<div class="hint">' + t("noAgents") + "</div>"; return; }
-      box.innerHTML = data.agents.map((a) => `
+      box.innerHTML = data.agents.map((a) => {
+        const badges = [
+          `<span class="badge ${a.status === "active" ? "" : "off"}">${a.status === "active" ? t("agentActive") : t("agentDisabled")}</span>`,
+        ];
+        if (a.pending) badges.push(`<span class="badge">${t("agentPendingBadge")}</span>`);
+        const usage = a.memory
+          ? `<span class="hint">${tf("agentMemoryBadge", { v: fmtBytes(a.memory.usedBytes) })}</span>`
+          : "";
+        return `
         <div class="agent-row" role="listitem" data-name="${escapeHtml(a.username)}">
           <span class="who-cell">
             <img class="avatar" data-src="${escapeHtml(a.avatarUrl || "")}" alt="" />
-            <span>${escapeHtml(a.username)} <span class="badge ${a.status === "active" ? "" : "off"}">${a.status === "active" ? t("agentActive") : t("agentDisabled")}</span></span>
+            <span>${escapeHtml(a.username)} ${badges.join(" ")} ${usage}</span>
           </span>
           <span class="ops">
+            ${a.pending ? `<button class="btn ghost small" data-reinvite="${escapeHtml(a.username)}">${t("agentReinvite")}</button>` : ""}
+            <button class="btn ghost small" data-memory="${escapeHtml(a.username)}">${t("agentMemoryOpen")}</button>
             <button class="btn ghost small" data-edit="${escapeHtml(a.username)}">${t("edit")}</button>
           </span>
         </div>
-      `).join("");
+      `;
+      }).join("");
       box.querySelectorAll("[data-edit]").forEach((btn) => {
         btn.addEventListener("click", () => openAgentEditor(btn.dataset.edit));
+      });
+      box.querySelectorAll("[data-memory]").forEach((btn) => {
+        btn.addEventListener("click", () => openAgentMemory(btn.dataset.memory));
+      });
+      box.querySelectorAll("[data-reinvite]").forEach((btn) => {
+        btn.addEventListener("click", () => reinviteAgentByName(btn.dataset.reinvite));
       });
       hydrateImages(box);
     }
@@ -7791,9 +8303,9 @@
 
     async function openAgentEditor(username) {
       const target = username ? agentsCache.find((a) => a.username === username) : null;
-      if (username && !target) return;
-      ae.mode = target ? "edit" : "create";
-      ae.username = target ? target.username : "";
+      if (!target) { openAgentCreate({}); return; }
+      ae.mode = "edit";
+      ae.username = target.username;
       ae.avatarAction = "keep";
       ae.avatarData = null;
       ae.loaded = {
@@ -7809,17 +8321,21 @@
         arkit: ae.loaded.arkit,
         humanoid: ae.loaded.humanoid,
       });
-      $("agentEditTitle").textContent = target ? t("agentEditTitle") : t("createAgent");
-      $("aeSave").textContent = target ? t("save") : t("create");
-      $("aeName").value = target ? target.username : "";
+      $("agentEditTitle").textContent = t("agentEditTitle");
+      $("aeSave").textContent = t("save");
+      $("aeName").value = target.username;
       $("aeKey").value = "";
-      $("aeKeyHint").textContent = target ? t("agentKeyKeep") : t("agentKeyRequired");
-      avSetRow("aeModelState", target ? avStateText(target.model3dUrl || "") : "");
-      $("aeToggleBtn").classList.toggle("hidden", !target);
-      $("aeToggleBtn").textContent = target && target.status === "active" ? t("disable") : t("enable");
-      $("aeCreateRoomWrap").classList.toggle("hidden", !!target);
+      $("aeKeyHint").textContent = t("agentKeyKeep");
+      avSetRow("aeModelState", avStateText(target.model3dUrl || ""));
+      $("aeToggleBtn").classList.remove("hidden");
+      $("aeToggleBtn").textContent = target.status === "active" ? t("disable") : t("enable");
+      $("aeCreateRoomWrap").classList.add("hidden");
       $("aeCreateRoom").checked = false;
-      $("aeDeleteBtn").classList.toggle("hidden", !target);
+      $("aeDeleteBtn").classList.remove("hidden");
+      $("aeMemoryBtn").classList.remove("hidden");
+      const canReinvite = target.lifetime === "long";
+      $("aeReinviteBtn").classList.toggle("hidden", !canReinvite);
+      $("aeReinviteBtn").textContent = target.keyRegistered ? t("agentResetKeyReinvite") : t("agentReinvite");
       setAeStatus("");
       await renderAeAvatar();
       $("agentEdit").showModal();
