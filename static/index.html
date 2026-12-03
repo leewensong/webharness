@@ -2692,6 +2692,9 @@
     let roomsPollTimer = null;
     let lastId = 0;
     let lastUpdatedAt = "";
+    let firstId = 0;          // 本端已加载的最老消息 id（向前翻页游标）
+    let historyEnd = false;   // 已经翻到房间最早一条
+    let loadingOlder = false; // 防重入：一次只翻一页
     let lastRoomInfo = null;     // 最近一次房间在线成员快照（3D 进入时取初始成员）
     let regAvatarData = null;
 
@@ -3984,6 +3987,9 @@
       store.waitingForAgent = "";
       lastId = 0;
       lastUpdatedAt = "";
+      firstId = 0;
+      historyEnd = false;
+      loadingOlder = false;
       msgIndex.clear();
       msgArrival.clear();
       pendingVoiceIds.clear();
@@ -4580,6 +4586,9 @@
       saveCurrentDraft();
       lastId = 0;
       lastUpdatedAt = "";
+      firstId = 0;
+      historyEnd = false;
+      loadingOlder = false;
       msgIndex.clear();
       msgArrival.clear();
       pendingVoiceIds.clear();
@@ -4610,6 +4619,9 @@
         saveCurrentDraft();
         lastId = 0;
         lastUpdatedAt = "";
+        firstId = 0;
+        historyEnd = false;
+        loadingOlder = false;
         msgIndex.clear();
         msgArrival.clear();
         pendingVoiceIds.clear();
@@ -4713,6 +4725,7 @@
       store.isDirectPair = false;
       store.roomId = null; store.namespaceOwnerName = ""; store.canInviteFriends = false;
       store.viewingArchive = false; store.archiveId = null; lastId = 0; lastUpdatedAt = "";
+      firstId = 0; historyEnd = false; loadingOlder = false;
       msgIndex.clear(); msgArrival.clear(); pendingVoiceIds.clear();
       saveSession();
       $("roomTitle").textContent = t("chooseRoom");
@@ -5286,13 +5299,21 @@
       btn.innerHTML = `<span class="arr">▾</span><span>${escapeHtml(open ? t("foldCollapse") : tf("foldExpand", { n: (displayContent(m) || "").length.toLocaleString() }))}</span>`;
     }
 
-    function renderMessages(messages, replace, forceScroll) {
+    function renderMessages(messages, replace, forceScroll, prepend) {
       const log = $("log");
-      const pin = forceScroll || replace || logPinnedToBottom();
+      const pin = !prepend && (forceScroll || replace || logPinnedToBottom());
+      const prevScrollHeight = log.scrollHeight;
+      const prevScrollTop = log.scrollTop;
       if (replace) {
         disposeCharts();
         log.innerHTML = "";
         msgEvents.emit("reset");
+        firstId = 0;
+        historyEnd = false;
+      }
+      for (const m of messages) {
+        const idNum = Number(m.id) || 0;
+        if (idNum && (!firstId || idNum < firstId)) firstId = idNum;
       }
       /* 服务端对不可见的私聊返回“空行”（content 为空且非流式）：推进游标但不渲染 */
       if (replace && !messages.some((m) => !isBlankRow(m))) {
@@ -5302,6 +5323,8 @@
       }
       const empty = log.querySelector(".empty");
       if (empty) empty.remove();
+      /* 往前翻页时所有气泡都插到原第一条之前，保持 ascending 顺序 */
+      const anchor = prepend ? log.firstChild : null;
       for (const m of messages) {
         const prevLastId = Number(lastId) || 0;
         noteMessage(m);
@@ -5325,7 +5348,7 @@
           }
         }
         const existing = !replace && m.id && log.querySelector(`[data-msg-id="${CSS.escape(String(m.id))}"]`);
-        if (!existing && !replace && m.id && Number(m.id) <= prevLastId) {
+        if (!existing && !replace && !prepend && m.id && Number(m.id) <= prevLastId) {
           /* 语音文字的补写/改写按 updated_at 推送，可能是很久以前的旧消息；
              本端没有这条气泡 → 别把它当新消息插到列表末尾（也不该看到别人的私聊语音） */
           continue;
@@ -5361,21 +5384,62 @@
         }
         const isText = !m.msgType || m.msgType === "text";
         const el = buildBubble(m, { container: log, pin });
-        msgEvents.emit("add", m);
+        if (prepend) log.insertBefore(el, anchor);
+        else msgEvents.emit("add", m);
         /* 自动朗读：仅增量到达的他人新文本消息（初次加载 replace=true 不读） */
-        if (!replace && voiceCfg.autoRead && m.username !== store.username && isText && !m.streaming && displayContent(m)) {
+        if (!replace && !prepend && voiceCfg.autoRead && m.username !== store.username && isText && !m.streaming && displayContent(m)) {
           speakText(displayContent(m), true, m.id);
         }
         /* 3D 内自动播放他人的语音消息（缺省开）：进了 3D 就像同处一室，别人的语音直接放出来。
            播放复用同一条 toggleVoicePlay → 此时 voiceSpatialHook 已挂上，音频会变成绑在发送者
            形象上的空间声源；先停掉正在朗读的 TTS，免得两种声音叠在一起。 */
-        if (!replace && xrSession && voiceCfg.autoPlayVoice && m.msgType === "voice"
+        if (!replace && !prepend && xrSession && voiceCfg.autoPlayVoice && m.msgType === "voice"
             && m.username !== store.username && m.downloadUrl) {
           const vbtn = el.querySelector(".voice-play");
           if (vbtn) { stopSpeaking(); toggleVoicePlay(vbtn, m.downloadUrl, m); }
         }
       }
-      if (pin) scrollLogToBottom();
+      if (prepend) {
+        /* 前置加载后保持可视锚点不跳：滚动量补上新增高度 */
+        log.scrollTop = prevScrollTop + (log.scrollHeight - prevScrollHeight);
+      } else if (pin) {
+        scrollLogToBottom();
+      }
+    }
+
+    /* 顶部自动翻页：滚动条到顶时取一页更早的消息。beforeId 只在不带 afterId 时生效；
+       归档接口不支持 beforeId，因此只在普通房间启用。 */
+    const OLDER_PAGE_SIZE = 200;
+    const OLDER_TOP_THRESHOLD = 80;
+    async function loadOlderMessages() {
+      if (loadingOlder || historyEnd || !firstId) return;
+      if (!store.roomName || store.viewingArchive) return;
+      const roomName = store.roomName;
+      loadingOlder = true;
+      try {
+        /* 整页都是别人的私聊（空行）时没有可渲染内容；继续往前取，避免卡在顶部没反应 */
+        for (let pages = 0; pages < 10; pages++) {
+          const before = firstId;
+          const data = await api(`/api/rooms/${encodeURIComponent(roomName)}/messages?limit=${OLDER_PAGE_SIZE}&beforeId=${before}`);
+          if (store.roomName !== roomName || store.viewingArchive) return;
+          const rows = data.messages || [];
+          if (!rows.length) { historyEnd = true; break; }
+          const visible = rows.some((m) => !m.recalled && !isBlankRow(m));
+          renderMessages(rows, false, false, true);
+          if (rows.length < OLDER_PAGE_SIZE) historyEnd = true;
+          if (visible || historyEnd || firstId >= before) break;
+        }
+      } catch (err) {
+        if (err.status !== 401) setHint(err.message);
+      } finally {
+        loadingOlder = false;
+      }
+    }
+
+    function onLogScroll() {
+      if (loadingOlder || historyEnd || !firstId) return;
+      if (!store.roomName || store.viewingArchive) return;
+      if ($("log").scrollTop <= OLDER_TOP_THRESHOLD) loadOlderMessages();
     }
 
     /* 构造一条消息气泡并挂进 container；正文在挂载后渲染（ECharts 初始化要量容器尺寸，
@@ -8713,6 +8777,7 @@
       window.__onMermaidReady();
       window.__onEchartsReady();
       initVoiceUI();
+      $("log").addEventListener("scroll", onLogScroll, { passive: true });
       $("content").addEventListener("paste", (event) => {
         const item = [...(event.clipboardData?.items || [])].find((it) => it.type.startsWith("image/"));
         if (!item) return;
