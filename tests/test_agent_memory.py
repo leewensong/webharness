@@ -320,5 +320,55 @@ class AgentMemoryTests(unittest.TestCase):
         self.assertEqual(append.status_code, 400, append.text)
 
 
+    def test_updated_by_and_owner_usage(self):
+        summary = self.client.get("/api/agent-memory", headers=self.agent).json()
+        seed = next(item for item in summary["files"] if item["path"] == "MEMORY.md")
+        self.assertEqual(seed["updatedBy"], "system")
+        self.assertEqual(summary["ownerUsedBytes"], summary["usedBytes"])
+        self.assertEqual(
+            summary["ownerMaxBytes"], main.config.agent_memory_owner_max_bytes()
+        )
+
+        self.assertEqual(self.put_json("notes/a.md", "agent").status_code, 200)
+        owner_write = self.put_json(
+            "owner-note.md", "主人写", headers=self.alice, owner=self.agent_name
+        )
+        self.assertEqual(owner_write.status_code, 200, owner_write.text)
+        overwrite = self.put_json(
+            "notes/a.md", "主人改", headers=self.alice, owner=self.agent_name
+        )
+        self.assertEqual(overwrite.status_code, 200, overwrite.text)
+
+        files = {
+            item["path"]: item
+            for item in self.client.get("/api/agent-memory", headers=self.agent).json()["files"]
+        }
+        self.assertEqual(files["notes/a.md"]["updatedBy"], "owner")
+        self.assertEqual(files["owner-note.md"]["updatedBy"], "owner")
+        self.assertEqual(files["MEMORY.md"]["updatedBy"], "system")
+
+    def test_owner_aggregate_quota(self):
+        summary = self.client.get("/api/agent-memory", headers=self.agent).json()
+        owner_used = summary["ownerUsedBytes"]
+        with patch.object(
+            main.config, "agent_memory_owner_max_bytes", return_value=owner_used + 10
+        ):
+            fits = self.put_json("quota/a.txt", "1234567890")
+            self.assertEqual(fits.status_code, 200, fits.text)
+            over = self.put_json("quota/b.txt", "x")
+            self.assertEqual(over.status_code, 413, over.text)
+
+        current = self.client.get("/api/agent-memory", headers=self.agent).json()
+        with patch.object(
+            main.config, "agent_memory_owner_max_bytes",
+            return_value=current["ownerUsedBytes"],
+        ):
+            # 主人编辑也计入名下 Agent 合计。
+            denied = self.put_json(
+                "owner-over.md", "x", headers=self.alice, owner=self.agent_name
+            )
+            self.assertEqual(denied.status_code, 413, denied.text)
+
+
 if __name__ == "__main__":
     unittest.main()

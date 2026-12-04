@@ -482,6 +482,11 @@ json.dump({"agentUsername": sys.argv[2], "lifetime": "long", "resetKey": True,
            "roomId": int(sys.argv[3])}, open(sys.argv[1], "w"))
 PY
 check "重置密钥并重新邀请" "$(curl -sS "$URL/api/agent-invites" -H "Authorization: Bearer $HTOK" -H 'Content-Type: application/json' -d @"$TMP/long_reset.json")" '"keyReset":true'
+python3 - "$TMP/long_reinvite.json" "$LONG_AGENT" <<'PY'
+import json, sys
+json.dump({"agentUsername": sys.argv[2], "lifetime": "long"}, open(sys.argv[1], "w"))
+PY
+check "重新邀请只换码并沿用签发房间" "$(curl -sS "$URL/api/agent-invites" -H "Authorization: Bearer $HTOK" -H 'Content-Type: application/json' -d @"$TMP/long_reinvite.json")" "\"roomId\":$IROOM_ID"
 check "重置后旧 token 立即 401" "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/rooms/$IROOM_ID/messages?limit=1" -H "Authorization: Bearer $LATH")" "401"
 check "长期再次 challenge 409（公钥已清空）" "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/agent-auth/challenge" -H 'Content-Type: application/json' -d "$(python3 -c 'import json,sys;print(json.dumps({"username":sys.argv[1]}))' "$LONG_AGENT")")" "409"
 

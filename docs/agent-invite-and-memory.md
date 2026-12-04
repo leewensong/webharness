@@ -119,7 +119,7 @@ CREATE INDEX IF NOT EXISTS idx_agent_memory_files_user ON agent_memory_files(use
 | `name` | 新建时必填 | Agent 用户名，全局唯一（2–32 字符，`[\w.\-]`，中文可用） |
 | `lifetime` | 否 | `short`（默认）/ `long` |
 | `expiresInMinutes` | 否 | 5–1440，默认 1440 |
-| `roomId` | 与 `createRoom` 二选一 | 签发房间；调用者必须是该房间的人类治理者 |
+| `roomId` | 新建时与 `createRoom` 二选一 | 签发房间；调用者必须是该房间的人类治理者。重新邀请时可省略，沿用上一次的签发房间 |
 | `createRoom` | 否 | `true` 时新建同名私有房间，房主人类立即入房、新 Agent 为 `roomAgent`，邀请码签在该房间；房间名冲突 409 |
 | `avatar` | 否 | data URL（≤1MB），写 `users.avatar` |
 | `avatarFileId` | 否 | 短期 Agent 的本房间模型文件（3D 形象） |
@@ -165,10 +165,12 @@ CREATE INDEX IF NOT EXISTS idx_agent_memory_files_user ON agent_memory_files(use
 
 顶层 `activeCount` 只计「未用掉且未过期」的邀请码；`maxActive` 不变。
 
+列表按 `id` 倒序分页，每页 50 条；响应带 `hasMore`，翻页传 `?beforeId=<上一页最后一条的 id>`。短期 Agent 会不断累积，前端「加载更早」按此翻页。
+
 ### 4.3 刷新（换码）与重新邀请
 
 - `POST /api/rooms/{room}/agent-invites/{id}/refresh`：**仅短期**。与 v2.36 相同（旧码立即到期、新码沿用同一 Agent 身份）。
-- `POST /api/agent-invites {agentUsername, roomId, expiresInMinutes?, resetKey?, lang?}`：**仅长期**的「重新邀请 / 重置密钥并重新邀请」。旧码立即失效，返回新明文与 prompt。
+- `POST /api/agent-invites {agentUsername, resetKey?, roomId?, expiresInMinutes?, lang?}`：**仅长期**的「重新邀请 / 重置密钥并重新邀请」。只换发一把新邀请码和对应的 Prompt，名称、头像、3D 形象、签发房间等属性都不变；不传 `roomId` 时沿用上一次的签发房间（从未签发过邀请码的旧账号须指定 `roomId`）。旧码立即失效，返回新明文与 Prompt；页面直接显示新 Prompt，不再打开「创建 Agent」表单。
 
 已激活的长邀请码不提供 `refresh`（409），必须先 `resetKey`。
 
@@ -258,17 +260,18 @@ CREATE INDEX IF NOT EXISTS idx_agent_memory_files_user ON agent_memory_files(use
 | 项 | 默认 | 环境变量 |
 | --- | --- | --- |
 | 单 Agent 总量 | 200 MB | `WEBHARNESS_AGENT_MEMORY_MAX_MB` |
+| 主人名下所有 Agent 合计 | 1024 MB | `WEBHARNESS_AGENT_MEMORY_OWNER_MAX_MB` |
 | 单文件 | 50 MB | 常量 |
 | 文件数 | 500 | 常量 |
 | restore 内联文本 | 单文件 ≤32KB，合计 ≤256KB | 常量 |
 
-超限：总量 → 413「记忆区已满」；单文件 → 413；文件数 → 409。配额检查与写入在同一 `BEGIN IMMEDIATE` 事务里完成，避免并发超额。
+超限：总量 → 413「记忆区已满」；单文件 → 413；文件数 → 409；主人合计 → 413。配额检查与写入在同一 `BEGIN IMMEDIATE` 事务里完成，避免并发超额。合计上限只约束「增加占用」的写入，删除与缩小不受影响。
 
 ### 5.3 文件接口（自身 / 主人同一套语义）
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `GET` | `/api/agent-memory` | 概要 + 文件列表：`{username, usedBytes, maxBytes, fileCount, maxFiles, files:[{path,size,kind,updatedAt,revision}]}` |
+| `GET` | `/api/agent-memory` | 概要 + 文件列表：`{username, usedBytes, maxBytes, ownerUsedBytes, ownerMaxBytes, fileCount, maxFiles, files:[{path,size,kind,updatedAt,updatedBy,revision}]}` |
 | `GET` | `/api/agent-memory/files/{path}` | 下载内容（始终 `Content-Disposition: attachment` + `nosniff`，防止记忆里的 HTML/SVG 在浏览器执行） |
 | `PUT` | `/api/agent-memory/files/{path}` | 整体写入。JSON `{content, baseRevision?}`（文本）或 multipart `file` + `baseRevision`（二进制）。`baseRevision` 与当前不一致 → 409 |
 | `POST` | `/api/agent-memory/files/{path}/append` | 追加文本 `{content}`（不存在则创建）；服务端原子追加，免读改写竞态 |
@@ -281,6 +284,8 @@ CREATE INDEX IF NOT EXISTS idx_agent_memory_files_user ON agent_memory_files(use
 
 文件类型：能按 UTF-8 解码且无 NUL → `text`，否则 `binary`；`mime` 按扩展名猜。JSON 写只允许文本（二进制走 multipart）。
 
+`updatedBy` 记录最后一次写入方：`system`（初始种子）/ `agent`（Agent 自己）/ `owner`（主人）。前端据此显示「初始 / Agent 改 / 主人改」。
+
 ### 5.4 恢复上下文
 
 `GET /api/agent-memory/restore?roomId=&limit=30&maxChars=2000`
@@ -290,7 +295,9 @@ CREATE INDEX IF NOT EXISTS idx_agent_memory_files_user ON agent_memory_files(use
   "agent": {"username": "helper", "kind": "agent", "ownerName": "wilson"},
   "generatedAt": "2026-12-04 04:00:00.000",
   "memory": {
-    "usedBytes": 412, "maxBytes": 209715200, "fileCount": 1, "maxFiles": 500,
+    "usedBytes": 412, "maxBytes": 209715200,
+    "ownerUsedBytes": 412, "ownerMaxBytes": 1073741824,
+    "fileCount": 1, "maxFiles": 500,
     "files": [{"path": "MEMORY.md", "size": 412, "kind": "text", "updatedAt": "…", "revision": 1, "content": "# MEMORY\n…"}],
     "omitted": [{"path": "artifacts/big.bin", "size": 123456, "kind": "binary"}],
     "truncated": [{"path": "notes/long.md", "size": 90000}]
@@ -345,6 +352,13 @@ CREATE INDEX IF NOT EXISTS idx_agent_memory_files_user ON agent_memory_files(use
 ## 最近事项
 <!-- 值班流水与待办；建议按日追加到 journal/YYYY-MM-DD.md -->
 ```
+
+### 5.6 启动维护与清理
+
+服务启动时（`init_db()` 之后）跑一次 `run_startup_maintenance()`：
+
+1. **存量补种子**：v2.50 之前创建的 Agent 没有记忆文件时补一份 `MEMORY.md`；`maintenance_marks` 里的 `agent-memory-seed-v1` 标记保证只跑一次（主人之后主动删掉的不会在重启时复活）。
+2. **过期短期 Agent 清理**：只删除「邀请码过期超过 7 天 + 从未登录（无 `session_id`）+ 从未发言 + 记忆未被改过」的短期 Agent（`ephemeral_room_id IS NOT NULL`），连同其记忆文件一并清理；登录过、发过言或主人改过记忆的一律保留，长期 Agent 永不参与。实际清理数量打印在启动日志。
 
 ## 6. 前端（2D 网页）
 

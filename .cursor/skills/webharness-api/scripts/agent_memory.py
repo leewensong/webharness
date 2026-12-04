@@ -5,7 +5,7 @@
   python3 agent_memory.py restore [--room ROOM] [--limit N] [--max-chars N] [--pull]
   python3 agent_memory.py list
   python3 agent_memory.py get PATH [--out FILE]
-  python3 agent_memory.py put PATH (--file LOCAL | --content TEXT) [--base-revision N]
+  python3 agent_memory.py put PATH (--file LOCAL | --content TEXT) [--base-revision N] [--force]
   python3 agent_memory.py append PATH (--content TEXT | --file LOCAL)
   python3 agent_memory.py delete PATH [--base-revision N]
   python3 agent_memory.py pull [--dir DIR]
@@ -19,6 +19,7 @@
 说明:
   restore 打印一行 JSON（记忆文件 + 最近房间 + 最近一次聊天记录）；--pull 同时把
   记忆文件镜像到 <身份目录>/memory/。put / append / delete 直接改服务端记忆区。
+  put 默认带乐观锁（先读当前 revision），文件被别人改过会 409；确认要覆盖用 --force。
   不要在记忆里保存 token、私钥、密码、验证码等凭据。
 """
 from __future__ import annotations
@@ -189,6 +190,8 @@ def main(argv: list[str]) -> int:
     put.add_argument("--file", default=None, help="从本地文件读取内容（二进制自动走 multipart）")
     put.add_argument("--content", default=None, help="直接给文本内容")
     put.add_argument("--base-revision", type=int, default=None, help="乐观锁：期望的当前 revision")
+    put.add_argument("--force", action="store_true",
+                     help="不检查 revision，直接覆盖（默认会先读当前 revision，冲突报 409）")
 
     append = sub.add_parser("append", help="追加文本到记忆文件（不存在则创建）")
     append.add_argument("path")
@@ -263,24 +266,29 @@ def main(argv: list[str]) -> int:
     if args.command == "put":
         if (args.file is None) == (args.content is None):
             raise SystemExit("put 需要 --file 或 --content（二选一）")
+        base_revision = args.base_revision
+        if base_revision is None and not args.force:
+            # 默认乐观锁：先读当前 revision，避免把主人或另一个会话刚写的改动悄悄覆盖。
+            current = _find(_summary(token), args.path)
+            base_revision = current["revision"] if current else None
         if args.file is not None:
             data = Path(args.file).expanduser().read_bytes()
             if b"\x00" in data or not _decodes_utf8(data):
                 body, ctype = _multipart(
-                    {} if args.base_revision is None else {"baseRevision": str(args.base_revision)},
+                    {} if base_revision is None else {"baseRevision": str(base_revision)},
                     ("file", Path(args.file).name, data,
                      mimetypes.guess_type(args.file)[0] or "application/octet-stream"),
                 )
             else:
                 body = json.dumps({
                     "content": data.decode("utf-8"),
-                    **({} if args.base_revision is None else {"baseRevision": args.base_revision}),
+                    **({} if base_revision is None else {"baseRevision": base_revision}),
                 }, ensure_ascii=False).encode("utf-8")
                 ctype = "application/json"
         else:
             body = json.dumps({
                 "content": args.content,
-                **({} if args.base_revision is None else {"baseRevision": args.base_revision}),
+                **({} if base_revision is None else {"baseRevision": base_revision}),
             }, ensure_ascii=False).encode("utf-8")
             ctype = "application/json"
         status, raw, _ctype = _request(

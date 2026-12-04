@@ -1108,6 +1108,16 @@
     <div id="acIssuedList" class="hint" data-i18n="loading">加载中…</div>
   </dialog>
 
+  <dialog id="agentReinviteDlg" style="width:min(640px, 96vw)">
+    <h2 style="margin:0 0 8px;font-size:18px" data-i18n="agentReinviteTitle">重新邀请</h2>
+    <p class="hint" style="white-space:normal;margin:0 0 10px" data-i18n="agentReinviteKeepHint">只换发新的邀请码和 Prompt；名称、头像、3D 形象、签发房间等其它属性保持不变。</p>
+    <div id="arIssued"></div>
+    <p class="msg-status" id="arStatus"></p>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" onclick="document.getElementById('agentReinviteDlg').close()" data-i18n="close">关闭</button>
+    </div>
+  </dialog>
+
   <dialog id="agentMemoryDlg" style="width:min(720px, 96vw)">
     <h2 style="margin:0 0 4px;font-size:18px"><span data-i18n="agentMemoryTitle">记忆区</span> · <span id="memAgentName"></span></h2>
     <p class="hint" id="memUsage" style="white-space:normal;margin:0 0 8px"></p>
@@ -1693,14 +1703,18 @@
         agentInvitePending: "待激活", agentInviteRegistered: "已激活", agentInviteUsedAt: "激活于",
         agentLifetimeShortBadge: "短期", agentLifetimeLongBadge: "长期",
         agentReinvite: "重新邀请", agentResetKeyReinvite: "重置密钥并重新邀请",
+        agentReinviteTitle: "重新邀请",
+        agentReinviteKeepHint: "只换发新的邀请码和 Prompt；名称、头像、3D 形象、签发房间等其它属性保持不变。",
         agentKeyResetBadge: "密钥已重置",
         agentReinviteConfirm: "重置密钥会让旧会话和旧密钥立即失效，并生成新邀请码。确定重置 {{name}} 的密钥？",
-        agentReinviteNeedRoom: "请先选择签发房间",
+        agentReinviteNeedRoom: "这个 Agent 还没有签发过邀请码：请先进入要签发的房间，再点「重新邀请」。",
         agentPendingBadge: "待激活", agentMemoryBadge: "记忆 {{v}}",
         agentMemoryOpen: "记忆区", agentMemoryTitle: "记忆区",
-        agentMemoryUsageFmt: "已用 {{used}} / {{max}} · {{n}} 个文件",
+        agentMemoryUsageFmt: "已用 {{used}} / {{max}} · {{n}} 个文件（名下合计 {{ownerUsed}} / {{ownerMax}}）",
         agentMemoryEmpty: "还没有记忆文件",
         agentMemoryView: "查看", agentMemoryDownload: "下载",
+        agentMemoryByOwner: "主人改", agentMemoryByAgent: "Agent 改", agentMemoryBySystem: "初始",
+        loadEarlierInvites: "加载更早的邀请码",
         agentMemoryDeleteConfirm: "删除记忆文件 {{path}}？此操作不可恢复。",
         agentMemoryNew: "新建 / 上传", agentMemoryPath: "路径", agentMemoryPathPh: "例如 notes/todo.md",
         agentMemoryUpload: "上传文件", agentMemoryContent: "内容", agentMemorySave: "保存文本",
@@ -2196,14 +2210,18 @@
         agentInvitePending: "Pending", agentInviteRegistered: "Activated", agentInviteUsedAt: "Activated at",
         agentLifetimeShortBadge: "Short", agentLifetimeLongBadge: "Long",
         agentReinvite: "Re-invite", agentResetKeyReinvite: "Reset key & re-invite",
+        agentReinviteTitle: "Re-invite",
+        agentReinviteKeepHint: "Only a new invite code and prompt are issued; the name, avatar, 3D avatar, issuing room and other attributes stay unchanged.",
         agentKeyResetBadge: "Key reset",
         agentReinviteConfirm: "Resetting the key invalidates the old key and sessions immediately and issues a new invite code. Reset {{name}}'s key?",
-        agentReinviteNeedRoom: "Pick a room first",
+        agentReinviteNeedRoom: "This Agent has never been issued an invite code: open the room to issue it in first, then click Re-invite.",
         agentPendingBadge: "Pending", agentMemoryBadge: "Memory {{v}}",
         agentMemoryOpen: "Memory", agentMemoryTitle: "Memory",
-        agentMemoryUsageFmt: "{{used}} / {{max}} used · {{n}} files",
+        agentMemoryUsageFmt: "{{used}} / {{max}} used · {{n}} files (all Agents: {{ownerUsed}} / {{ownerMax}})",
         agentMemoryEmpty: "No memory files yet",
         agentMemoryView: "View", agentMemoryDownload: "Download",
+        agentMemoryByOwner: "by owner", agentMemoryByAgent: "by Agent", agentMemoryBySystem: "initial",
+        loadEarlierInvites: "Load earlier invites",
         agentMemoryDeleteConfirm: "Delete memory file {{path}}? This cannot be undone.",
         agentMemoryNew: "New / upload", agentMemoryPath: "Path", agentMemoryPathPh: "e.g. notes/todo.md",
         agentMemoryUpload: "Upload file", agentMemoryContent: "Content", agentMemorySave: "Save text",
@@ -5947,7 +5965,7 @@
 
     const ac = {
       fixedRoom: false, roomId: null, avatarData: null, avatarAction: "keep",
-      modelFiles: [], rooms: [],
+      modelFiles: [], rooms: [], invites: [], inviteMore: false,
     };
     const memUi = { username: "", files: [], editing: null, revision: null };
 
@@ -6108,7 +6126,7 @@
       $("acAvatarClear").classList.add("hidden");
     }
 
-    async function acCopy(text) {
+    async function acCopy(text, setStatus = acSetStatus) {
       try {
         await navigator.clipboard.writeText(text);
       } catch {
@@ -6121,11 +6139,10 @@
         document.execCommand("copy");
         ta.remove();
       }
-      acSetStatus(t("copied"), true);
+      setStatus(t("copied"), true);
     }
 
-    function acShowIssued(issued, hint) {
-      const box = $("acIssued");
+    function renderIssuedInvite(box, issued, hint, setStatus = acSetStatus) {
       box.classList.remove("hidden");
       const name = issued.name || issued.agentUsername || "";
       const badge = issued.lifetime === "long"
@@ -6143,20 +6160,25 @@
             <code style="user-select:all;word-break:break-all;flex:1;min-width:200px">${escapeHtml(issued.token)}</code>
             <button type="button" class="btn ghost small" data-ac-copy-token="${escapeHtml(issued.token)}">${t("copy")}</button>
           </div>
-          <label for="acPromptText" data-i18n="agentPromptPreview">${t("agentPromptPreview")}</label>
-          <textarea id="acPromptText" rows="5" style="resize:vertical"></textarea>
+          <label for="${box.id}Prompt" data-i18n="agentPromptPreview">${t("agentPromptPreview")}</label>
+          <textarea id="${box.id}Prompt" rows="5" style="resize:vertical"></textarea>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">
             <button type="button" class="btn small" data-ac-copy-prompt="1">${t("copyAgentPrompt")}</button>
           </div>
           <p class="hint" style="white-space:normal;margin:6px 0 0">${t("tempTokenIssuedHint")}</p>
         </div>`;
-      $("acPromptText").value = issued.prompt || "";
+      const promptBox = box.querySelector("textarea");
+      promptBox.value = issued.prompt || "";
       box.querySelector("[data-ac-copy-token]").addEventListener("click", (event) => {
-        acCopy(event.currentTarget.dataset.acCopyToken);
+        acCopy(event.currentTarget.dataset.acCopyToken, setStatus);
       });
       box.querySelector("[data-ac-copy-prompt]").addEventListener("click", () => {
-        acCopy($("acPromptText").value);
+        acCopy(promptBox.value, setStatus);
       });
+    }
+
+    function acShowIssued(issued, hint) {
+      renderIssuedInvite($("acIssued"), issued, hint);
     }
 
     async function acCreate() {
@@ -6228,28 +6250,35 @@
       }[status] || status;
     }
 
-    async function acLoadInvites() {
+    async function acLoadInvites(more = false) {
       const box = $("acIssuedList");
       const roomId = acTargetRoomId();
       if (!roomId) {
+        ac.invites = [];
+        ac.inviteMore = false;
         box.innerHTML = `<span class="hint">${t("agentInvitesPickRoom")}</span>`;
         return;
       }
       try {
-        const data = await api(`/api/rooms/${roomId}/agent-invites`);
+        const before = more && ac.invites.length ? ac.invites[ac.invites.length - 1].id : null;
+        const data = await api(
+          `/api/rooms/${roomId}/agent-invites${before ? `?beforeId=${before}` : ""}`
+        );
+        ac.invites = more ? ac.invites.concat(data.tokens) : data.tokens;
+        ac.inviteMore = !!data.hasMore;
         acRenderInvites(data, roomId);
       } catch (err) { box.textContent = err.message; }
     }
 
     function acRenderInvites(data, roomId) {
       const box = $("acIssuedList");
-      if (!data.tokens.length) {
+      if (!ac.invites.length) {
         box.innerHTML = `<span class="hint">${t("agentInvitesEmpty")}</span>`;
         return;
       }
       box.innerHTML = `
         <p class="hint" style="white-space:normal;margin:0 0 6px">${tf("agentInviteCount", { n: data.activeCount, max: data.maxActive })}</p>
-        ${data.tokens.map((row) => {
+        ${ac.invites.map((row) => {
           const long = row.lifetime === "long";
           const actions = [];
           if (long) {
@@ -6288,7 +6317,8 @@
             </div>`}
             <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${actions.join("")}</div>
           </div>`;
-        }).join("")}`;
+        }).join("")}
+        ${ac.inviteMore ? `<div style="text-align:center;margin-top:6px"><button type="button" class="btn ghost small" data-ac-more="1">${t("loadEarlierInvites")}</button></div>` : ""}`;
       box.querySelectorAll("[data-ac-refresh]").forEach((btn) => {
         btn.addEventListener("click", () => acRefreshInvite(Number(btn.dataset.acRefresh), roomId));
       });
@@ -6306,6 +6336,11 @@
       });
       box.querySelectorAll("[data-ac-avatar]").forEach((select) => {
         select.addEventListener("change", () => acSetInviteAvatar(Number(select.dataset.acAvatar), select.value, roomId));
+      });
+      const moreBtn = box.querySelector("[data-ac-more]");
+      if (moreBtn) moreBtn.addEventListener("click", async () => {
+        moreBtn.disabled = true;
+        await acLoadInvites(true);
       });
     }
 
@@ -6360,23 +6395,12 @@
     }
 
     async function acReinviteAgent(username, resetKey, roomId) {
-      if (resetKey && !confirm(tf("agentReinviteConfirm", { name: username }))) return;
-      const createRoom = !ac.fixedRoom && $("acNewRoom").checked;
-      const payload = {
-        agentUsername: username, lifetime: "long", resetKey, createRoom,
-        expiresInMinutes: Number($("acTtl").value) || 1440,
-      };
-      if (!createRoom) {
-        if (!roomId) { acSetStatus(t("agentReinviteNeedRoom")); return; }
-        payload.roomId = roomId;
-      }
+      if (!confirmReinvite(username, resetKey)) return;
+      acSetStatus(t("tempTokenCreating"));
       try {
-        const issued = await api("/api/agent-invites", {
-          method: "POST", body: JSON.stringify(payload),
-        });
+        const issued = await issueReinvite(username, resetKey, roomId);
         acShowIssued(issued, tf("agentReinvitedToast", { name: username }));
         acSetStatus(tf("agentReinvitedToast", { name: username }), true);
-        if (issued.createdRoom) await refreshRooms().catch(() => {});
         await acLoadInvites();
         await refreshAgents().catch(() => {});
       } catch (err) { acSetStatus(err.message); }
@@ -6427,6 +6451,8 @@
           used: fmtBytes(data.usedBytes),
           max: fmtBytes(data.maxBytes),
           n: data.fileCount,
+          ownerUsed: fmtBytes(data.ownerUsedBytes || 0),
+          ownerMax: fmtBytes(data.ownerMaxBytes || data.maxBytes),
         });
         renderAgentMemoryFiles();
       } catch (err) { box.textContent = err.message; }
@@ -6442,7 +6468,7 @@
         <div class="agent-row" role="listitem">
           <span class="who-cell" style="min-width:0;flex:1">
             <span style="word-break:break-all">${escapeHtml(file.path)}</span>
-            <span class="hint">${fmtBytes(file.size)} · ${file.kind === "text" ? "text" : "binary"} · ${escapeHtml(file.updatedAt)} UTC</span>
+            <span class="hint">${fmtBytes(file.size)} · ${file.kind === "text" ? "text" : "binary"} · ${escapeHtml(file.updatedAt)} UTC${file.updatedBy ? ` · ${t(file.updatedBy === "owner" ? "agentMemoryByOwner" : file.updatedBy === "agent" ? "agentMemoryByAgent" : "agentMemoryBySystem")}` : ""}</span>
           </span>
           <span class="ops" style="gap:4px;flex-wrap:wrap">
             ${file.kind === "text" ? `<button class="btn ghost small" data-mem-view="${escapeHtml(file.path)}">${t("agentMemoryView")}</button>` : ""}
@@ -6548,23 +6574,51 @@
       if (ae.username) openAgentMemory(ae.username);
     }
 
+    /* 重新邀请只换发新邀请码与 Prompt：名称、头像、3D 形象、签发房间等属性都不动。 */
+    function issueReinvite(username, resetKey, roomId) {
+      const payload = { agentUsername: username, lifetime: "long", resetKey };
+      if (roomId) payload.roomId = roomId;
+      return api("/api/agent-invites", { method: "POST", body: JSON.stringify(payload) });
+    }
+
+    function confirmReinvite(username, resetKey) {
+      return !resetKey || confirm(tf("agentReinviteConfirm", { name: username }));
+    }
+
+    function arSetStatus(text, ok = false) {
+      const el = $("arStatus");
+      el.textContent = text || "";
+      el.classList.toggle("ok", !!text && ok);
+    }
+
     async function reinviteAgentByName(username) {
       const target = agentsCache.find((agent) => agent.username === username);
       if (!target) return;
-      const reset = !!target.keyRegistered;
-      if (reset && !confirm(tf("agentReinviteConfirm", { name: target.username }))) return;
-      const invite = target.invite || {};
-      const roomId = invite.roomId || store.roomId || null;
-      if (!roomId) { voiceToast(t("agentReinviteNeedRoom")); return; }
-      if ($("agentEdit").open) $("agentEdit").close();
-      await openAgentCreate({});
-      const option = Array.from($("acRoom").options).find(
-        (opt) => Number(opt.value) === Number(roomId));
-      if (option) {
-        $("acRoom").value = option.value;
-        ac.roomId = Number(roomId);
+      if (!target.invite && !store.roomId) {
+        $("arIssued").innerHTML = "";
+        arSetStatus(t("agentReinviteNeedRoom"));
+        if (!$("agentReinviteDlg").open) $("agentReinviteDlg").showModal();
+        return;
       }
-      await acReinviteAgent(target.username, reset, roomId);
+      if (!confirmReinvite(username, !!target.keyRegistered)) return;
+      $("arIssued").innerHTML = "";
+      arSetStatus(t("tempTokenCreating"));
+      if (!$("agentReinviteDlg").open) $("agentReinviteDlg").showModal();
+      try {
+        const issued = await issueReinvite(
+          username, !!target.keyRegistered, target.invite ? null : Number(store.roomId)
+        );
+        renderIssuedInvite(
+          $("arIssued"), issued, tf("agentReinvitedToast", { name: username }), arSetStatus
+        );
+        arSetStatus("");
+        await refreshAgents().catch(() => {});
+        if ($("agentEdit").open && ae.username === username) {
+          const fresh = agentsCache.find((agent) => agent.username === username);
+          $("aeReinviteBtn").textContent = fresh && fresh.keyRegistered
+            ? t("agentResetKeyReinvite") : t("agentReinvite");
+        }
+      } catch (err) { arSetStatus(err.message); }
     }
 
     function aeReinvite() {

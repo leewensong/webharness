@@ -1,0 +1,12 @@
+[Unit]
+Description=WebHarness data snapshot (daily, hardlink-incremental)
+Documentation=file:/opt/webharness/deploy/UPDATE.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/webharness/deploy/backup.sh --daily
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

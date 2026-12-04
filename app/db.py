@@ -546,6 +546,12 @@ def init_db() -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_agent_memory_files_user
                 ON agent_memory_files(user_id, path);
+
+            -- 一次性维护标记：补数据类迁移只跑一次（如给存量 Agent 补种子记忆）。
+            CREATE TABLE IF NOT EXISTS maintenance_marks (
+                key TEXT PRIMARY KEY,
+                done_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now'))
+            );
             """
         )
 
@@ -618,6 +624,9 @@ def init_db() -> None:
             conn, "room_agent_tokens", "lifetime", "TEXT NOT NULL DEFAULT 'short'"
         )
         _add_column_if_missing(conn, "room_agent_tokens", "used_at", "TEXT")
+        # 记忆区写入人（agent / owner / system）：主人与 Agent 共写同一批文件时便于判断
+        # 最近一次改动来自谁（防「主人刚写的规则被 Agent 覆盖」时无从排查）。
+        _add_column_if_missing(conn, "agent_memory_files", "updated_by", "TEXT")
         # 唯一性：SQLite 的 ALTER TABLE 加不了 UNIQUE，改用部分唯一索引
         # （老库这些列全是 NULL，建索引不会冲突）。
         conn.execute(

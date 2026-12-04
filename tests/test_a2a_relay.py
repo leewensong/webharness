@@ -116,7 +116,7 @@ class A2ARelayTests(unittest.TestCase):
         ws.send_json({"type": "to", "to": "bob", "frame": {"type": "open", "conn": 1}})
         self.assertEqual(
             ws.receive_json(),
-            {"type": "error", "code": "peer_offline", "to": "bob"},
+            {"type": "error", "code": "peer_offline", "to": "bob", "tunnel": 1},
         )
 
     def test_room_scope_blocks_other_room_and_non_member(self):

@@ -266,6 +266,70 @@ class AgentInviteTests(unittest.TestCase):
         fresh = self.invite_login(renewed.json()["token"], publicKey=key1.public_pem)
         self.assertEqual(fresh.status_code, 200, fresh.text)
 
+    def test_reinvite_only_swaps_code_and_keeps_last_room(self):
+        created = self.create_invite(name="stable-agent", lifetime="long").json()
+
+        def reinvite(**body):
+            body.setdefault("lifetime", "long")
+            return self.client.post("/api/agent-invites", headers=self.alice, json=body)
+
+        # 不传房间与有效期：沿用上次的签发房间，只换一把新码。
+        renewed = reinvite(agentUsername="stable-agent")
+        self.assertEqual(renewed.status_code, 200, renewed.text)
+        payload = renewed.json()
+        self.assertEqual(payload["room"]["roomId"], self.room_id)
+        self.assertFalse(payload["keyReset"])
+        self.assertEqual(payload["expiresInMinutes"], main.TEMP_AGENT_DEFAULT_MINUTES)
+        self.assertNotEqual(payload["token"], created["token"])
+        self.assertIn(payload["token"], payload["prompt"])
+        agent = next(
+            item for item in self.client.get("/api/agents", headers=self.alice).json()["agents"]
+            if item["username"] == "stable-agent"
+        )
+        self.assertEqual(agent["invite"]["status"], "pending")
+
+        # 指定新房间后，下一次不传房间也跟随最新的签发房间。
+        other = self.make_room(self.alice, "other")
+        self.assertEqual(reinvite(agentUsername="stable-agent", roomId=other).status_code, 200)
+        following = reinvite(agentUsername="stable-agent")
+        self.assertEqual(following.status_code, 200, following.text)
+        self.assertEqual(following.json()["room"]["roomId"], other)
+
+        # 从未签发过邀请码的旧账号没有可沿用的房间。
+        with db.get_db() as conn:
+            conn.execute(
+                "INSERT INTO users (id, username, password_hash, kind, owner_id)"
+                " VALUES (300, 'legacy-agent', '', 'agent', 1)"
+            )
+        legacy = reinvite(agentUsername="legacy-agent")
+        self.assertEqual(legacy.status_code, 400, legacy.text)
+        legacy_ok = reinvite(agentUsername="legacy-agent", roomId=self.room_id)
+        self.assertEqual(legacy_ok.status_code, 200, legacy_ok.text)
+
+    def test_invite_list_pagination(self):
+        for index in range(3):
+            created = self.create_invite(name=f"page-{index}")
+            self.assertEqual(created.status_code, 200, created.text)
+        with patch.object(main, "TEMP_AGENT_LIST_PAGE", 2):
+            first = self.client.get(
+                f"/api/rooms/{self.room_id}/agent-tokens", headers=self.alice
+            )
+            self.assertEqual(first.status_code, 200, first.text)
+            page = first.json()
+            self.assertEqual(len(page["tokens"]), 2)
+            self.assertTrue(page["hasMore"])
+
+            last_id = page["tokens"][-1]["id"]
+            second = self.client.get(
+                f"/api/rooms/{self.room_id}/agent-tokens", headers=self.alice,
+                params={"beforeId": last_id},
+            )
+            self.assertEqual(second.status_code, 200, second.text)
+            rest = second.json()
+            self.assertEqual(len(rest["tokens"]), 1)
+            self.assertFalse(rest["hasMore"])
+            self.assertLess(rest["tokens"][0]["id"], last_id)
+
     def test_expired_invites_and_listing_states(self):
         short = self.create_invite(name="expired-temp").json()
         long = self.create_invite(name="expired-long", lifetime="long").json()

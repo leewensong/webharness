@@ -198,6 +198,8 @@ def send_code_per_minute() -> int:
 # ---------- Agent 记忆区配额（v2.50） ----------
 
 DEFAULT_AGENT_MEMORY_MAX_MB = 200
+# 一个主人名下所有 Agent 记忆区的合计上限：防止批量建 Agent 把磁盘吃满。
+DEFAULT_AGENT_MEMORY_OWNER_MAX_MB = 1024
 
 
 def agent_memory_max_bytes() -> int:
@@ -206,6 +208,18 @@ def agent_memory_max_bytes() -> int:
         mb = int(_env("WEBHARNESS_AGENT_MEMORY_MAX_MB") or DEFAULT_AGENT_MEMORY_MAX_MB)
     except ValueError:
         mb = DEFAULT_AGENT_MEMORY_MAX_MB
+    return max(mb, 1) * 1024 * 1024
+
+
+def agent_memory_owner_max_bytes() -> int:
+    """一个主人名下所有 Agent 记忆区合计上限（MB → 字节）。"""
+    try:
+        mb = int(
+            _env("WEBHARNESS_AGENT_MEMORY_OWNER_MAX_MB")
+            or DEFAULT_AGENT_MEMORY_OWNER_MAX_MB
+        )
+    except ValueError:
+        mb = DEFAULT_AGENT_MEMORY_OWNER_MAX_MB
     return max(mb, 1) * 1024 * 1024
 
 

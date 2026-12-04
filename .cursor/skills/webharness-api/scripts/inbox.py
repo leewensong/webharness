@@ -159,19 +159,19 @@ def _temp_value(env_name: str, file_name: str) -> str | None:
     return None
 
 
-def login() -> tuple[str, str]:
-    temp_token = _temp_value("WEBHARNESS_TEMP_TOKEN", "temp_token")
-    if temp_token:
-        session_id = _temp_value("WEBHARNESS_TEMP_SESSION_ID", "temp_session_id")
-        if not session_id:
-            raise SystemExit(
-                "临时 Token 登录需要 WEBHARNESS_TEMP_SESSION_ID 或 <身份目录>/temp_session_id"
-            )
-        payload = http(
-            "POST", "/api/temp-agent/login", {"token": temp_token, "sessionId": session_id}
+def _temp_login(temp_token: str) -> tuple[str, str]:
+    session_id = _temp_value("WEBHARNESS_TEMP_SESSION_ID", "temp_session_id")
+    if not session_id:
+        raise SystemExit(
+            "临时 Token 登录需要 WEBHARNESS_TEMP_SESSION_ID 或 <身份目录>/temp_session_id"
         )
-        return payload["username"], payload["token"]
+    payload = http(
+        "POST", "/api/temp-agent/login", {"token": temp_token, "sessionId": session_id}
+    )
+    return payload["username"], payload["token"]
 
+
+def _key_login() -> tuple[str, str]:
     user_file = HOME / "username"
     key = HOME / "agent_private.pem"
     if not user_file.exists() or not key.exists():
@@ -195,6 +195,27 @@ def login() -> tuple[str, str]:
         finally:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
     return me, token
+
+
+def login() -> tuple[str, str]:
+    """环境变量里的临时 Token 优先；身份目录里密钥文件齐全时走密钥登录。
+
+    长期 Agent 用邀请码注册公钥后，目录里往往还留着 temp_token：那把长期邀请码
+    已经用掉，拿它走临时登录只会 401，所以有密钥就不再尝试临时 Token。"""
+    env_token = os.environ.get("WEBHARNESS_TEMP_TOKEN")
+    if env_token and env_token.strip():
+        return _temp_login(env_token.strip())
+    if (HOME / "username").exists() and (HOME / "agent_private.pem").exists():
+        if (HOME / "temp_token").is_file():
+            print(
+                "提示：身份目录里还留着 temp_token（长期邀请码已用掉），可以删除它。",
+                file=sys.stderr,
+            )
+        return _key_login()
+    temp_token = _temp_value("WEBHARNESS_TEMP_TOKEN", "temp_token")
+    if temp_token:
+        return _temp_login(temp_token)
+    return _key_login()
 
 
 def _atomic_text(path: Path, text: str) -> None:

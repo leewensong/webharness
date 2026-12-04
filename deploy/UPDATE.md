@@ -142,6 +142,8 @@ cp -a /opt/webharness/data/secret.key "$BACKUP/"
 [ ! -d /opt/webharness/data/uploads ] || cp -a /opt/webharness/data/uploads "$BACKUP/"
 [ ! -d /opt/webharness/data/files ] || cp -a /opt/webharness/data/files "$BACKUP/"
 [ ! -d /opt/webharness/data/library ] || cp -a /opt/webharness/data/library "$BACKUP/"
+[ ! -d /opt/webharness/data/props ] || cp -a /opt/webharness/data/props "$BACKUP/"
+[ ! -d /opt/webharness/data/agent_memory ] || cp -a /opt/webharness/data/agent_memory "$BACKUP/"
 chmod 700 "$BACKUP"
 
 printf 'backup_dir=%s\n' "$BACKUP"
@@ -150,6 +152,26 @@ REMOTE
 ```
 
 记录输出的 `backup_dir`。只有看到 `integrity=ok` 后才继续升级。
+
+### 5.1 定时快照（生产装一次）
+
+仓库自带 `deploy/backup.sh` + systemd timer，每天 03:37（±10 分钟随机）做一次硬链接增量快照到 `/opt/webharness-snapshots/<时间戳>`，保留最近 7 份。内容与上面的手动备份一致（数据库在线快照 + `secret.key` + 全部数据目录，含 `props/` 与 `agent_memory/`）。
+
+```bash
+scp -i ~/.ssh/copytome deploy/backup.sh deploy/webharness-backup.service deploy/webharness-backup.timer \
+  root@webharness.chat:/opt/webharness/deploy/
+ssh -i ~/.ssh/copytome root@webharness.chat '
+  chmod +x /opt/webharness/deploy/backup.sh &&
+  ln -sf /opt/webharness/deploy/webharness-backup.service /etc/systemd/system/webharness-backup.service &&
+  ln -sf /opt/webharness/deploy/webharness-backup.timer /etc/systemd/system/webharness-backup.timer &&
+  systemctl daemon-reload &&
+  systemctl enable --now webharness-backup.timer &&
+  systemctl start webharness-backup.service &&
+  systemctl list-timers webharness-backup.timer --no-pager &&
+  ls -lh /opt/webharness-snapshots'
+```
+
+依赖 `rsync`（Debian：`apt-get install -y rsync`）；未安装时脚本会退化为全量复制并在 stderr 提示。`WEBHARNESS_SNAPSHOT_KEEP` 可改保留份数，`WEBHARNESS_SNAPSHOT_DIR` 可改存放位置。手动全量备份仍用 `deploy/backup.sh`（不带 `--daily`），不会被自动清理。
 
 ## 六、解压并安装新版本
 

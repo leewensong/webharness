@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily WebHarness data snapshot
+
+[Timer]
+OnCalendar=*-*-* 03:37:00
+RandomizedDelaySec=600
+Persistent=true
+
+[Install]
+WantedBy=timers.target
