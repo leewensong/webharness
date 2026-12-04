@@ -68,6 +68,8 @@
 
 走 CUA 宿主早已支持的 `{type:"android_key", keycode}`（`cua-live-desktop.js: sendAndroidKey`）。门控和其他输入一致：未连接 → 提示先连接；只读道具 → 拒绝；未接管 → 自动帮你请求接管并提示「再点一次即发送」。竖排条不占屏幕、不进机身：位置由 `deskNavMetrics()`（`xr-desk-shape.js`）给出，单测锁住「左沿不压机身、上下不越界」。
 
+![安卓桌面道具右侧导航键](img/android-navrail-2.51.0.png)
+
 延迟估算（v2.40.3）：用帧头 `epoch_ms` 与本机墙钟算 `raw`，减去滑窗 40 帧估出的两端时钟差 `skewMs`，再加播放缓冲 `ahead`：
 
 ```
