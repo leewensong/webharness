@@ -37,6 +37,7 @@
 | --- | --- |
 | `screen` | 桌面画面；接管后可点击/滚轮/拖拽 |
 | `controls` | 底部控制条 |
+| `navrail` | 安卓导航键竖排条（仅 `shape=android`，见 3.1） |
 | `frame` | 外壳，不消费输入 |
 
 待机画面（状态卡）：显示 `peer:port`、连接状态、错误原因。有画面后切到 `VideoTexture`（MSE）或 `CanvasTexture`（JPEG 回落），创建纹理前必须等 `video.videoWidth > 0`。
@@ -52,6 +53,20 @@
 | 键盘 | 键盘聚焦开关；聚焦后按键转发，Esc 退出焦点 |
 
 状态行：`1920×1080 · 30fps · avc1.42001F · ≈180ms`。
+
+### 3.1 安卓导航键（v2.51.0）
+
+`shape=android`（576×1280 手机屏）时，机身右侧多出一条竖排按钮，排法照模拟器（Android Emulator）右侧工具栏：
+
+| 按钮 | keycode | 行为 |
+| --- | --- | --- |
+| 电源 | 26 | `KEYCODE_POWER`：亮/灭屏 |
+| 音量+ / 音量− | 24 / 25 | 音量键 |
+| 返回 | 4 | `KEYCODE_BACK` |
+| 主屏 | 3 | `KEYCODE_HOME` |
+| 任务 | 187 | `KEYCODE_APP_SWITCH` |
+
+走 CUA 宿主早已支持的 `{type:"android_key", keycode}`（`cua-live-desktop.js: sendAndroidKey`）。门控和其他输入一致：未连接 → 提示先连接；只读道具 → 拒绝；未接管 → 自动帮你请求接管并提示「再点一次即发送」。竖排条不占屏幕、不进机身：位置由 `deskNavMetrics()`（`xr-desk-shape.js`）给出，单测锁住「左沿不压机身、上下不越界」。
 
 延迟估算（v2.40.3）：用帧头 `epoch_ms` 与本机墙钟算 `raw`，减去滑窗 40 帧估出的两端时钟差 `skewMs`，再加播放缓冲 `ahead`：
 

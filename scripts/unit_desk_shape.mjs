@@ -1,7 +1,7 @@
 /* 桌面屏形几何（v2.48.0）：纯数值模块，直接 import 就能测。 */
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DESK_SHAPES, deskMetrics } from "../static/xr/xr-desk-shape.js";
+import { DESK_SHAPES, deskMetrics, deskNavMetrics } from "../static/xr/xr-desk-shape.js";
 
 test("五种屏形的宽高比与屏幕尺寸（含 Android 576×1280）", () => {
   for (const [shape, ratio] of Object.entries(DESK_SHAPES)) {
@@ -38,4 +38,18 @@ test("未知形状回退 desktop，aspect 覆盖比例并做夹取", () => {
   assert.equal(deskMetrics("phone", 9).ratio, 4);      // 夹到上限
   assert.equal(deskMetrics("phone", 0.1).ratio, 0.25); // 夹到下限
   assert.equal(deskMetrics("phone", -1).shape, "phone"); // 非法 aspect 不改变形状
+});
+
+test("安卓导航 dock 落在机身右侧：不压屏幕、不越出机身高度", () => {
+  for (const shape of ["android", "phone", "tablet"]) {
+    const m = deskMetrics(shape);
+    const nav = deskNavMetrics(m);
+    assert.ok(nav.NAV_X - nav.NAV_W / 2 >= m.FW / 2, `${shape} 导航条左沿不能压到机身/屏幕`);
+    assert.ok(nav.NAV_Y + nav.NAV_H / 2 <= m.FH / 2, `${shape} 导航条不能高出机身上沿`);
+    assert.ok(nav.NAV_Y - nav.NAV_H / 2 >= -m.FH / 2, `${shape} 导航条不能低过机身下沿`);
+    assert.ok(nav.NAV_W > m.SW * 0.1 && nav.NAV_W < m.SW * 0.3, `${shape} 导航条宽度应在屏宽 10–30%`);
+  }
+  const a = deskMetrics("android");
+  const navA = deskNavMetrics(a);
+  assert.ok(navA.NAV_H > a.SH * 0.45, "六个键要够高，别挤成一条");
 });

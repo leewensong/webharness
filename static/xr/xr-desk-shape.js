@@ -30,3 +30,17 @@ export function deskMetrics(shape, aspect) {
     CTRL_PX_W, CTRL_PX_H: Math.round(CTRL_PX_W * CH / SW),
   };
 }
+
+/* 安卓导航键 dock（v2.51.0）：贴在机身右侧的一条竖排按钮位
+   （电源/音量±/返回/主屏/任务）。宽度取屏宽的 20%，高度取屏高的 54%，
+   水平位置 = 机身右沿 + 一点缝 + 半个板宽，所以它永远不进屏幕区域。
+   位置单独抽出来是为了能直接单测「不压屏、不出机身」这两条硬约束。 */
+export function deskNavMetrics(m) {
+  const NAV_W = +(m.SW * 0.2).toFixed(5);
+  const NAV_H = +(m.SH * 0.52).toFixed(5);
+  return {
+    NAV_W, NAV_H,
+    NAV_X: +(m.FW / 2 + m.SW * 0.022 + NAV_W / 2).toFixed(5),
+    NAV_Y: +(m.SH * 0.06).toFixed(5),
+  };
+}

@@ -8,8 +8,8 @@ import * as THREE from "three";
 import { a2aHttp, A2AWebSocket } from "./xr-a2a.js";
 import "./cua-live-desktop.js";
 
-import { DESK_SHAPES, deskMetrics } from "./xr-desk-shape.js";
-export { DESK_SHAPES, deskMetrics };
+import { DESK_SHAPES, deskMetrics, deskNavMetrics } from "./xr-desk-shape.js";
+export { DESK_SHAPES, deskMetrics, deskNavMetrics };
 
 const DEFAULT_METRICS = deskMetrics("desktop");
 const FW = DEFAULT_METRICS.FW, FD = DEFAULT_METRICS.FD, BEZEL = DEFAULT_METRICS.BEZEL;
@@ -299,6 +299,91 @@ export async function createDesk(opts) {
   ctrl.userData.mediaPart = "controls";
   root.add(ctrl);
 
+  /* ---------- 安卓导航键（机身右侧竖排 dock） ----------
+     Android 宿主本来就认 {type:'android_key', keycode}（见 cua-live-desktop.js），
+     但 3D 里一直没有入口：只能点屏幕，回退/主屏/任务按不到，App 一卡死就出不来。
+     这里按模拟器右侧工具栏的排法做一条竖排按钮（电源 26 / 音量+ 24 / 音量- 25 /
+     返回 4 / 主屏 3 / 任务 187），只在 shape=android 的桌面上出现。 */
+  const NAV_DEFS = cfg.shape === "android" ? [
+    { id: "nav-power", keycode: 26, glyph: "power", label: "deskNavPower" },
+    { id: "nav-volup", keycode: 24, glyph: "volup", label: "deskNavVolUp" },
+    { id: "nav-voldn", keycode: 25, glyph: "voldn", label: "deskNavVolDown" },
+    { id: "nav-back", keycode: 4, glyph: "back", label: "deskNavBack" },
+    { id: "nav-home", keycode: 3, glyph: "home", label: "deskNavHome" },
+    { id: "nav-recents", keycode: 187, glyph: "recents", label: "deskNavRecents" },
+  ] : [];
+  /* 画布像素高度按几何比例算，别让贴图被拉成椭圆（176:1017 ≈ NAV_W:NAV_H） */
+  const NAV_PX_W = 176;
+  const { NAV_W, NAV_H, NAV_X, NAV_Y } = deskNavMetrics({ SW, SH, FW, FH });
+  const NAV_PX_H = Math.max(240, Math.round(NAV_PX_W * NAV_H / NAV_W));
+  let navCanvas = null, navTex = null, navMesh = null;
+  if (NAV_DEFS.length) {
+    navCanvas = doc.createElement("canvas");
+    navCanvas.width = NAV_PX_W; navCanvas.height = NAV_PX_H;
+    navTex = new THREE.CanvasTexture(navCanvas);
+    navTex.colorSpace = THREE.SRGBColorSpace;
+    navTex.minFilter = THREE.LinearFilter; navTex.magFilter = THREE.LinearFilter;
+    navMesh = new THREE.Mesh(new THREE.PlaneGeometry(NAV_W, NAV_H),
+      new THREE.MeshBasicMaterial({ map: navTex, transparent: true, toneMapped: false }));
+    navMesh.position.set(NAV_X, NAV_Y, FD / 2 + 0.001);
+    navMesh.userData.mediaPart = "navrail";
+    root.add(navMesh);
+  }
+  /* 命中用同一份排版：y 从画布顶部往下数，和 drawNav 的画法一一对应 */
+  function navLayout() {
+    const pad = 10, gap = 8, n = NAV_DEFS.length;
+    if (!n) return [];
+    const h = Math.floor((NAV_PX_H - pad * 2 - gap * (n - 1)) / n);
+    return NAV_DEFS.map((d, i) => ({ ...d, y: pad + i * (h + gap), h }));
+  }
+  function navGlyph(g, kind, cx, cy, r, color) {
+    g.strokeStyle = color; g.fillStyle = color;
+    g.lineWidth = Math.max(2, r * 0.16); g.lineCap = "round"; g.lineJoin = "round";
+    if (kind === "power") {
+      g.beginPath(); g.arc(cx, cy + r * 0.1, r * 0.78, -Math.PI * 0.32, Math.PI * 1.32); g.stroke();
+      g.beginPath(); g.moveTo(cx, cy - r * 0.95); g.lineTo(cx, cy + r * 0.05); g.stroke();
+    } else if (kind === "volup" || kind === "voldn") {
+      g.beginPath();
+      g.moveTo(cx - r * 0.85, cy - r * 0.25); g.lineTo(cx - r * 0.4, cy - r * 0.25);
+      g.lineTo(cx + r * 0.1, cy - r * 0.75); g.lineTo(cx + r * 0.1, cy + r * 0.75);
+      g.lineTo(cx - r * 0.4, cy + r * 0.25); g.lineTo(cx - r * 0.85, cy + r * 0.25);
+      g.closePath(); g.fill();
+      g.beginPath(); g.arc(cx + r * 0.15, cy, r * 0.5, -Math.PI * 0.28, Math.PI * 0.28); g.stroke();
+      const sx = cx + r * 0.72, len = r * 0.46;
+      g.beginPath(); g.moveTo(sx - len, cy); g.lineTo(sx + len, cy); g.stroke();
+      if (kind === "volup") { g.beginPath(); g.moveTo(sx, cy - len); g.lineTo(sx, cy + len); g.stroke(); }
+    } else if (kind === "back") {
+      g.beginPath();
+      g.moveTo(cx - r * 0.7, cy); g.lineTo(cx + r * 0.55, cy - r * 0.72);
+      g.lineTo(cx + r * 0.55, cy + r * 0.72); g.closePath(); g.fill();
+    } else if (kind === "home") {
+      g.beginPath(); g.arc(cx, cy, r * 0.72, 0, Math.PI * 2); g.stroke();
+    } else if (kind === "recents") {
+      g.beginPath(); g.rect(cx - r * 0.66, cy - r * 0.66, r * 1.32, r * 1.32); g.stroke();
+    }
+  }
+  function drawNav() {
+    if (!navCanvas) return;
+    const g = navCanvas.getContext("2d");
+    g.clearRect(0, 0, NAV_PX_W, NAV_PX_H);
+    const blocked = inputBlocked();
+    const live = !!(lastState && lastState.connected);
+    /* 底板：和机身同色系的窄条，避免在房间里像一块浮空白板 */
+    g.fillStyle = "rgba(17,24,39,0.94)";
+    roundRect(g, 0, 0, NAV_PX_W, NAV_PX_H, 22); g.fill();
+    g.strokeStyle = "rgba(120,140,170,0.35)"; g.lineWidth = 2;
+    roundRect(g, 1, 1, NAV_PX_W - 2, NAV_PX_H - 2, 21); g.stroke();
+    const list = navLayout();
+    for (const b of list) {
+      const active = live && controlling && !blocked;
+      g.fillStyle = blocked ? "#161d29" : (active ? "#1d2a42" : "#151d2b");
+      roundRect(g, 8, b.y, NAV_PX_W - 16, b.h, 14); g.fill();
+      navGlyph(g, b.glyph, NAV_PX_W / 2, b.y + b.h / 2, Math.min(NAV_PX_W, b.h) * 0.27,
+        blocked ? "#4d5a72" : (active ? "#e6edf7" : "#8ea1bd"));
+    }
+    navTex.needsUpdate = true;
+  }
+
   const neck = new THREE.Mesh(new THREE.BoxGeometry(NECK_W, NECK_H, 0.03), frameMat);
   neck.position.set(0, -FH / 2 - NECK_H / 2, -0.005);
   neck.userData.mediaPart = "frame";
@@ -375,7 +460,7 @@ export async function createDesk(opts) {
       while (size > 12 && g.measureText(list[i].label).width > w - 16) { size -= 2; g.font = `600 ${size}px system-ui, sans-serif`; }
       g.fillText(list[i].label, x + w / 2, CTRL_PX_H / 2 + size * 0.35);
     }
-    if (narrowBar) { ctrlTex.needsUpdate = true; return; }   /* 窄屏没地方放分辨率那行 */
+    if (narrowBar) { ctrlTex.needsUpdate = true; if (navMesh) drawNav(); return; }   /* 窄屏没地方放分辨率那行 */
     /* 右侧：状态行（分辨率 / 帧率 / 编码 / 端到端延迟估算） */
     g.textAlign = "right"; g.fillStyle = "#9fb0cc";
     let info = "";
@@ -391,6 +476,7 @@ export async function createDesk(opts) {
     while (fs > 16 && g.measureText(info).width > avail) { fs -= 2; g.font = `${fs}px system-ui, sans-serif`; }
     g.fillText(info, CTRL_PX_W - 12, CTRL_PX_H / 2 + 8);
     ctrlTex.needsUpdate = true;
+    if (navMesh) drawNav();
   }
   function roundRect(g, x, y, w, h, r) {
     g.beginPath(); g.moveTo(x + r, y);
@@ -624,6 +710,18 @@ export async function createDesk(opts) {
 
   /* ---------- 控制 ---------- */
   function act(id) {
+    /* 安卓导航键：先过只读/连接两道门，再要求接管（android_key 在播放器里也按接管门控） */
+    if (String(id).startsWith("nav-")) {
+      const def = NAV_DEFS.find((d) => d.id === id);
+      if (!def) return;
+      if (!controller || !lastState || !lastState.connected) { setStatus(t("deskNotConnected"), "error"); return; }
+      if (inputBlocked()) { setStatus(t("deskReadOnly"), ""); return; }
+      if (!controlling) { controller.toggleTakeover(); setStatus(t("deskNavNeedTakeover"), ""); drawControls(); return; }
+      const ok = controller.sendAndroidKey(def.keycode);
+      setStatus(ok ? t("deskNavSent").replace("{k}", t(def.label)) : t("deskNavNeedTakeover"), ok ? "success" : "");
+      drawControls();
+      return;
+    }
     if (id === "power") { if (controller) disconnect(); else connect(); }
     else if ((id === "control" || id === "keyboard") && inputBlocked()) {
       setStatus(t("deskReadOnly"), "");
@@ -651,6 +749,16 @@ export async function createDesk(opts) {
       if (px >= list[i].x && px <= list[i].x + list[i].w) { act(list[i].id); return true; }
     }
     return true; /* 空白处也吃掉 */
+  }
+
+  /* 导航键点击（uv ∈ [0,1]²，v 向上；画布 y 往下，所以先翻过来再比 band） */
+  function pickNav(uv) {
+    if (!navMesh || !uv) return false;
+    const py = (1 - clamp01(uv.y)) * NAV_PX_H;
+    for (const b of navLayout()) {
+      if (py >= b.y && py <= b.y + b.h) { act(b.id); return true; }
+    }
+    return true; /* 底板上的空白也吃掉，别漏到屏幕 */
   }
 
   /* ---------- 输入注入（仅人类接管时真正发送，播放器内部再门控一次） ---------- */
@@ -743,6 +851,7 @@ export async function createDesk(opts) {
     statusTex.dispose(); ctrlTex.dispose(); jpegTex.dispose(); if (videoTex) videoTex.dispose();
     screenMat.dispose(); ctrl.material.dispose(); frameMat.dispose();
     screen.geometry.dispose(); ctrl.geometry.dispose(); frame.geometry.dispose(); neck.geometry.dispose(); base.geometry.dispose();
+    if (navMesh) { navTex.dispose(); navMesh.geometry.dispose(); navMesh.material.dispose(); }
     try { video.pause(); video.removeAttribute("src"); video.load(); } catch (e) {}
   }
 
@@ -751,7 +860,7 @@ export async function createDesk(opts) {
   connect();
   return {
     object: root, box, screen, config: cfg,
-    pickControls, pointerDown, pointerMove, pointerUp, wheel, key, typeText,
+    pickControls, pickNav, pointerDown, pointerMove, pointerUp, wheel, key, typeText,
     isControlling: () => controlling, isFocused: () => focused,
     state: () => lastState, status: () => ({ text: lastStatus, kind: lastKind }),
     latency: latencyMs,

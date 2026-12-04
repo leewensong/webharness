@@ -114,6 +114,10 @@ export const XR_I18N = {
     deskTakeover: "接管鼠标", deskObserve: "交回控制",
     deskTakeoverOn: "已请求接管：现在可以点击屏幕", deskObserveOn: "已交回控制（仅观察）",
     deskKeyboard: "键盘", deskKbFocused: "键盘已聚焦：Esc 退出", deskKbBlur: "键盘焦点已退出",
+    deskNavPower: "电源", deskNavVolUp: "音量+", deskNavVolDown: "音量-",
+    deskNavBack: "返回", deskNavHome: "主屏", deskNavRecents: "任务",
+    deskNavNeedTakeover: "安卓导航键需要先「接管鼠标」——已替你请求接管，再点一次即发送。",
+    deskNavSent: "已发送 {k}",
   },
   en: {
     xrTouchMove: "Move",
@@ -226,6 +230,10 @@ export const XR_I18N = {
     deskTakeover: "Take over", deskObserve: "Release",
     deskTakeoverOn: "Takeover requested: click the screen to control", deskObserveOn: "Control released (observe only)",
     deskKeyboard: "Keyboard", deskKbFocused: "Keyboard focused: Esc to leave", deskKbBlur: "Keyboard focus left",
+    deskNavPower: "Power", deskNavVolUp: "Volume up", deskNavVolDown: "Volume down",
+    deskNavBack: "Back", deskNavHome: "Home", deskNavRecents: "Recents",
+    deskNavNeedTakeover: "Android nav keys need mouse takeover — requested it for you; click again to send.",
+    deskNavSent: "Sent {k}",
   },
 };
 

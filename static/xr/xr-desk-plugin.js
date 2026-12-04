@@ -10,6 +10,8 @@ function adaptDesk(desk) {
     pick(hit) {
       if (!hit || !hit.uv) return false;
       if (hit.part === "controls") { desk.pickControls(hit.uv); return true; }
+      /* 安卓导航键 dock：命中即消费，别让点击漏到后面的屏幕 */
+      if (hit.part === "navrail") { desk.pickNav(hit.uv); return true; }
       return hit.part === "screen" && desk.isControlling();
     },
     pointerDown(hit) {
