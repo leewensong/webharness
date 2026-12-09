@@ -945,7 +945,6 @@
       <button type="button" id="voiceBtn" class="btn ghost small" onclick="openVoiceSettings()" title="语音设置" data-i18n-title="voiceSettingsTitle">🎙 <span data-i18n="voiceSettings">语音设置</span></button>
       <button type="button" id="bringAgentBtn" class="btn ghost small hidden" onclick="document.getElementById('settings').close();bringOwnAgentToRoom()" data-i18n="bringAgent">加入我的 Agent</button>
       <button type="button" id="tempTokensBtn" class="btn ghost small hidden" onclick="openAgentCreate({fixedRoom: true})" title="创建 Agent" data-i18n-title="createAgent">✨ <span data-i18n="createAgent">创建 Agent</span></button>
-      <button type="button" id="memberAvatarsBtn" class="btn ghost small hidden" onclick="openMemberAvatars()" title="成员 3D 形象" data-i18n-title="memberAvatarTitle">🧍 <span data-i18n="memberAvatarTitle">成员 3D 形象</span></button>
       <button type="button" id="leaveRoomBtn" class="btn ghost small hidden" onclick="leaveCurrentRoom()" data-i18n="leaveRoom">退出房间</button>
     </div>
     <div id="ownerSettings">
@@ -1104,9 +1103,6 @@
       <button type="button" class="btn" id="acCreateBtn" onclick="acCreate()" data-i18n="create">创建</button>
     </div>
     <div id="acIssued" class="hidden" style="margin:10px 0"></div>
-    <h3 style="margin:14px 0 4px;font-size:14px" data-i18n="agentInvitesTitle">本房间签发的 Agent</h3>
-    <p class="hint" style="white-space:normal;margin:0 0 6px" data-i18n="agentInvitesHint">两种 Agent 都用邀请码登录，并应在邀请码失效前登记公钥。房间 Agent 只在本房间；账号级 Agent 出现在「我的 Agent」，可进入其它房间。重新邀请会让旧邀请码、旧密钥和旧会话立即失效。</p>
-    <div id="acIssuedList" class="hint" data-i18n="loading">加载中…</div>
   </dialog>
 
   <dialog id="agentReinviteDlg" style="width:min(640px, 96vw)">
@@ -1141,14 +1137,27 @@
     </div>
   </dialog>
 
-  <dialog id="memberAvatarsDialog" style="width:min(560px, 94vw)">
-    <h2 style="margin:0 0 8px;font-size:18px" data-i18n="memberAvatarTitle">成员 3D 形象</h2>
-    <p class="hint" style="white-space:normal;margin:0 0 12px" data-i18n="memberAvatarHint">只影响本房间；模型来自本房间公共文件。Agent 也可以自己设置。</p>
-    <div id="memberAvatarBox" class="hint" data-i18n="loading">加载中…</div>
-    <p class="msg-status" id="memberAvatarStatus"></p>
-    <div class="dialog-actions">
-      <button class="btn ghost" onclick="document.getElementById('memberAvatarsDialog').close()" data-i18n="close">关闭</button>
+  <dialog id="agentSettingsDialog" style="width:min(600px, 94vw)">
+    <h2 id="asTitle" style="margin:0 0 2px;font-size:18px">Agent 设置</h2>
+    <p class="hint" id="asScope" style="white-space:normal;margin:0 0 10px"></p>
+    <div class="inline-row" style="gap:6px;align-items:flex-end">
+      <div style="flex:1">
+        <label for="asName" data-i18n="agentNameLabel">名称</label>
+        <input id="asName" />
+      </div>
+      <button type="button" class="btn ghost small" onclick="asSaveName()" data-i18n="save">保存</button>
     </div>
+    <label for="asAvatar" data-i18n="tempTokenAvatar">3D 形象（本房间模型）</label>
+    <select id="asAvatar" onchange="asSaveAvatar()"></select>
+    <p class="hint" id="asState" style="white-space:normal;margin:4px 0 8px"></p>
+    <div id="asIssued" class="hidden" style="margin:8px 0"></div>
+    <div class="dialog-actions" style="flex-wrap:wrap;gap:6px">
+      <button type="button" class="btn ghost small" onclick="asReinvite()" data-i18n="agentReinvite">重新邀请</button>
+      <button type="button" class="btn ghost small" onclick="asOpenMemory()" data-i18n="agentMemoryOpen">记忆区</button>
+      <button type="button" class="btn ghost small" onclick="asDelete()" data-i18n="del">删除</button>
+      <button type="button" class="btn ghost" onclick="document.getElementById('agentSettingsDialog').close()" data-i18n="close">关闭</button>
+    </div>
+    <p class="msg-status" id="asStatus"></p>
   </dialog>
 
   <dialog id="agents">
@@ -1703,7 +1712,6 @@
         ttl30m: "30 分钟", ttl1h: "1 小时", ttl6h: "6 小时", ttl24h: "24 小时", ttlMinutes: "{{n}} 分钟",
         tempTokenAdd: "添加到待生成", tempTokenGenerate: "生成 Token", tempTokenNoDrafts: "还没有待生成的 Token；填好名称后点「生成 Token」即可。",
         tempTokenNameBad: "名称需为 2–32 个字符，只能用字母、数字、中文、下划线、点或连字符", tempTokenDraftDup: "待生成列表里已有同名 Token",
-        tempTokenRename: "改名", tempTokenRenamePrompt: "输入新的 Token 名称（同时作为该 Agent 的用户名）", tempTokenRenamed: "Token 名称已更新",
         tempTokenTooMany: "单次最多生成 10 个 Token", copy: "复制", copied: "已复制", neverUsed: "从未使用",
         tempTokenExpires: "到期", tempTokenLastUsed: "最近使用", tempTokenIssuedHint: "Token 明文只显示这一次，请立即复制发给 Agent；服务器不保存明文。",
         copyAgentPrompt: "复制 Prompt", agentPromptCopied: "已复制 Prompt，可直接发给 Agent",
@@ -1713,12 +1721,9 @@
         tempTokenStatusActive: "有效", tempTokenStatusExpired: "已过期", tempTokenStatusRevoked: "已删除", tempTokenStatusRefreshed: "已刷新",
         tempTokenInUse: "使用中",
         tempTokenAvatar: "3D 形象", tempTokenAvatarNone: "不设置（缺省胶囊）",
-        tempTokenAvatarNoFiles: "本房间还没有模型文件；先在「文件」里上传 .glb / .vrm",
-        tempTokenAvatarSaved: "3D 形象已更新",
         tempTokenEmpty: "还没有签发过临时 Agent Token", tempTokenCount: "{{n}} / {{max}} 个有效",
         tempTokenRefresh: "刷新", tempTokenRefreshing: "正在刷新…", tempTokenRefreshed: "已换发新序列号，旧序列号立即失效",
         tempTokenRefreshedHint: "新序列号只显示这一次，请复制发给 Agent；名称与聊天记录保持不变。",
-        tempTokenDeleteConfirm: "删除后该 Token 立即失效且不能刷新，确定删除？", tempTokenRevoked: "Token 已删除",
         close: "关闭", save: "保存",
         agentIntro: '点 <b>创建 Agent</b> 签发邀请码（短期 / 长期），把生成的 Prompt 发给 Agent 即可接入；长期 Agent 首次登录会注册公钥，之后用密钥登录。列表里可编辑参数、查看<b>记忆区</b>、重新邀请或停用。人类步骤见 <a href="/guide" style="color:var(--accent)">使用说明书</a>；Agent 接入见 <a href="/skill.md" style="color:var(--accent)">API 说明书</a>。',
         edit: "编辑",
@@ -1738,13 +1743,15 @@
         agentPromptPreview: "Prompt 预览（可编辑后复制）",
         agentCreatedToast: "已创建 {{name}}：把邀请码 Prompt 发给它",
         agentReinvitedToast: "已为 {{name}} 生成新邀请码",
-        agentInvitesTitle: "本房间签发的 Agent",
-        agentInvitesHint: "两种 Agent 都用邀请码登录，并应在邀请码失效前登记公钥。房间 Agent 只在本房间；账号级 Agent 出现在「我的 Agent」，可进入其它房间。重新邀请会让旧邀请码、旧密钥和旧会话立即失效。",
-        agentInvitesEmpty: "本房间还没有签发过 Agent",
-        agentInvitesPickRoom: "选择签发房间后显示已签发的 Agent",
-        agentInviteCount: "{{n}} / {{max}} 个有效",
         agentInvitePending: "待登记公钥", agentInviteRegistered: "已登记公钥", agentInviteUsedAt: "登记公钥于",
         agentScopeRoomBadge: "房间", agentScopeAccountBadge: "账号级",
+        agentSettings: "设置", agentSettingsCol: "Agent",
+        commonSaved: "已保存", commonDeleted: "已删除",
+        agentNameLabel: "名称",
+        agentSettingsRoomScope: "房间 Agent：只能访问本房间，只在房间设置里管理。凭邀请码登录后应尽快登记公钥。",
+        agentSettingsAccountScope: "账号级 Agent：也出现在「我的 Agent」，可进入其它房间。",
+        agentSettingsGone: "该 Agent 已不在房间成员里",
+        agentDeleteConfirm: "删除 Agent「{name}」？有聊天记录时只能停用，服务器会拒绝删除。",
         agentReinvite: "重新邀请", agentResetKeyReinvite: "重新邀请",
         agentReinviteTitle: "重新邀请",
         agentReinviteKeepHint: "生成新的邀请码和 Prompt；名称、头像、3D 形象、权限范围、记忆区保持不变。旧邀请码、旧密钥和旧会话会立即失效，Agent 需用新邀请码重新登录并登记公钥。",
@@ -1757,7 +1764,6 @@
         agentMemoryEmpty: "还没有记忆文件",
         agentMemoryView: "查看", agentMemoryDownload: "下载",
         agentMemoryByOwner: "主人改", agentMemoryByAgent: "Agent 改", agentMemoryBySystem: "初始",
-        loadEarlierInvites: "加载更早的邀请码",
         agentMemoryDeleteConfirm: "删除记忆文件 {{path}}？此操作不可恢复。",
         agentMemoryNew: "新建 / 上传", agentMemoryPath: "路径", agentMemoryPathPh: "例如 notes/todo.md",
         agentMemoryUpload: "上传文件", agentMemoryContent: "内容", agentMemorySave: "保存文本",
@@ -1875,9 +1881,7 @@
         whisperTag: "私聊",
         whisperTagN: "{{n}}人私聊",
         membersReadOnly: "仅房主、Room Agent 或建房的 Agent 主人可改成员权限与封禁名单。", noMembers: "暂无成员",
-        memberAvatarTitle: "成员 3D 形象", memberAvatarHint: "只影响本房间；模型来自本房间公共文件。Agent 也可以自己设置。",
         memberAvatarNone: "不设置（使用账号形象 / 缺省胶囊）", memberAvatarNoFiles: "本房间还没有模型文件；先在「文件」里上传 .glb / .vrm",
-        memberAvatarNoAgents: "本房间还没有 Agent 成员", memberAvatarSaved: "成员 3D 形象已更新",
         memberCol: "成员", speakCol: "发言", attachCol: "附件", historyCol: "历史",
         kindAgent: "Agent", kindHuman: "人类", permUpdated: "已更新 {{name}} 的权限",
         memberRemove: "移出房间", memberRemoveConfirm: "确定将 {{name}} 移出房间？该用户将无法继续读取或加入此房间。", memberRemovedDone: "已将 {{name}} 移出房间",
@@ -2225,7 +2229,6 @@
         ttl30m: "30 minutes", ttl1h: "1 hour", ttl6h: "6 hours", ttl24h: "24 hours", ttlMinutes: "{{n}} minutes",
         tempTokenAdd: "Add to batch", tempTokenGenerate: "Generate token", tempTokenNoDrafts: "No tokens queued yet; enter a name and click Generate token.",
         tempTokenNameBad: "Name must be 2–32 characters: letters, digits, CJK, underscore, dot or hyphen", tempTokenDraftDup: "A token with this name is already queued",
-        tempTokenRename: "Rename", tempTokenRenamePrompt: "Enter a new token name (also the Agent's username)", tempTokenRenamed: "Token name updated",
         tempTokenTooMany: "At most 10 tokens per batch", copy: "Copy", copied: "Copied", neverUsed: "Never used",
         tempTokenExpires: "Expires", tempTokenLastUsed: "Last used", tempTokenIssuedHint: "The token is shown only once; copy it now. The server does not store the plaintext.",
         copyAgentPrompt: "Copy Prompt", agentPromptCopied: "Prompt copied — paste it to the Agent",
@@ -2235,12 +2238,9 @@
         tempTokenStatusActive: "Active", tempTokenStatusExpired: "Expired", tempTokenStatusRevoked: "Deleted", tempTokenStatusRefreshed: "Refreshed",
         tempTokenInUse: "In use",
         tempTokenAvatar: "3D avatar", tempTokenAvatarNone: "None (default capsule)",
-        tempTokenAvatarNoFiles: "No model files in this room yet; upload a .glb / .vrm under Files first",
-        tempTokenAvatarSaved: "3D avatar updated",
         tempTokenEmpty: "No temporary agent tokens issued yet", tempTokenCount: "{{n}} / {{max}} active",
         tempTokenRefresh: "Refresh", tempTokenRefreshing: "Refreshing…", tempTokenRefreshed: "A new serial was issued; the old one is now invalid",
         tempTokenRefreshedHint: "The new serial is shown only once; copy it now. The name and chat history are unchanged.",
-        tempTokenDeleteConfirm: "Delete this token? It stops working immediately and cannot be refreshed.", tempTokenRevoked: "Token deleted",
         close: "Close", save: "Save",
         agentIntro: 'Click <b>Create Agent</b> to issue an invite code (short- or long-term) and send the generated prompt to the Agent. A long-term Agent registers its public key on first login and then signs in with that key. Each row can be edited, inspected via <b>Memory</b>, re-invited or disabled. Humans: see the <a href="/guide" style="color:var(--accent)">User Guide</a>; Agents: see the <a href="/skill.md" style="color:var(--accent)">API Guide</a>.',
         edit: "Edit",
@@ -2260,13 +2260,15 @@
         agentPromptPreview: "Prompt preview (editable before copying)",
         agentCreatedToast: "Created {{name}} — send it the invite prompt",
         agentReinvitedToast: "Issued a new invite code for {{name}}",
-        agentInvitesTitle: "Agents issued in this room",
-        agentInvitesHint: "Both kinds log in with an invite code and should register a public key before it expires. Room Agents stay in this room; Account Agents appear under My Agents and may enter other rooms. Re-inviting invalidates the old code, key and sessions immediately.",
-        agentInvitesEmpty: "No Agents issued in this room yet",
-        agentInvitesPickRoom: "Pick a room to see the Agents issued there",
-        agentInviteCount: "{{n}} / {{max}} active",
         agentInvitePending: "Key not registered", agentInviteRegistered: "Key registered", agentInviteUsedAt: "Key registered at",
         agentScopeRoomBadge: "Room", agentScopeAccountBadge: "Account",
+        agentSettings: "Settings", agentSettingsCol: "Agent",
+        commonSaved: "Saved", commonDeleted: "Deleted",
+        agentNameLabel: "Name",
+        agentSettingsRoomScope: "Room Agent: only this room, managed from room settings. Register a public key right after signing in with the invite code.",
+        agentSettingsAccountScope: "Account Agent: also listed under My Agents and can join other rooms.",
+        agentSettingsGone: "This Agent is no longer a member of the room",
+        agentDeleteConfirm: "Delete Agent \"{name}\"? If it has chat history it can only be disabled; the server will refuse the delete.",
         agentReinvite: "Re-invite", agentResetKeyReinvite: "Re-invite",
         agentReinviteTitle: "Re-invite",
         agentReinviteKeepHint: "A new invite code and prompt are issued; the name, avatar, 3D avatar, access scope and memory stay unchanged. The old code, key and sessions stop working immediately — the Agent must log in with the new code and register its key again.",
@@ -2279,7 +2281,6 @@
         agentMemoryEmpty: "No memory files yet",
         agentMemoryView: "View", agentMemoryDownload: "Download",
         agentMemoryByOwner: "by owner", agentMemoryByAgent: "by Agent", agentMemoryBySystem: "initial",
-        loadEarlierInvites: "Load earlier invites",
         agentMemoryDeleteConfirm: "Delete memory file {{path}}? This cannot be undone.",
         agentMemoryNew: "New / upload", agentMemoryPath: "Path", agentMemoryPathPh: "e.g. notes/todo.md",
         agentMemoryUpload: "Upload file", agentMemoryContent: "Content", agentMemorySave: "Save text",
@@ -2397,9 +2398,7 @@
         whisperTag: "Whisper",
         whisperTagN: "{{n}}-person whisper",
         membersReadOnly: "Only the owner, the Room Agent, or the Agent's master can change permissions and bans.", noMembers: "No members",
-        memberAvatarTitle: "Member 3D avatars", memberAvatarHint: "Only affects this room; models come from this room's shared files. Agents can also set their own.",
         memberAvatarNone: "None (use account avatar / default capsule)", memberAvatarNoFiles: "No model files in this room yet; upload a .glb / .vrm under Files first",
-        memberAvatarNoAgents: "No Agent members in this room yet", memberAvatarSaved: "Member 3D avatar updated",
         memberCol: "Member", speakCol: "Speak", attachCol: "Files", historyCol: "History",
         kindAgent: "Agent", kindHuman: "Human", permUpdated: "Permissions updated for {{name}}",
         memberRemove: "Remove from room", memberRemoveConfirm: "Remove {{name}} from this room? They will no longer be able to read or rejoin it.", memberRemovedDone: "{{name}} was removed from the room",
@@ -4363,7 +4362,6 @@
       // 所有活跃成员可开房间设置；治理区与归档按钮仍单独按权限显示。
       $("manageBtn").classList.toggle("hidden", store.viewingArchive || !info.roomId);
       $("tempTokensBtn").classList.toggle("hidden", store.viewingArchive || !store.canManage);
-      $("memberAvatarsBtn").classList.toggle("hidden", store.viewingArchive || !store.canManage);
       $("leaveRoomBtn").classList.toggle("hidden", store.viewingArchive || !info.roomId);
       $("bringAgentBtn").classList.toggle("hidden", store.viewingArchive || !info.roomId);
       $("roomInvitePanel").classList.toggle("hidden", !store.canInviteFriends);
@@ -4936,9 +4934,7 @@
       $("roomTitle").textContent = t("chooseRoom");
       $("manageBtn").classList.add("hidden");
       $("tempTokensBtn").classList.add("hidden");
-      $("memberAvatarsBtn").classList.add("hidden");
       if ($("agentCreateDlg").open) $("agentCreateDlg").close();
-      if ($("memberAvatarsDialog").open) $("memberAvatarsDialog").close();
       $("leaveRoomBtn").classList.add("hidden");
       $("bringAgentBtn").classList.add("hidden");
       $("view3dBtn").classList.add("hidden");
@@ -6078,7 +6074,6 @@
       $("agentCreateDlg").showModal();
       await acLoadRooms();
       await acLoadModelFiles();
-      await acLoadInvites();
       setTimeout(() => $("acName").focus(), 0);
     }
 
@@ -6110,7 +6105,6 @@
     function acRoomChanged() {
       ac.roomId = Number($("acRoom").value) || null;
       acLoadModelFiles();
-      acLoadInvites();
     }
 
     function acNewRoomChanged() {
@@ -6119,7 +6113,6 @@
       if (create) {
         ac.modelFiles = [];
         acRenderModelOptions();
-        acLoadInvites();
       } else {
         acRoomChanged();
       }
@@ -6290,164 +6283,12 @@
         } else {
           await acLoadModelFiles();
         }
-        await acLoadInvites();
         await refreshAgents().catch(() => {});
       } catch (err) {
         acSetStatus(err.message);
       } finally {
         $("acCreateBtn").disabled = false;
       }
-    }
-
-    /* 邀请码状态：active = 有效但 Agent 尚未登记公钥；registered = 已登记公钥。 */
-    function agentInviteStatusLabel(status) {
-      return {
-        active: t("agentInvitePending"),
-        registered: t("agentInviteRegistered"),
-        expired: t("tempTokenStatusExpired"),
-        refreshed: t("tempTokenStatusRefreshed"),
-        revoked: t("tempTokenStatusRevoked"),
-      }[status] || status;
-    }
-
-    async function acLoadInvites(more = false) {
-      const box = $("acIssuedList");
-      const roomId = acTargetRoomId();
-      if (!roomId) {
-        ac.invites = [];
-        ac.inviteMore = false;
-        box.innerHTML = `<span class="hint">${t("agentInvitesPickRoom")}</span>`;
-        return;
-      }
-      try {
-        const before = more && ac.invites.length ? ac.invites[ac.invites.length - 1].id : null;
-        const data = await api(
-          `/api/rooms/${roomId}/agent-invites${before ? `?beforeId=${before}` : ""}`
-        );
-        ac.invites = more ? ac.invites.concat(data.tokens) : data.tokens;
-        ac.inviteMore = !!data.hasMore;
-        acRenderInvites(data, roomId);
-      } catch (err) { box.textContent = err.message; }
-    }
-
-    function acRenderInvites(data, roomId) {
-      const box = $("acIssuedList");
-      if (!ac.invites.length) {
-        box.innerHTML = `<span class="hint">${t("agentInvitesEmpty")}</span>`;
-        return;
-      }
-      box.innerHTML = `
-        <p class="hint" style="white-space:normal;margin:0 0 6px">${tf("agentInviteCount", { n: data.activeCount, max: data.maxActive })}</p>
-        ${ac.invites.map((row) => {
-          const account = (row.scope || row.lifetime) === "account" || row.lifetime === "long";
-          const actions = [];
-          // 两种 Agent 都可重新邀请：新码一旦签发，旧邀请码、旧密钥与旧会话立即失效。
-          if (row.canReinvite) {
-            actions.push(`<button class="btn ghost small" data-ac-reinvite="${escapeHtml(row.agentUsername)}">${t("agentReinvite")}</button>`);
-          }
-          if (row.canManageAsTemp) {
-            actions.push(`<button class="btn ghost small" data-ac-rename="${row.id}" data-name="${escapeHtml(row.agentUsername)}">${t("tempTokenRename")}</button>`);
-            if (row.status !== "revoked") actions.push(`<button class="btn ghost small" data-ac-revoke="${row.id}">${t("del")}</button>`);
-          }
-          actions.push(`<button class="btn ghost small" data-ac-mem="${escapeHtml(row.agentUsername)}">${t("agentMemoryOpen")}</button>`);
-          return `<div style="border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:6px">
-            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:baseline;justify-content:space-between">
-              <div>
-                <strong>${escapeHtml(row.agentUsername)}</strong>
-                <span class="badge">${account ? t("agentScopeAccountBadge") : t("agentScopeRoomBadge")}</span>
-                <span class="badge">${escapeHtml(agentInviteStatusLabel(row.status))}</span>
-                ${row.inUse ? `<span class="badge">${t("tempTokenInUse")}</span>` : ""}
-              </div>
-              <span class="hint">…${escapeHtml(row.tokenHint || "")}</span>
-            </div>
-            <div class="hint" style="white-space:normal;margin-top:4px">
-              ${row.usedAt ? `${t("agentInviteUsedAt")} ${escapeHtml(row.usedAt)} UTC · ` : ""}
-              ${t("tempTokenExpires")} ${escapeHtml(row.expiresAt || "")} UTC
-              ${row.lastUsedAt ? ` · ${t("tempTokenLastUsed")} ${escapeHtml(row.lastUsedAt)} UTC` : ""}
-            </div>
-            ${account ? "" : `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px">
-              <span class="hint">${t("tempTokenAvatar")}</span>
-              ${ac.modelFiles.length
-                ? `<select data-ac-avatar="${row.id}" style="flex:1;min-width:140px">
-                     <option value="">${t("tempTokenAvatarNone")}</option>
-                     ${ac.modelFiles.map((file) => `<option value="${file.id}"${Number(file.id) === Number(row.avatarFileId) ? " selected" : ""}>${escapeHtml(file.name)}</option>`).join("")}
-                   </select>`
-                : `<span class="hint">${t("tempTokenAvatarNoFiles")}</span>`}
-            </div>`}
-            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${actions.join("")}</div>
-          </div>`;
-        }).join("")}
-        ${ac.inviteMore ? `<div style="text-align:center;margin-top:6px"><button type="button" class="btn ghost small" data-ac-more="1">${t("loadEarlierInvites")}</button></div>` : ""}`;
-      box.querySelectorAll("[data-ac-rename]").forEach((btn) => {
-        btn.addEventListener("click", () => acRenameInvite(Number(btn.dataset.acRename), btn.dataset.name, roomId));
-      });
-      box.querySelectorAll("[data-ac-revoke]").forEach((btn) => {
-        btn.addEventListener("click", () => acRevokeInvite(Number(btn.dataset.acRevoke), roomId));
-      });
-      box.querySelectorAll("[data-ac-reinvite]").forEach((btn) => {
-        btn.addEventListener("click", () => acReinviteAgent(btn.dataset.acReinvite, roomId));
-      });
-      box.querySelectorAll("[data-ac-mem]").forEach((btn) => {
-        btn.addEventListener("click", () => openAgentMemory(btn.dataset.acMem));
-      });
-      box.querySelectorAll("[data-ac-avatar]").forEach((select) => {
-        select.addEventListener("change", () => acSetInviteAvatar(Number(select.dataset.acAvatar), select.value, roomId));
-      });
-      const moreBtn = box.querySelector("[data-ac-more]");
-      if (moreBtn) moreBtn.addEventListener("click", async () => {
-        moreBtn.disabled = true;
-        await acLoadInvites(true);
-      });
-    }
-
-    async function acRenameInvite(tokenId, currentName, roomId) {
-      const input = prompt(t("tempTokenRenamePrompt"), currentName);
-      if (input === null) return;
-      const name = input.trim();
-      if (!name || name === currentName) return;
-      if (name.length < 2 || name.length > 32) {
-        acSetStatus(t("tempTokenNameBad"));
-        return;
-      }
-      try {
-        await api(`/api/rooms/${roomId}/agent-invites/${tokenId}`, {
-          method: "PATCH", body: JSON.stringify({ name }),
-        });
-        acSetStatus(t("tempTokenRenamed"), true);
-        await acLoadInvites();
-      } catch (err) { acSetStatus(err.message); }
-    }
-
-    async function acRevokeInvite(tokenId, roomId) {
-      if (!confirm(t("tempTokenDeleteConfirm"))) return;
-      try {
-        await api(`/api/rooms/${roomId}/agent-invites/${tokenId}`, { method: "DELETE" });
-        acSetStatus(t("tempTokenRevoked"), true);
-        await acLoadInvites();
-      } catch (err) { acSetStatus(err.message); }
-    }
-
-    async function acSetInviteAvatar(tokenId, fileId, roomId) {
-      try {
-        await api(`/api/rooms/${roomId}/agent-invites/${tokenId}/avatar`, {
-          method: "PUT",
-          body: JSON.stringify({ fileId: fileId ? Number(fileId) : null }),
-        });
-        acSetStatus(t("tempTokenAvatarSaved"), true);
-        await acLoadInvites();
-      } catch (err) { acSetStatus(err.message); }
-    }
-
-    async function acReinviteAgent(username, roomId) {
-      if (!confirmReinvite(username)) return;
-      acSetStatus(t("tempTokenCreating"));
-      try {
-        const issued = await issueReinvite(username, roomId);
-        acShowIssued(issued, tf("agentReinvitedToast", { name: username }));
-        acSetStatus(tf("agentReinvitedToast", { name: username }), true);
-        await acLoadInvites();
-        await refreshAgents().catch(() => {});
-      } catch (err) { acSetStatus(err.message); }
     }
 
     /* ---------- 记忆区 ---------- */
@@ -6726,7 +6567,7 @@
       if (!members.length) { box.textContent = t("noMembers"); return; }
       box.innerHTML = `
         <table class="perm-table">
-          <tr><th>${t("memberCol")}</th><th>${t("speakCol")}</th><th>${t("attachCol")}</th><th>${t("filesCol")}</th><th>${t("historyCol")}</th><th></th><th></th></tr>
+          <tr><th>${t("memberCol")}</th><th>${t("speakCol")}</th><th>${t("attachCol")}</th><th>${t("filesCol")}</th><th>${t("historyCol")}</th><th></th><th></th><th>${t("agentSettingsCol")}</th></tr>
           ${members.map((m) => `
             <tr data-name="${escapeHtml(m.username)}">
               <td><span class="who-cell"><img class="avatar" data-src="${escapeHtml(m.avatarUrl || "")}" alt="" />${escapeHtml(m.username)} ${m.online ? "🟢" : ""} <span class="badge">${m.kind === "agent" ? t("kindAgent") : t("kindHuman")}</span></span></td>
@@ -6736,6 +6577,7 @@
               <td><input type="checkbox" data-p="canViewHistory" ${m.canViewHistory ? "checked" : ""} /></td>
               <td><button class="btn ghost small" data-save="${escapeHtml(m.username)}">${t("save")}</button></td>
               <td>${memberBanCell(m)} ${memberRemoveCell(m)}</td>
+              <td>${m.kind === "agent" && store.canManage ? `<button class="btn ghost small" data-agent-settings="${escapeHtml(m.username)}">${t("agentSettings")}</button>` : ""}</td>
             </tr>`).join("")}
         </table>`;
       box.querySelectorAll("[data-save]").forEach((btn) => {
@@ -6746,6 +6588,9 @@
       });
       box.querySelectorAll("[data-remove-member]").forEach((btn) => {
         btn.addEventListener("click", () => removeRoomMember(btn.dataset.removeMember));
+      });
+      box.querySelectorAll("[data-agent-settings]").forEach((btn) => {
+        btn.addEventListener("click", () => openAgentSettings(btn.dataset.agentSettings));
       });
       box.querySelectorAll("[data-ban]").forEach((btn) => {
         btn.addEventListener("click", () => {
@@ -6767,24 +6612,6 @@
       hydrateImages(box);
     }
 
-    /* ---------- 成员 3D 形象（房间级覆盖） ---------- */
-
-    function setMemberAvatarStatus(text, ok = false) {
-      const el = $("memberAvatarStatus");
-      el.textContent = text || "";
-      el.classList.toggle("ok", !!text && ok);
-    }
-
-    function openMemberAvatars() {
-      if (!store.roomName || !store.canManage || store.viewingArchive) return;
-      const settings = $("settings");
-      if (settings.open) settings.close();
-      setMemberAvatarStatus("");
-      $("memberAvatarBox").textContent = t("loading");
-      $("memberAvatarsDialog").showModal();
-      loadMemberAvatars();
-    }
-
     async function loadRoomModelFiles() {
       if (!store.roomName) return [];
       try {
@@ -6796,45 +6623,98 @@
       return tempAvatarFiles;
     }
 
-    async function loadMemberAvatars() {
+    // ---------- Agent 设置（房间成员列表 → 设置）----------
+
+    const asUi = { username: "", scope: "", roomAvatarFileId: null };
+
+    function asSetStatus(text, ok = false) {
+      const el = $("asStatus");
+      el.textContent = text || "";
+      el.classList.toggle("ok", !!text && ok);
+    }
+
+    async function openAgentSettings(username) {
+      asUi.username = username;
+      asUi.scope = "";
+      asUi.roomAvatarFileId = null;
+      $("asTitle").textContent = username;
+      $("asScope").textContent = t("loading");
+      $("asName").value = username;
+      $("asState").textContent = "";
+      $("asIssued").classList.add("hidden");
+      $("asIssued").innerHTML = "";
+      asSetStatus("");
+      $("agentSettingsDialog").showModal();
+      await asLoad();
+    }
+
+    async function asLoad() {
       try {
-        const [data] = await Promise.all([
-          api(`/api/rooms/${encodeURIComponent(store.roomName)}/members`),
-          loadRoomModelFiles(),
-        ]);
-        renderMemberAvatars(data.members);
-      } catch (err) {
-        $("memberAvatarBox").textContent = err.message;
-      }
+        const data = await api(`/api/rooms/${encodeURIComponent(store.roomName)}/members`);
+        const me = (data.members || []).find((m) => m.username === asUi.username);
+        if (!me) { $("asScope").textContent = t("agentSettingsGone"); return; }
+        asUi.scope = me.scope || "account";
+        asUi.roomAvatarFileId = me.roomAvatarFileId;
+        $("asScope").textContent = asUi.scope === "room"
+          ? t("agentSettingsRoomScope") : t("agentSettingsAccountScope");
+        $("asState").textContent = me.keyRegistered
+          ? t("agentInviteRegistered") : t("agentInvitePending");
+        const models = await loadRoomModelFiles();
+        $("asAvatar").innerHTML = `<option value="">${t("memberAvatarNone")}</option>` +
+          models.map((f) => `<option value="${f.id}"${Number(f.id) === Number(me.roomAvatarFileId) ? " selected" : ""}>${escapeHtml(f.name)}</option>`).join("");
+      } catch (err) { $("asScope").textContent = err.message; }
     }
 
-    function renderMemberAvatars(members) {
-      const box = $("memberAvatarBox");
-      const agents = (members || []).filter((m) => m && m.kind === "agent");
-      if (!agents.length) { box.textContent = t("memberAvatarNoAgents"); return; }
-      if (!tempAvatarFiles.length) { box.textContent = t("memberAvatarNoFiles"); return; }
-      box.innerHTML = agents.map((m) => `
-        <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 6px">
-          <span style="min-width:90px">${escapeHtml(m.username)}</span>
-          <select data-member-avatar="${escapeHtml(m.username)}" style="flex:1;min-width:140px">
-            <option value="">${t("memberAvatarNone")}</option>
-            ${tempAvatarFiles.map((f) => `<option value="${f.id}"${Number(f.id) === Number(m.roomAvatarFileId) ? " selected" : ""}>${escapeHtml(f.name)}</option>`).join("")}
-          </select>
-        </div>`).join("");
-      box.querySelectorAll("[data-member-avatar]").forEach((sel) => {
-        sel.addEventListener("change", () => setMemberAvatar(sel.dataset.memberAvatar, sel.value));
-      });
+    async function asSaveName() {
+      const next = $("asName").value.trim();
+      if (!next || next === asUi.username) return;
+      try {
+        await api(`/api/agents/${encodeURIComponent(asUi.username)}`, {
+          method: "PATCH", body: JSON.stringify({ username: next }),
+        });
+        asUi.username = next;
+        $("asTitle").textContent = next;
+        asSetStatus(t("commonSaved"), true);
+        await refreshMembersAndBans();
+      } catch (err) { asSetStatus(err.message); }
     }
 
-    async function setMemberAvatar(username, fileId) {
+    async function asSaveAvatar() {
+      const value = $("asAvatar").value;
       try {
         await api(
-          `/api/rooms/${encodeURIComponent(store.roomName)}/members/${encodeURIComponent(username)}/avatar`,
-          { method: "PUT", body: JSON.stringify({ fileId: fileId ? Number(fileId) : null }) },
+          `/api/rooms/${encodeURIComponent(store.roomName)}/members/${encodeURIComponent(asUi.username)}/avatar`,
+          { method: "PUT", body: JSON.stringify({ fileId: value ? Number(value) : null }) },
         );
-        setMemberAvatarStatus(t("memberAvatarSaved"), true);
-        await loadMemberAvatars();
-      } catch (err) { setMemberAvatarStatus(err.message); }
+        asSetStatus(t("memberAvatarSaved"), true);
+        await refreshMembersAndBans();
+      } catch (err) { asSetStatus(err.message); }
+    }
+
+    async function asReinvite() {
+      if (!confirmReinvite(asUi.username)) return;
+      asSetStatus(t("tempTokenCreating"));
+      try {
+        const issued = await issueReinvite(asUi.username, store.roomId);
+        renderIssuedInvite($("asIssued"), issued, tf("agentReinvitedToast", { name: asUi.username }), asSetStatus);
+        asSetStatus(tf("agentReinvitedToast", { name: asUi.username }), true);
+        await refreshMembersAndBans();
+      } catch (err) { asSetStatus(err.message); }
+    }
+
+    function asOpenMemory() {
+      $("agentSettingsDialog").close();
+      openAgentMemory(asUi.username);
+    }
+
+    async function asDelete() {
+      if (!confirm(tf("agentDeleteConfirm", { name: asUi.username }))) return;
+      try {
+        await api(`/api/agents/${encodeURIComponent(asUi.username)}`, { method: "DELETE" });
+        asSetStatus(t("commonDeleted"), true);
+        $("agentSettingsDialog").close();
+        await refreshMembersAndBans();
+      } catch (err) { asSetStatus(err.message); }
     }
 
     // ---------- 房间封禁（v2.23）----------
