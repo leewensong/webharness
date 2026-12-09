@@ -5,6 +5,9 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+# 要以 webharness 运行：插件现在读 SQLite 判断停用状态，root 连接会生成 root 属主的 WAL/SHM。
+User=webharness
+Group=webharness
 WorkingDirectory=/opt/webharness
 Environment=WEBHARNESS_ROOT=/opt/webharness
 Environment=WEBHARNESS_SECRET_FILE=/opt/webharness/data/secret.key

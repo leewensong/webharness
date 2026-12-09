@@ -33,6 +33,8 @@ DEFAULT_SERVER = "https://webharness.chat"
 DEFAULT_DIR = Path.home() / ".webharness" / "tunnel"
 # frpc 的 token 只用于 Login；提前 5 分钟换一次，避免重连时 token 过期。
 TOKEN_REFRESH_MARGIN_SECONDS = 300
+# 运行期间定期问一次控制面，停用/换密钥后能在 1 分钟内自己断开并等待恢复。
+STATUS_CHECK_SECONDS = 60
 
 
 class TunnelError(RuntimeError):
@@ -180,6 +182,17 @@ class TunnelClient:
             self.login()
         return self._request("GET", "/api/tunnel/me", token=self._token)
 
+    def _ensure_active(self) -> None:
+        """停用或换了密钥就别再挂着：终止 frpc，交给外层退避重试。"""
+        try:
+            state = self._request("GET", "/api/tunnel/me", token=self._token)
+        except TunnelError as exc:
+            if str(exc).startswith(("401", "403")):
+                raise TunnelError("隧道已被停用或密钥已更换，等待恢复") from exc
+            return  # 网络抖动：下一轮再查
+        if state.get("status") != "active":
+            raise TunnelError("隧道已被停用，等待恢复")
+
     # ---------- frpc ----------
 
     def write_frpc_config(self, info: dict, local_port: int, path: str | os.PathLike[str]) -> Path:
@@ -230,11 +243,15 @@ class TunnelClient:
                     process = subprocess.Popen([binary, "-c", str(config)])
                     lifetime = max(60, int(info.get("expiresIn") or 3600) - TOKEN_REFRESH_MARGIN_SECONDS)
                     deadline = time.monotonic() + lifetime
+                    next_check = time.monotonic() + STATUS_CHECK_SECONDS
                     try:
                         while time.monotonic() < deadline:
                             code = process.poll()
                             if code is not None:
                                 raise TunnelError(f"frpc 退出（{code}），{backoff} 秒后重试")
+                            if time.monotonic() >= next_check:
+                                next_check = time.monotonic() + STATUS_CHECK_SECONDS
+                                self._ensure_active()
                             time.sleep(1)
                     finally:
                         if process.poll() is None:

@@ -17,7 +17,7 @@ from urllib.parse import urlsplit
 ROOT = Path(os.environ.get("WEBHARNESS_ROOT") or Path(__file__).resolve().parent.parent)
 sys.path.insert(0, str(ROOT))
 
-from app.tunnel import evaluate_plugin_request  # noqa: E402
+from app.tunnel import auth_state, evaluate_plugin_request  # noqa: E402
 
 MAX_BODY_BYTES = 256 * 1024
 
@@ -35,7 +35,7 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(length))
             if os.environ.get("TUNNEL_AUTH_DEBUG") == "1":
                 print(json.dumps(body, ensure_ascii=False), file=sys.stderr, flush=True)
-            result = evaluate_plugin_request(body)
+            result = evaluate_plugin_request(body, lookup=auth_state)
         except Exception:
             result = {"reject": True, "reject_reason": "bad plugin request"}
         self._send(200, result)

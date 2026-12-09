@@ -1,0 +1,11 @@
+# 停用隧道时 webharness 会原子替换 data/tunnel-blocked.map；
+# 本 path 单元检测到变化后由 root 执行 nginx -t + reload，让网关立即 503。
+[Unit]
+Description=Watch webharness tunnel block map
+
+[Path]
+PathModified=/opt/webharness/data/tunnel-blocked.map
+Unit=tunnel-block-reload.service
+
+[Install]
+WantedBy=paths.target

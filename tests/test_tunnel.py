@@ -74,6 +74,9 @@ class TunnelTests(unittest.TestCase):
             "/api/tunnel/enroll", json={"token": token, "publicKey": key.public_pem}
         )
 
+    def block_map(self) -> str:
+        return (Path(db.DATA_DIR) / "tunnel-blocked.map").read_text("utf-8")
+
     def agent_login(self, key, name):
         challenge = self.client.post("/api/agent-auth/challenge", json={"username": name})
         self.assertEqual(challenge.status_code, 200, challenge.text)
@@ -281,6 +284,96 @@ class TunnelTests(unittest.TestCase):
             self.client.post("/api/tunnel/token", headers=self.agent_login(new_key, "switchme")).status_code,
             200,
         )
+
+    def test_plugin_state_lookup_revokes_disabled_and_old_tokens(self):
+        issued = self.create_name("revoked").json()
+        self.assertIn("revoked.webharness.chat 1;", self.block_map())  # 未激活也要阻断
+
+        key = AgentKey()
+        enrolled = self.enroll(issued["token"], key).json()
+        agent_id = enrolled["userId"]
+        self.assertNotIn("revoked.webharness.chat 1;", self.block_map())
+
+        headers = self.agent_login(key, "revoked")
+        old_token = self.client.post("/api/tunnel/token", headers=headers).json()["token"]
+        login_body = {
+            "op": "Login",
+            "content": {"user": "revoked", "metas": {"token": old_token}},
+        }
+        allow = tunnel.evaluate_plugin_request(login_body, lookup=tunnel.auth_state)
+        self.assertFalse(allow["reject"], allow)
+
+        # 插件状态查询能识别停用；查询失败一律拒绝。
+        state = tunnel.auth_state("revoked")
+        self.assertEqual(state, {"status": "active", "agentUserId": agent_id, "epoch": 0})
+        self.assertIsNone(tunnel.auth_state("nobody"))
+        failed = tunnel.evaluate_plugin_request(
+            login_body, lookup=lambda name: (_ for _ in ()).throw(RuntimeError("db down"))
+        )
+        self.assertTrue(failed["reject"], failed)
+
+        disabled = self.client.patch(
+            "/api/tunnel/names/revoked", headers=self.headers, json={"status": "disabled"}
+        )
+        self.assertEqual(disabled.status_code, 200, disabled.text)
+        self.assertIn("revoked.webharness.chat 1;", self.block_map())
+        self.assertIn("revoked.xr2.chat 1;", self.block_map())
+        revoked = tunnel.evaluate_plugin_request(login_body, lookup=tunnel.auth_state)
+        self.assertTrue(revoked["reject"], revoked)
+        # NewProxy 即便没带 token，也要按状态拦下。
+        proxy = tunnel.evaluate_plugin_request(
+            {
+                "op": "NewProxy",
+                "content": {
+                    "user": "revoked",
+                    "proxy_type": "http",
+                    "custom_domains": ["revoked.webharness.chat"],
+                },
+            },
+            lookup=tunnel.auth_state,
+        )
+        self.assertTrue(proxy["reject"], proxy)
+
+        # 重新启用后，旧 token 的 epoch 已经落后，仍然被拒；新 token 才能用。
+        enabled = self.client.patch(
+            "/api/tunnel/names/revoked", headers=self.headers, json={"status": "active"}
+        )
+        self.assertEqual(enabled.status_code, 200, enabled.text)
+        self.assertNotIn("revoked.webharness.chat 1;", self.block_map())
+        still_revoked = tunnel.evaluate_plugin_request(login_body, lookup=tunnel.auth_state)
+        self.assertTrue(still_revoked["reject"], still_revoked)
+
+        fresh = self.agent_login(key, "revoked")
+        fresh_token = self.client.post("/api/tunnel/token", headers=fresh).json()["token"]
+        allow_again = tunnel.evaluate_plugin_request(
+            {"op": "Login", "content": {"user": "revoked", "metas": {"token": fresh_token}}},
+            lookup=tunnel.auth_state,
+        )
+        self.assertFalse(allow_again["reject"], allow_again)
+
+    def test_block_map_render_and_delete(self):
+        self.create_name("mapme")
+        self.assertIn("mapme.webharness.chat 1;", self.block_map())
+        self.assertIn("mapme.xr2.chat 1;", self.block_map())
+        self.assertEqual(
+            tunnel.render_block_map(["a"]).splitlines()[1:],
+            ["a.webharness.chat 1;", "a.xr2.chat 1;"],
+        )
+        self.client.delete("/api/tunnel/names/mapme", headers=self.headers)
+        self.assertNotIn("mapme.webharness.chat", self.block_map())
+
+        # 重新占名并注册：active 后解除阻断；resetKey 退回 reserved 再阻断。
+        again = self.create_name("mapme").json()
+        self.assertIn("mapme.webharness.chat 1;", self.block_map())
+        self.assertEqual(self.enroll(again["token"], AgentKey()).status_code, 200)
+        self.assertNotIn("mapme.webharness.chat 1;", self.block_map())
+        reset = self.client.post(
+            "/api/tunnel/names/mapme/reinvite",
+            headers=self.headers,
+            json={"resetKey": True},
+        )
+        self.assertEqual(reset.status_code, 200, reset.text)
+        self.assertIn("mapme.webharness.chat 1;", self.block_map())
 
     def test_delete_only_unenrolled_names(self):
         reserved = self.create_name("deleteme").json()

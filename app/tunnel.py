@@ -3,7 +3,9 @@
 控制面（webharness）与独立的 frps 鉴权插件共用本模块，避免两侧规则漂移。
 """
 
+import os
 import re
+from pathlib import Path
 
 from . import auth
 
@@ -51,6 +53,98 @@ def hosts(name: str) -> list[str]:
     return [f"{name}.{zone}" for zone in TUNNEL_ZONES]
 
 
+# ---------- 鉴权状态（frps 插件与控制面共用） ----------
+
+def auth_state(name: str) -> dict | None:
+    """子域名当前的鉴权状态；插件每次 Login/NewProxy 都查一次，停用立即生效。"""
+    from . import db
+
+    with db.get_db() as conn:
+        row = conn.execute(
+            """
+            SELECT t.status, t.agent_user_id, u.token_epoch
+            FROM tunnel_names t
+            LEFT JOIN users u ON u.id = t.agent_user_id
+            WHERE t.name = ? COLLATE NOCASE
+            """,
+            (name,),
+        ).fetchone()
+    if row is None:
+        return None
+    return {
+        "status": row["status"],
+        "agentUserId": row["agent_user_id"],
+        "epoch": int(row["token_epoch"] or 0),
+    }
+
+
+def _state_rejection(payload: dict | None, user: str, lookup) -> str | None:
+    if lookup is None:
+        return None
+    try:
+        state = lookup(user)
+    except Exception:
+        return "tunnel state unavailable"
+    if not state:
+        return "subdomain not registered"
+    if state.get("status") != "active":
+        return "tunnel disabled"
+    if payload is None:
+        return None
+    if state.get("agentUserId") is None or int(payload.get("uid") or 0) != int(state["agentUserId"]):
+        return "tunnel token revoked"
+    if int(payload.get("epoch") or 0) != int(state.get("epoch") or 0):
+        return "tunnel token revoked"
+    return None
+
+
+# ---------- 网关阻断表 ----------
+# 停用/待激活的子域名写进 nginx 的 map 文件，网关直接 503；
+# 这样即使 frpc 还连着 frps，公网流量也会立刻断掉（不依赖 frps 运行时删代理）。
+TUNNEL_BLOCK_FILE_ENV = "WEBHARNESS_TUNNEL_BLOCK_FILE"
+
+
+def block_file_path() -> Path:
+    override = os.environ.get(TUNNEL_BLOCK_FILE_ENV)
+    if override:
+        return Path(override)
+    from . import db
+
+    return db.DATA_DIR / "tunnel-blocked.map"
+
+
+def _blocked_names(conn) -> list[str]:
+    rows = conn.execute(
+        "SELECT name FROM tunnel_names WHERE status <> 'active' ORDER BY name"
+    ).fetchall()
+    return [row["name"] for row in rows]
+
+
+def render_block_map(names: list[str]) -> str:
+    lines = ["# 由 webharness 自动生成：非 active 的隧道子域名在网关直接 503。"]
+    for name in names:
+        for host in hosts(name):
+            lines.append(f"{host} 1;")
+    return "\n".join(lines) + "\n"
+
+
+def write_block_map(conn=None) -> Path:
+    """把当前非 active 的子域名同步到 nginx map 文件（原子替换）。"""
+    if conn is None:
+        from . import db
+
+        with db.get_db() as own:
+            names = _blocked_names(own)
+    else:
+        names = _blocked_names(conn)
+    path = block_file_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(render_block_map(names), "utf-8")
+    os.replace(tmp, path)
+    return path
+
+
 def _reject(reason: str) -> dict:
     return {"reject": True, "reject_reason": reason}
 
@@ -63,8 +157,11 @@ def _content_values(content: dict, *keys: str):
     return None
 
 
-def evaluate_plugin_request(body: dict) -> dict:
-    """frps HTTP Plugin 的纯函数入口；返回 frps 约定的 allow / reject 结构。"""
+def evaluate_plugin_request(body: dict, lookup=None) -> dict:
+    """frps HTTP Plugin 的纯函数入口；返回 frps 约定的 allow / reject 结构。
+
+    lookup(name) 返回 auth_state() 的结果；传 None 时只做签名校验（单测用）。
+    """
     op = str(body.get("op") or "")
     content = body.get("content") or {}
     if not isinstance(content, dict):
@@ -87,6 +184,9 @@ def evaluate_plugin_request(body: dict) -> dict:
             return _reject("invalid tunnel token")
         if name_error(user) is not None:
             return _reject("subdomain not allowed")
+        revoked = _state_rejection(payload, user, lookup)
+        if revoked:
+            return _reject(revoked)
         return {"reject": False, "unchange": True}
 
     if op == "NewProxy":
@@ -103,6 +203,7 @@ def evaluate_plugin_request(body: dict) -> dict:
         if not user or name_error(user) is not None:
             return _reject("subdomain not allowed")
         token = str(metas.get("token") or metas.get("authorization") or "") if isinstance(metas, dict) else ""
+        payload = None
         if token:
             payload = auth.verify_tunnel_token(token)
             if (
@@ -111,6 +212,9 @@ def evaluate_plugin_request(body: dict) -> dict:
                 or str(payload.get("username")) != user
             ):
                 return _reject("invalid tunnel token")
+        revoked = _state_rejection(payload, user, lookup)
+        if revoked:
+            return _reject(revoked)
         proxy_type = str(_content_values(content, "proxy_type", "proxyType") or "")
         if proxy_type != "http":
             return _reject("only http proxies are allowed")
