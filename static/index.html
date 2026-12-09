@@ -39,6 +39,7 @@
     }
     .beian a { color: var(--muted); text-decoration: none; }
     .beian a:hover { color: var(--text); text-decoration: underline; }
+    .beian .app-ver { margin-left: 8px; opacity: .65; }
     .auth-card {
       width: min(420px, 100%);
       background: color-mix(in srgb, var(--panel) 88%, transparent);
@@ -671,6 +672,7 @@
     </div>
     <footer class="beian">
       <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">浙ICP备2026060814号-2</a>
+      <span class="app-ver" id="appVersion"></span>
     </footer>
   </section>
 
@@ -9409,6 +9411,14 @@
 
     (async function boot() {
       applyI18n();
+      // 页脚显示后端版本：发布后据此确认浏览器拿到的不是旧页面。
+      fetch("/openapi.json", { cache: "no-store" })
+        .then((res) => res.json())
+        .then((spec) => {
+          const el = $("appVersion");
+          if (el && spec?.info?.version) el.textContent = "v" + spec.info.version;
+        })
+        .catch(() => {});
       await loadAuthChannels();
       window.__onMermaidReady();
       window.__onEchartsReady();
