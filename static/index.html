@@ -1105,7 +1105,7 @@
     </div>
     <div id="acIssued" class="hidden" style="margin:10px 0"></div>
     <h3 style="margin:14px 0 4px;font-size:14px" data-i18n="agentInvitesTitle">本房间签发的 Agent</h3>
-    <p class="hint" style="white-space:normal;margin:0 0 6px" data-i18n="agentInvitesHint">短期 Agent 只在本房间；长期 Agent 出现在「我的 Agent」，可进入其它房间。已激活的长期 Agent 换码需重置密钥。</p>
+    <p class="hint" style="white-space:normal;margin:0 0 6px" data-i18n="agentInvitesHint">两种 Agent 都用邀请码登录，并应在邀请码失效前登记公钥。房间 Agent 只在本房间；账号级 Agent 出现在「我的 Agent」，可进入其它房间。重新邀请会让旧邀请码、旧密钥和旧会话立即失效。</p>
     <div id="acIssuedList" class="hint" data-i18n="loading">加载中…</div>
   </dialog>
 
@@ -6365,7 +6365,7 @@
               ${t("tempTokenExpires")} ${escapeHtml(row.expiresAt || "")} UTC
               ${row.lastUsedAt ? ` · ${t("tempTokenLastUsed")} ${escapeHtml(row.lastUsedAt)} UTC` : ""}
             </div>
-            ${long ? "" : `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px">
+            ${account ? "" : `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin-top:6px">
               <span class="hint">${t("tempTokenAvatar")}</span>
               ${ac.modelFiles.length
                 ? `<select data-ac-avatar="${row.id}" style="flex:1;min-width:140px">
