@@ -18,7 +18,7 @@ VERSION="${1:-$(grep -oE 'version="[0-9.]+"' app/main.py | head -1 | grep -oE '[
 # 一起上线（当晚工作区混入了未拍板的 task-board 道具系统）。发版纪律＝先 commit 再 build。
 # 这里检查「被打包目录」是否有未提交改动，有则中止；从 HEAD 干净 worktree 构建可天然绕过。
 if [ "${WH_ALLOW_DIRTY:-0}" != "1" ] && git -C "$REPO_DIR" rev-parse --git-dir >/dev/null 2>&1; then
-  DIRTY="$(git -C "$REPO_DIR" status --porcelain -- app static scripts deploy .cursor .kiro docs templates 2>/dev/null || true)"
+  DIRTY="$(git -C "$REPO_DIR" status --porcelain -- app static scripts sdk deploy .cursor .kiro docs templates 2>/dev/null || true)"
   if [ -n "$DIRTY" ]; then
     echo "[error] 被打包目录存在未提交/未跟踪改动，直接构建会把它们一起上线：" >&2
     echo "$DIRTY" >&2
@@ -42,6 +42,7 @@ mkdir -p "$PKG_DIR" "$REPO_DIR/dist"
 cp -a app      "$PKG_DIR/app"
 cp -a static   "$PKG_DIR/static"
 cp -a scripts  "$PKG_DIR/scripts"
+[ -d sdk ] && cp -a sdk "$PKG_DIR/sdk"
 cp -a deploy   "$PKG_DIR/deploy"
 cp -a .cursor  "$PKG_DIR/.cursor"
 cp -a .kiro    "$PKG_DIR/.kiro"

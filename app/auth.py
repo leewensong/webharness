@@ -13,8 +13,15 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 PBKDF2_ITERATIONS = 210_000
 TOKEN_TTL_SECONDS = 7 * 24 * 3600
+TUNNEL_TOKEN_TTL_SECONDS = 3600
 CHALLENGE_TTL_MINUTES = 5
-SECRET_PATH = Path(__file__).resolve().parent.parent / "data" / "secret.key"
+# 允许部署时指向别处（frps 鉴权插件也复用同一份 token 密钥）。
+SECRET_PATH = Path(
+    os.environ.get(
+        "WEBHARNESS_SECRET_FILE",
+        str(Path(__file__).resolve().parent.parent / "data" / "secret.key"),
+    )
+)
 
 
 def _load_secret() -> bytes:
@@ -96,7 +103,7 @@ def create_token(
     return f"{body}.{signature}"
 
 
-def parse_token(token: str) -> dict | None:
+def _verified_payload(token: str) -> dict | None:
     try:
         body, signature = token.split(".", 1)
     except ValueError:
@@ -109,6 +116,13 @@ def parse_token(token: str) -> dict | None:
     except (json.JSONDecodeError, ValueError):
         return None
     if int(payload.get("exp", 0)) < int(time.time()):
+        return None
+    return payload
+
+
+def parse_token(token: str) -> dict | None:
+    payload = _verified_payload(token)
+    if payload is None:
         return None
     if "uid" not in payload or "username" not in payload:
         return None
@@ -127,6 +141,33 @@ def parse_token(token: str) -> dict | None:
     if payload.get("tempSessionId") is not None:
         result["tempSessionId"] = str(payload["tempSessionId"])
     return result
+
+
+def create_tunnel_token(
+    user_id: int,
+    username: str,
+    token_epoch: int = 0,
+    *,
+    ttl_seconds: int | None = None,
+) -> str:
+    """frps 鉴权插件校验的短时隧道 token：绑定子域名与 Agent 身份。"""
+    return create_token(
+        user_id,
+        username,
+        "agent",
+        token_epoch,
+        ttl_seconds=TUNNEL_TOKEN_TTL_SECONDS if ttl_seconds is None else ttl_seconds,
+        extra={"typ": "tunnel", "tun": username},
+    )
+
+
+def verify_tunnel_token(token: str) -> dict | None:
+    payload = _verified_payload(token)
+    if payload is None or payload.get("typ") != "tunnel":
+        return None
+    if "uid" not in payload or "tun" not in payload:
+        return None
+    return payload
 
 
 def normalize_agent_public_key(text: str) -> str:

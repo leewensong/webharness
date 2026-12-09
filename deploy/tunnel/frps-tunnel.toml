@@ -1,0 +1,17 @@
+# 自定义子域名隧道的独立 frps 实例。
+# 与现有 /opt/frps（7000/8080，fxgdesk 等在用）完全隔离：
+#   - 只监听 127.0.0.1，客户端通过 nginx 443 的 wss://frp.webharness.chat/~!frp 接入；
+#   - vhost HTTP 只监听 127.0.0.1:8081，由 nginx 泛域名网关反代；
+#   - 不配置全局 auth.token，所有连接必须通过 httpPlugins 的 tunnel token 校验。
+bindAddr = "127.0.0.1"
+bindPort = 7001
+proxyBindAddr = "127.0.0.1"
+vhostHTTPPort = 8081
+# 不设 subDomainHost：客户端一律用 customDomains 完整域名，
+# 设了它 frps 会拒绝 "*.webharness.chat" 这类自定义域名。
+
+[[httpPlugins]]
+name = "tunnel-auth"
+addr = "127.0.0.1:7601"
+path = "/handler"
+ops = ["Login", "NewProxy"]

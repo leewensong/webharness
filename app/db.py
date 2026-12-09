@@ -547,6 +547,31 @@ def init_db() -> None:
             CREATE INDEX IF NOT EXISTS idx_agent_memory_files_user
                 ON agent_memory_files(user_id, path);
 
+            -- 自定义子域名隧道（P1）：name 是 DNS label，同时也是一个 Agent 用户名。
+            -- status: reserved = 已占名、邀请码待使用；active = 公钥已注册；
+            -- disabled = 主人停用（保留名字与 Agent 身份，token_epoch 已 +1）。
+            -- 邀请码只存 SHA-256 哈希，明文只在签发响应出现一次。
+            CREATE TABLE IF NOT EXISTS tunnel_names (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                owner_user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                agent_user_id INTEGER UNIQUE REFERENCES users(id) ON DELETE SET NULL,
+                zone TEXT NOT NULL DEFAULT 'webharness.chat',
+                status TEXT NOT NULL DEFAULT 'reserved'
+                    CHECK (status IN ('reserved', 'active', 'disabled')),
+                invite_hash TEXT,
+                invite_hint TEXT,
+                invite_expires_at TEXT,
+                invite_used_at TEXT,
+                last_seen_at TEXT,
+                created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now')),
+                updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%d %H:%M:%f', 'now'))
+            );
+            CREATE INDEX IF NOT EXISTS idx_tunnel_names_owner
+                ON tunnel_names(owner_user_id, id DESC);
+            CREATE INDEX IF NOT EXISTS idx_tunnel_names_agent
+                ON tunnel_names(agent_user_id);
+
             -- 一次性维护标记：补数据类迁移只跑一次（如给存量 Agent 补种子记忆）。
             CREATE TABLE IF NOT EXISTS maintenance_marks (
                 key TEXT PRIMARY KEY,

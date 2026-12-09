@@ -1,0 +1,18 @@
+[Unit]
+Description=WebHarness tunnel token auth plugin for frps
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/webharness
+Environment=WEBHARNESS_ROOT=/opt/webharness
+Environment=WEBHARNESS_SECRET_FILE=/opt/webharness/data/secret.key
+Environment=TUNNEL_AUTH_BIND=127.0.0.1
+Environment=TUNNEL_AUTH_PORT=7601
+ExecStart=/opt/webharness/venv/bin/python /opt/webharness/scripts/frps_tunnel_auth.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
