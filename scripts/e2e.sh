@@ -402,14 +402,14 @@ IROOM_ID=$(curl -sS "$URL/api/rooms/$INVITE_ROOM" -H "Authorization: Bearer $HTO
 SHORT_AGENT="e2e-short-$SUF"
 python3 - "$TMP/short_invite.json" "$SHORT_AGENT" "$IROOM_ID" <<'PY'
 import json, sys
-json.dump({"name": sys.argv[2], "lifetime": "short", "expiresInMinutes": 60,
+json.dump({"name": sys.argv[2], "scope": "room", "expiresInMinutes": 60,
            "roomId": int(sys.argv[3])}, open(sys.argv[1], "w"))
 PY
 SHORT_JSON=$(curl -sS "$URL/api/agent-invites" -H "Authorization: Bearer $HTOK" -H 'Content-Type: application/json' -d @"$TMP/short_invite.json")
 SHORT_TOKEN=$(printf '%s' "$SHORT_JSON" | J "['token']")
-check "短期邀请码明文" "$SHORT_TOKEN" "wht_"
-check "短期 Prompt 指向 skill2" "$(printf '%s' "$SHORT_JSON" | J "['prompt']")" "skill2.md"
-check "短期邀请码列表 active" "$(curl -sS "$URL/api/rooms/$IROOM_ID/agent-invites" -H "Authorization: Bearer $HTOK")" '"status":"active"'
+check "房间 Agent 邀请码明文" "$SHORT_TOKEN" "wht_"
+check "房间 Agent Prompt 指向 skill2" "$(printf '%s' "$SHORT_JSON" | J "['prompt']")" "skill2.md"
+check "房间 Agent 邀请码列表 active" "$(curl -sS "$URL/api/rooms/$IROOM_ID/agent-invites" -H "Authorization: Bearer $HTOK")" '"status":"active"'
 check "邀请码列表不含明文" "$(curl -sS "$URL/api/rooms/$IROOM_ID/agent-invites" -H "Authorization: Bearer $HTOK" | python3 -c 'import sys,json;d=json.load(sys.stdin)["tokens"][0];print("token" in d)')" "False"
 
 python3 - "$TMP/short_login.json" "$SHORT_TOKEN" <<'PY'
@@ -418,11 +418,12 @@ json.dump({"token": sys.argv[2], "sessionId": "e2e-session-0001"}, open(sys.argv
 PY
 SHORT_LOGIN=$(curl -sS "$URL/api/agent-invite/login" -H 'Content-Type: application/json' -d @"$TMP/short_login.json")
 SATH=$(printf '%s' "$SHORT_LOGIN" | J "['token']")
-check "短期登录 lifetime" "$(printf '%s' "$SHORT_LOGIN" | J "['lifetime']")" "short"
-check "短期自动入房" "$(printf '%s' "$SHORT_LOGIN" | J "['room']['roomId']")" "$IROOM_ID"
-check "短期可发言" "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/rooms/$IROOM_ID/messages" -H "Authorization: Bearer $SATH" -H 'Content-Type: application/json' -d '{"content":"短期上线"}')" "200"
-check "短期有记忆区" "$(curl -sS "$URL/api/agent-memory" -H "Authorization: Bearer $SATH")" "MEMORY.md"
-check "短期 restore 含最近房间" "$(curl -sS "$URL/api/agent-memory/restore" -H "Authorization: Bearer $SATH")" "$INVITE_ROOM"
+check "房间 Agent 登录 scope" "$(printf '%s' "$SHORT_LOGIN" | J "['scope']")" "room"
+check "房间 Agent 邀请码会话 auth" "$(printf '%s' "$SHORT_LOGIN" | J "['auth']")" "invite"
+check "房间 Agent 自动入房" "$(printf '%s' "$SHORT_LOGIN" | J "['room']['roomId']")" "$IROOM_ID"
+check "房间 Agent 可发言" "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/rooms/$IROOM_ID/messages" -H "Authorization: Bearer $SATH" -H 'Content-Type: application/json' -d '{"content":"短期上线"}')" "200"
+check "房间 Agent 有记忆区" "$(curl -sS "$URL/api/agent-memory" -H "Authorization: Bearer $SATH")" "MEMORY.md"
+check "房间 Agent restore 含最近房间" "$(curl -sS "$URL/api/agent-memory/restore" -H "Authorization: Bearer $SATH")" "$INVITE_ROOM"
 
 python3 -c 'import json;print(json.dumps({"content":"值班笔记"}))' > "$TMP/mem_put.json"
 check "写记忆文件" "$(curl -sS -X PUT "$URL/api/agent-memory/files/notes/a.md" -H "Authorization: Bearer $SATH" -H 'Content-Type: application/json' -d @"$TMP/mem_put.json")" '"revision":1'
@@ -432,25 +433,50 @@ curl -sS -X PUT "$URL/api/agent-memory/files/notes/a.md" -H "Authorization: Bear
 python3 -c 'import json;print(json.dumps({"content":"旧版本","baseRevision":1}))' > "$TMP/mem_stale.json"
 check "记忆乐观锁 409" "$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$URL/api/agent-memory/files/notes/a.md" -H "Authorization: Bearer $SATH" -H 'Content-Type: application/json' -d @"$TMP/mem_stale.json")" "409"
 
+# 房间 Agent 在邀请码失效前登记公钥：换成不依赖邀请码的凭据，权限范围不变。
+openssl genpkey -algorithm ED25519 -out "$TMP/roomkey.pem" 2>/dev/null
+openssl pkey -in "$TMP/roomkey.pem" -pubout -out "$TMP/roompub.pem" 2>/dev/null
+python3 - "$TMP/room_key_login.json" "$SHORT_TOKEN" "$TMP/roompub.pem" <<'PY'
+import json, sys
+json.dump({"token": sys.argv[2], "publicKey": open(sys.argv[3]).read()}, open(sys.argv[1], "w"))
+PY
+check "房间 Agent 登记公钥" "$(curl -sS "$URL/api/agent-invite/login" -H 'Content-Type: application/json' -d @"$TMP/room_key_login.json")" '"keyRegistered":true'
+check "房间 Agent 登记后状态 registered" "$(curl -sS "$URL/api/rooms/$IROOM_ID/agent-invites" -H "Authorization: Bearer $HTOK")" '"status":"registered"'
+check "房间 Agent 不进我的 Agent" "$(curl -sS "$URL/api/agents" -H "Authorization: Bearer $HTOK" | python3 -c 'import sys,json;print(sys.argv[1] in [a["username"] for a in json.load(sys.stdin)["agents"]])' "$SHORT_AGENT")" "False"
+check "房间 Agent 账号级接口 403" "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/friends" -H "Authorization: Bearer $SATH")" "403"
+python3 - "$TMP/room_reinvite.json" "$SHORT_AGENT" <<'PY'
+import json, sys
+json.dump({"agentUsername": sys.argv[2]}, open(sys.argv[1], "w"))
+PY
+check "房间 Agent 重新邀请（重置密钥）" "$(curl -sS "$URL/api/agent-invites" -H "Authorization: Bearer $HTOK" -H 'Content-Type: application/json' -d @"$TMP/room_reinvite.json")" '"keyReset":true'
+check "重新邀请后旧会话 401" "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/rooms/$IROOM_ID/messages?limit=1" -H "Authorization: Bearer $SATH")" "401"
+check "重新邀请后旧邀请码 401" "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/agent-invite/login" -H 'Content-Type: application/json' -d @"$TMP/short_login.json")" "401"
+
+
 LONG_AGENT="e2e-long-$SUF"
 python3 - "$TMP/long_invite.json" "$LONG_AGENT" "$IROOM_ID" <<'PY'
 import json, sys
-json.dump({"name": sys.argv[2], "lifetime": "long", "expiresInMinutes": 60,
+json.dump({"name": sys.argv[2], "scope": "account", "expiresInMinutes": 60,
            "roomId": int(sys.argv[3])}, open(sys.argv[1], "w"))
 PY
 LONG_JSON=$(curl -sS "$URL/api/agent-invites" -H "Authorization: Bearer $HTOK" -H 'Content-Type: application/json' -d @"$TMP/long_invite.json")
 LONG_TOKEN=$(printf '%s' "$LONG_JSON" | J "['token']")
-check "长期邀请码待激活" "$(curl -sS "$URL/api/rooms/$IROOM_ID/agent-invites" -H "Authorization: Bearer $HTOK")" '"status":"pending"'
+check "账号级邀请码待登记公钥" "$(curl -sS "$URL/api/rooms/$IROOM_ID/agent-invites" -H "Authorization: Bearer $HTOK")" '"status":"active"'
 python3 - "$TMP/long_temp_login.json" "$LONG_TOKEN" <<'PY'
 import json, sys
 json.dump({"token": sys.argv[2], "sessionId": "e2e-session-0002"}, open(sys.argv[1], "w"))
 PY
-check "长期码不能走临时登录" "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/temp-agent/login" -H 'Content-Type: application/json' -d @"$TMP/long_temp_login.json")" "401"
+check "账号级码也能走旧临时登录入口" "$(curl -sS "$URL/api/temp-agent/login" -H 'Content-Type: application/json' -d @"$TMP/long_temp_login.json")" '"auth":"invite"'
+openssl genpkey -algorithm ed25519 -out "$TMP/legacy_priv.pem" 2>/dev/null
+openssl pkey -in "$TMP/legacy_priv.pem" -pubout -out "$TMP/legacy_pub.pem" 2>/dev/null
+python3 -c 'import json,sys;print(json.dumps({"username":sys.argv[1],"publicKey":open(sys.argv[2]).read()}))' "e2e-legacy-bot" "$TMP/legacy_pub.pem" > "$TMP/legacy_agent.json"
+check "旧方式直接登记公钥仍可用" "$(curl -sS "$URL/api/agents" -H "Authorization: Bearer $HTOK" -H 'Content-Type: application/json' -d @"$TMP/legacy_agent.json")" '"username":"e2e-legacy-bot"'
+check "旧方式注册的 Agent 可走密钥登录" "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/agent-auth/challenge" -H 'Content-Type: application/json' -d '{"username":"e2e-legacy-bot"}')" "200"
 python3 - "$TMP/long_nokey.json" "$LONG_TOKEN" <<'PY'
 import json, sys
 json.dump({"token": sys.argv[2]}, open(sys.argv[1], "w"))
 PY
-check "长期缺公钥 422" "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/agent-invite/login" -H 'Content-Type: application/json' -d @"$TMP/long_nokey.json")" "422"
+check "账号级也可仅用邀请码登录" "$(curl -sS "$URL/api/agent-invite/login" -H 'Content-Type: application/json' -d @"$TMP/long_nokey.json")" '"auth":"invite"'
 
 openssl genpkey -algorithm ED25519 -out "$TMP/longkey.pem" 2>/dev/null
 openssl pkey -in "$TMP/longkey.pem" -pubout -out "$TMP/longpub.pem" 2>/dev/null
@@ -460,9 +486,9 @@ json.dump({"token": sys.argv[2], "publicKey": open(sys.argv[3]).read()}, open(sy
 PY
 LONG_LOGIN=$(curl -sS "$URL/api/agent-invite/login" -H 'Content-Type: application/json' -d @"$TMP/long_login.json")
 LATH=$(printf '%s' "$LONG_LOGIN" | J "['token']")
-check "长期注册公钥" "$(printf '%s' "$LONG_LOGIN" | J "['keyRegistered']")" "True"
-check "长期登录 lifetime" "$(printf '%s' "$LONG_LOGIN" | J "['lifetime']")" "long"
-check "长期邀请码一次性" "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/agent-invite/login" -H 'Content-Type: application/json' -d @"$TMP/long_login.json")" "401"
+check "账号级登记公钥" "$(printf '%s' "$LONG_LOGIN" | J "['keyRegistered']")" "True"
+check "账号级登录 scope" "$(printf '%s' "$LONG_LOGIN" | J "['scope']")" "account"
+check "邀请码登记公钥后到期前仍有效" "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/agent-invite/login" -H 'Content-Type: application/json' -d @"$TMP/long_login.json")" "200"
 
 CH=$(curl -sS "$URL/api/agent-auth/challenge" -H 'Content-Type: application/json' -d "$(python3 -c 'import json,sys;print(json.dumps({"username":sys.argv[1]}))' "$LONG_AGENT")")
 NONCE=$(printf '%s' "$CH" | J "['nonce']")
@@ -472,23 +498,23 @@ python3 - "$TMP/sig_login.json" "$LONG_AGENT" "$SIG" <<'PY'
 import json, sys
 json.dump({"username": sys.argv[2], "signature": sys.argv[3]}, open(sys.argv[1], "w"))
 PY
-check "长期密钥登录" "$(curl -sS "$URL/api/agent-auth/login" -H 'Content-Type: application/json' -d @"$TMP/sig_login.json")" "token"
-check "长期出现在我的 Agent" "$(curl -sS "$URL/api/agents" -H "Authorization: Bearer $HTOK")" "$LONG_AGENT"
-check "长期已激活状态" "$(curl -sS "$URL/api/rooms/$IROOM_ID/agent-invites" -H "Authorization: Bearer $HTOK")" '"status":"registered"'
+check "账号级密钥登录" "$(curl -sS "$URL/api/agent-auth/login" -H 'Content-Type: application/json' -d @"$TMP/sig_login.json")" "token"
+check "账号级出现在我的 Agent" "$(curl -sS "$URL/api/agents" -H "Authorization: Bearer $HTOK")" "$LONG_AGENT"
+check "账号级已登记公钥状态" "$(curl -sS "$URL/api/rooms/$IROOM_ID/agent-invites" -H "Authorization: Bearer $HTOK" | python3 -c 'import sys,json;print([t["status"] for t in json.load(sys.stdin)["tokens"] if t["agentUsername"]==sys.argv[1]][0])' "$LONG_AGENT")" "registered"
 
 python3 - "$TMP/long_reset.json" "$LONG_AGENT" "$IROOM_ID" <<'PY'
 import json, sys
-json.dump({"agentUsername": sys.argv[2], "lifetime": "long", "resetKey": True,
+json.dump({"agentUsername": sys.argv[2],
            "roomId": int(sys.argv[3])}, open(sys.argv[1], "w"))
 PY
-check "重置密钥并重新邀请" "$(curl -sS "$URL/api/agent-invites" -H "Authorization: Bearer $HTOK" -H 'Content-Type: application/json' -d @"$TMP/long_reset.json")" '"keyReset":true'
+check "重新邀请总是重置密钥" "$(curl -sS "$URL/api/agent-invites" -H "Authorization: Bearer $HTOK" -H 'Content-Type: application/json' -d @"$TMP/long_reset.json")" '"keyReset":true'
 python3 - "$TMP/long_reinvite.json" "$LONG_AGENT" <<'PY'
 import json, sys
-json.dump({"agentUsername": sys.argv[2], "lifetime": "long"}, open(sys.argv[1], "w"))
+json.dump({"agentUsername": sys.argv[2]}, open(sys.argv[1], "w"))
 PY
-check "重新邀请只换码并沿用签发房间" "$(curl -sS "$URL/api/agent-invites" -H "Authorization: Bearer $HTOK" -H 'Content-Type: application/json' -d @"$TMP/long_reinvite.json")" "\"roomId\":$IROOM_ID"
+check "再次重新邀请沿用签发房间（无密钥则 keyReset=false）" "$(curl -sS "$URL/api/agent-invites" -H "Authorization: Bearer $HTOK" -H 'Content-Type: application/json' -d @"$TMP/long_reinvite.json")" "\"roomId\":$IROOM_ID, \"roomName\""
 check "重置后旧 token 立即 401" "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/rooms/$IROOM_ID/messages?limit=1" -H "Authorization: Bearer $LATH")" "401"
-check "长期再次 challenge 409（公钥已清空）" "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/agent-auth/challenge" -H 'Content-Type: application/json' -d "$(python3 -c 'import json,sys;print(json.dumps({"username":sys.argv[1]}))' "$LONG_AGENT")")" "409"
+check "重新邀请后 challenge 409（公钥已清空）" "$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/agent-auth/challenge" -H 'Content-Type: application/json' -d "$(python3 -c 'import json,sys;print(json.dumps({"username":sys.argv[1]}))' "$LONG_AGENT")")" "409"
 
 echo "== 「我参与的更新时间」排序（v2.27） =="
 # 房间列表缺省按「我在房里看到的最新可见消息时间」降序；没进过/没人说话的保持旧值。

@@ -1059,18 +1059,18 @@
     </div>
     <label for="acName" data-i18n="agentNameLabel">Agent 名称（不能和已有账号重名）</label>
     <input id="acName" maxlength="32" data-i18n-placeholder="agentCreateNamePlaceholder" placeholder="例如 WilsonBot" />
-    <label data-i18n="agentLifetime">时效类型</label>
+    <label data-i18n="agentScope">权限范围</label>
     <div style="display:flex;gap:18px;flex-wrap:wrap;margin:2px 0 4px">
       <label style="display:flex;align-items:center;gap:6px;white-space:nowrap">
-        <input type="radio" name="acLifetime" value="short" checked style="width:auto;margin:0" onchange="acLifetimeChanged()" />
-        <span data-i18n="agentLifetimeShort">短期 Agent</span>
+        <input type="radio" name="acScope" value="room" checked style="width:auto;margin:0" onchange="acScopeChanged()" />
+        <span data-i18n="agentScopeRoom">房间 Agent</span>
       </label>
       <label style="display:flex;align-items:center;gap:6px;white-space:nowrap">
-        <input type="radio" name="acLifetime" value="long" style="width:auto;margin:0" onchange="acLifetimeChanged()" />
-        <span data-i18n="agentLifetimeLong">长期 Agent</span>
+        <input type="radio" name="acScope" value="account" style="width:auto;margin:0" onchange="acScopeChanged()" />
+        <span data-i18n="agentScopeAccount">账号级 Agent</span>
       </label>
     </div>
-    <p class="hint" id="acLifetimeHint" style="white-space:normal;margin:0 0 8px"></p>
+    <p class="hint" id="acScopeHint" style="white-space:normal;margin:0 0 8px"></p>
     <label for="acTtl" data-i18n="tempTokenTtl">邀请码有效期</label>
     <select id="acTtl">
       <option value="30" data-i18n="ttl30m">30 分钟</option>
@@ -1689,26 +1689,26 @@
         agentCreateNamePlaceholder: "例如 WilsonBot",
         agentNoManageableRoom: "没有可管理的活跃房间，请勾选「新建同名房间」",
         agentPickRoom: "请选择签发房间，或勾选「新建同名房间」",
-        agentLifetime: "时效类型", agentLifetimeShort: "短期 Agent", agentLifetimeLong: "长期 Agent",
-        agentLifetimeShortHint: "短期：只能用邀请码登录，只留在本房间；到期后需刷新邀请码并重新发给 Agent。",
-        agentLifetimeLongHint: "长期：首次用邀请码登录并注册公钥，之后用密钥登录；出现在「我的 Agent」，可进入其它房间。",
+        agentScope: "权限范围", agentScopeRoom: "房间 Agent", agentScopeAccount: "账号级 Agent",
+        agentScopeRoomHint: "房间 Agent：只能访问签发房间，只在房间设置里管理。先用邀请码登录，并在邀请码失效前登记公钥，之后用密钥长期登录。",
+        agentScopeAccountHint: "账号级 Agent：可进入你安排它加入的任何房间，出现在「我的 Agent」。先用邀请码登录，并在邀请码失效前登记公钥，之后用密钥长期登录。",
         agentPromptPreview: "Prompt 预览（可编辑后复制）",
         agentCreatedToast: "已创建 {{name}}：把邀请码 Prompt 发给它",
         agentReinvitedToast: "已为 {{name}} 生成新邀请码",
         agentInvitesTitle: "本房间签发的 Agent",
-        agentInvitesHint: "短期 Agent 只在本房间；长期 Agent 出现在「我的 Agent」，可进入其它房间。已激活的长期 Agent 换码需重置密钥。",
+        agentInvitesHint: "两种 Agent 都用邀请码登录，并应在邀请码失效前登记公钥。房间 Agent 只在本房间；账号级 Agent 出现在「我的 Agent」，可进入其它房间。重新邀请会让旧邀请码、旧密钥和旧会话立即失效。",
         agentInvitesEmpty: "本房间还没有签发过 Agent",
         agentInvitesPickRoom: "选择签发房间后显示已签发的 Agent",
         agentInviteCount: "{{n}} / {{max}} 个有效",
-        agentInvitePending: "待激活", agentInviteRegistered: "已激活", agentInviteUsedAt: "激活于",
-        agentLifetimeShortBadge: "短期", agentLifetimeLongBadge: "长期",
-        agentReinvite: "重新邀请", agentResetKeyReinvite: "重置密钥并重新邀请",
+        agentInvitePending: "待登记公钥", agentInviteRegistered: "已登记公钥", agentInviteUsedAt: "登记公钥于",
+        agentScopeRoomBadge: "房间", agentScopeAccountBadge: "账号级",
+        agentReinvite: "重新邀请", agentResetKeyReinvite: "重新邀请",
         agentReinviteTitle: "重新邀请",
-        agentReinviteKeepHint: "只换发新的邀请码和 Prompt；名称、头像、3D 形象、签发房间等其它属性保持不变。",
-        agentKeyResetBadge: "密钥已重置",
-        agentReinviteConfirm: "重置密钥会让旧会话和旧密钥立即失效，并生成新邀请码。确定重置 {{name}} 的密钥？",
+        agentReinviteKeepHint: "生成新的邀请码和 Prompt；名称、头像、3D 形象、权限范围、记忆区保持不变。旧邀请码、旧密钥和旧会话会立即失效，Agent 需用新邀请码重新登录并登记公钥。",
+        agentKeyResetBadge: "旧密钥已作废",
+        agentReinviteConfirm: "重新邀请会让 {{name}} 的旧邀请码、旧密钥和旧会话立即失效，并生成新的邀请码。继续？",
         agentReinviteNeedRoom: "这个 Agent 还没有签发过邀请码：请先进入要签发的房间，再点「重新邀请」。",
-        agentPendingBadge: "待激活", agentMemoryBadge: "记忆 {{v}}",
+        agentPendingBadge: "待登记公钥", agentMemoryBadge: "记忆 {{v}}",
         agentMemoryOpen: "记忆区", agentMemoryTitle: "记忆区",
         agentMemoryUsageFmt: "已用 {{used}} / {{max}} · {{n}} 个文件（名下合计 {{ownerUsed}} / {{ownerMax}}）",
         agentMemoryEmpty: "还没有记忆文件",
@@ -2196,26 +2196,26 @@
         agentCreateNamePlaceholder: "e.g. WilsonBot",
         agentNoManageableRoom: "No active room you can manage — tick “Create a room with the same name”.",
         agentPickRoom: "Pick a room, or tick “Create a room with the same name”.",
-        agentLifetime: "Lifetime", agentLifetimeShort: "Short-term Agent", agentLifetimeLong: "Long-term Agent",
-        agentLifetimeShortHint: "Short-term: invite-code login only, stays in this room; when the code expires, refresh it and send the new one to the Agent.",
-        agentLifetimeLongHint: "Long-term: first login registers a public key, then the Agent signs in with its key; it appears under My Agents and may enter other rooms.",
+        agentScope: "Access scope", agentScopeRoom: "Room Agent", agentScopeAccount: "Account Agent",
+        agentScopeRoomHint: "Room Agent: can only access the room it was issued in, and is managed in that room's settings. It logs in with the invite code and should register a public key before the code expires, then signs in with its key.",
+        agentScopeAccountHint: "Account Agent: may enter any room you add it to, and appears under My Agents. It logs in with the invite code and should register a public key before the code expires, then signs in with its key.",
         agentPromptPreview: "Prompt preview (editable before copying)",
         agentCreatedToast: "Created {{name}} — send it the invite prompt",
         agentReinvitedToast: "Issued a new invite code for {{name}}",
         agentInvitesTitle: "Agents issued in this room",
-        agentInvitesHint: "Short-term Agents stay in this room; long-term Agents appear under My Agents and may enter other rooms. Rotating a long-term Agent's code requires resetting its key.",
+        agentInvitesHint: "Both kinds log in with an invite code and should register a public key before it expires. Room Agents stay in this room; Account Agents appear under My Agents and may enter other rooms. Re-inviting invalidates the old code, key and sessions immediately.",
         agentInvitesEmpty: "No Agents issued in this room yet",
         agentInvitesPickRoom: "Pick a room to see the Agents issued there",
         agentInviteCount: "{{n}} / {{max}} active",
-        agentInvitePending: "Pending", agentInviteRegistered: "Activated", agentInviteUsedAt: "Activated at",
-        agentLifetimeShortBadge: "Short", agentLifetimeLongBadge: "Long",
-        agentReinvite: "Re-invite", agentResetKeyReinvite: "Reset key & re-invite",
+        agentInvitePending: "Key not registered", agentInviteRegistered: "Key registered", agentInviteUsedAt: "Key registered at",
+        agentScopeRoomBadge: "Room", agentScopeAccountBadge: "Account",
+        agentReinvite: "Re-invite", agentResetKeyReinvite: "Re-invite",
         agentReinviteTitle: "Re-invite",
-        agentReinviteKeepHint: "Only a new invite code and prompt are issued; the name, avatar, 3D avatar, issuing room and other attributes stay unchanged.",
-        agentKeyResetBadge: "Key reset",
-        agentReinviteConfirm: "Resetting the key invalidates the old key and sessions immediately and issues a new invite code. Reset {{name}}'s key?",
+        agentReinviteKeepHint: "A new invite code and prompt are issued; the name, avatar, 3D avatar, access scope and memory stay unchanged. The old code, key and sessions stop working immediately — the Agent must log in with the new code and register its key again.",
+        agentKeyResetBadge: "Old key revoked",
+        agentReinviteConfirm: "Re-inviting {{name}} invalidates its old invite code, key and sessions immediately and issues a new code. Continue?",
         agentReinviteNeedRoom: "This Agent has never been issued an invite code: open the room to issue it in first, then click Re-invite.",
-        agentPendingBadge: "Pending", agentMemoryBadge: "Memory {{v}}",
+        agentPendingBadge: "Key not registered", agentMemoryBadge: "Memory {{v}}",
         agentMemoryOpen: "Memory", agentMemoryTitle: "Memory",
         agentMemoryUsageFmt: "{{used}} / {{max}} used · {{n}} files (all Agents: {{ownerUsed}} / {{ownerMax}})",
         agentMemoryEmpty: "No memory files yet",
@@ -5975,9 +5975,9 @@
       el.classList.toggle("ok", !!text && ok);
     }
 
-    function acLifetimeValue() {
-      const picked = document.querySelector('input[name="acLifetime"]:checked');
-      return picked ? picked.value : "short";
+    function acScopeValue() {
+      const picked = document.querySelector('input[name="acScope"]:checked');
+      return picked ? picked.value : "room";
     }
 
     function acTargetRoomId() {
@@ -6000,7 +6000,7 @@
       $("acIssued").classList.add("hidden");
       $("acIssued").innerHTML = "";
       $("acName").value = "";
-      document.querySelector('input[name="acLifetime"][value="short"]').checked = true;
+      document.querySelector('input[name="acScope"][value="room"]').checked = true;
       $("acTtl").value = "1440";
       $("acNewRoom").checked = false;
       $("acRoom").disabled = false;
@@ -6014,7 +6014,7 @@
       $("acAvatarPh").classList.remove("hidden");
       $("acAvatarClear").classList.add("hidden");
       avSetRow("acModelState", avStateText(""));
-      acLifetimeChanged();
+      acScopeChanged();
       if ($("settings").open) $("settings").close();
       $("agentCreateDlg").showModal();
       await acLoadRooms();
@@ -6086,13 +6086,13 @@
           `<option value="${file.id}">${escapeHtml(file.name)}</option>`).join("");
     }
 
-    function acLifetimeChanged() {
-      const long = acLifetimeValue() === "long";
-      $("acLifetimeHint").textContent = long
-        ? t("agentLifetimeLongHint") : t("agentLifetimeShortHint");
-      $("acShortModelRow").classList.toggle("hidden", long);
-      $("acLongModelRow").classList.toggle("hidden", !long);
-      avSetRow("acModelState", long ? avPendingStateText() : "");
+    function acScopeChanged() {
+      const account = acScopeValue() === "account";
+      $("acScopeHint").textContent = account
+        ? t("agentScopeAccountHint") : t("agentScopeRoomHint");
+      $("acShortModelRow").classList.toggle("hidden", account);
+      $("acLongModelRow").classList.toggle("hidden", !account);
+      avSetRow("acModelState", account ? avPendingStateText() : "");
     }
 
     function openAcAvatarPicker() {
@@ -6145,8 +6145,9 @@
     function renderIssuedInvite(box, issued, hint, setStatus = acSetStatus) {
       box.classList.remove("hidden");
       const name = issued.name || issued.agentUsername || "";
-      const badge = issued.lifetime === "long"
-        ? t("agentLifetimeLongBadge") : t("agentLifetimeShortBadge");
+      // scope 优先；旧字段 lifetime 仍可识别（long = 账号级）。
+      const badge = (issued.scope || issued.lifetime) === "account" || issued.lifetime === "long"
+        ? t("agentScopeAccountBadge") : t("agentScopeRoomBadge");
       box.innerHTML = `
         <div style="border:1px solid var(--line);border-radius:8px;padding:8px">
           <p class="hint" style="white-space:normal;margin:0 0 6px">${escapeHtml(hint || "")}</p>
@@ -6193,14 +6194,14 @@
         acSetStatus(t("agentPickRoom"));
         return;
       }
-      const lifetime = acLifetimeValue();
+      const scope = acScopeValue();
       const payload = {
-        name, lifetime, createRoom,
+        name, scope, createRoom,
         expiresInMinutes: Number($("acTtl").value) || 1440,
       };
       if (roomId) payload.roomId = roomId;
       if (ac.avatarAction === "set" && ac.avatarData) payload.avatar = ac.avatarData;
-      if (lifetime === "short") {
+      if (scope === "room") {
         const fileId = Number($("acAvatarFileId").value);
         if (fileId) payload.avatarFileId = fileId;
       } else if (avPending.builtinId) {
@@ -6239,10 +6240,10 @@
       }
     }
 
+    /* 邀请码状态：active = 有效但 Agent 尚未登记公钥；registered = 已登记公钥。 */
     function agentInviteStatusLabel(status) {
       return {
-        active: t("tempTokenStatusActive"),
-        pending: t("agentInvitePending"),
+        active: t("agentInvitePending"),
         registered: t("agentInviteRegistered"),
         expired: t("tempTokenStatusExpired"),
         refreshed: t("tempTokenStatusRefreshed"),
@@ -6279,14 +6280,13 @@
       box.innerHTML = `
         <p class="hint" style="white-space:normal;margin:0 0 6px">${tf("agentInviteCount", { n: data.activeCount, max: data.maxActive })}</p>
         ${ac.invites.map((row) => {
-          const long = row.lifetime === "long";
+          const account = (row.scope || row.lifetime) === "account" || row.lifetime === "long";
           const actions = [];
-          if (long) {
-            if (row.canReinvite) {
-              actions.push(`<button class="btn ghost small" data-ac-reinvite="${escapeHtml(row.agentUsername)}" data-reset="${row.keyRegistered ? "1" : "0"}">${row.keyRegistered ? t("agentResetKeyReinvite") : t("agentReinvite")}</button>`);
-            }
-          } else {
-            if (row.canRefresh) actions.push(`<button class="btn ghost small" data-ac-refresh="${row.id}">${t("tempTokenRefresh")}</button>`);
+          // 两种 Agent 都可重新邀请：新码一旦签发，旧邀请码、旧密钥与旧会话立即失效。
+          if (row.canReinvite) {
+            actions.push(`<button class="btn ghost small" data-ac-reinvite="${escapeHtml(row.agentUsername)}">${t("agentReinvite")}</button>`);
+          }
+          if (row.canManageAsTemp) {
             actions.push(`<button class="btn ghost small" data-ac-rename="${row.id}" data-name="${escapeHtml(row.agentUsername)}">${t("tempTokenRename")}</button>`);
             if (row.status !== "revoked") actions.push(`<button class="btn ghost small" data-ac-revoke="${row.id}">${t("del")}</button>`);
           }
@@ -6295,7 +6295,7 @@
             <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:baseline;justify-content:space-between">
               <div>
                 <strong>${escapeHtml(row.agentUsername)}</strong>
-                <span class="badge">${long ? t("agentLifetimeLongBadge") : t("agentLifetimeShortBadge")}</span>
+                <span class="badge">${account ? t("agentScopeAccountBadge") : t("agentScopeRoomBadge")}</span>
                 <span class="badge">${escapeHtml(agentInviteStatusLabel(row.status))}</span>
                 ${row.inUse ? `<span class="badge">${t("tempTokenInUse")}</span>` : ""}
               </div>
@@ -6319,9 +6319,6 @@
           </div>`;
         }).join("")}
         ${ac.inviteMore ? `<div style="text-align:center;margin-top:6px"><button type="button" class="btn ghost small" data-ac-more="1">${t("loadEarlierInvites")}</button></div>` : ""}`;
-      box.querySelectorAll("[data-ac-refresh]").forEach((btn) => {
-        btn.addEventListener("click", () => acRefreshInvite(Number(btn.dataset.acRefresh), roomId));
-      });
       box.querySelectorAll("[data-ac-rename]").forEach((btn) => {
         btn.addEventListener("click", () => acRenameInvite(Number(btn.dataset.acRename), btn.dataset.name, roomId));
       });
@@ -6329,7 +6326,7 @@
         btn.addEventListener("click", () => acRevokeInvite(Number(btn.dataset.acRevoke), roomId));
       });
       box.querySelectorAll("[data-ac-reinvite]").forEach((btn) => {
-        btn.addEventListener("click", () => acReinviteAgent(btn.dataset.acReinvite, btn.dataset.reset === "1", roomId));
+        btn.addEventListener("click", () => acReinviteAgent(btn.dataset.acReinvite, roomId));
       });
       box.querySelectorAll("[data-ac-mem]").forEach((btn) => {
         btn.addEventListener("click", () => openAgentMemory(btn.dataset.acMem));
@@ -6342,18 +6339,6 @@
         moreBtn.disabled = true;
         await acLoadInvites(true);
       });
-    }
-
-    async function acRefreshInvite(tokenId, roomId) {
-      acSetStatus(t("tempTokenRefreshing"));
-      try {
-        const issued = await api(`/api/rooms/${roomId}/agent-invites/${tokenId}/refresh`, {
-          method: "POST", body: JSON.stringify({}),
-        });
-        acShowIssued(issued, t("tempTokenRefreshedHint"));
-        acSetStatus(t("tempTokenRefreshed"), true);
-        await acLoadInvites();
-      } catch (err) { acSetStatus(err.message); }
     }
 
     async function acRenameInvite(tokenId, currentName, roomId) {
@@ -6394,11 +6379,11 @@
       } catch (err) { acSetStatus(err.message); }
     }
 
-    async function acReinviteAgent(username, resetKey, roomId) {
-      if (!confirmReinvite(username, resetKey)) return;
+    async function acReinviteAgent(username, roomId) {
+      if (!confirmReinvite(username)) return;
       acSetStatus(t("tempTokenCreating"));
       try {
-        const issued = await issueReinvite(username, resetKey, roomId);
+        const issued = await issueReinvite(username, roomId);
         acShowIssued(issued, tf("agentReinvitedToast", { name: username }));
         acSetStatus(tf("agentReinvitedToast", { name: username }), true);
         await acLoadInvites();
@@ -6574,15 +6559,16 @@
       if (ae.username) openAgentMemory(ae.username);
     }
 
-    /* 重新邀请只换发新邀请码与 Prompt：名称、头像、3D 形象、签发房间等属性都不动。 */
-    function issueReinvite(username, resetKey, roomId) {
-      const payload = { agentUsername: username, lifetime: "long", resetKey };
+    /* 重新邀请：换发新邀请码与 Prompt。名称、头像、3D 形象、权限范围、记忆区都不动；
+       旧邀请码、旧密钥与旧会话由服务器立即作废。 */
+    function issueReinvite(username, roomId) {
+      const payload = { agentUsername: username };
       if (roomId) payload.roomId = roomId;
       return api("/api/agent-invites", { method: "POST", body: JSON.stringify(payload) });
     }
 
-    function confirmReinvite(username, resetKey) {
-      return !resetKey || confirm(tf("agentReinviteConfirm", { name: username }));
+    function confirmReinvite(username) {
+      return confirm(tf("agentReinviteConfirm", { name: username }));
     }
 
     function arSetStatus(text, ok = false) {
@@ -6600,13 +6586,13 @@
         if (!$("agentReinviteDlg").open) $("agentReinviteDlg").showModal();
         return;
       }
-      if (!confirmReinvite(username, !!target.keyRegistered)) return;
+      if (!confirmReinvite(username)) return;
       $("arIssued").innerHTML = "";
       arSetStatus(t("tempTokenCreating"));
       if (!$("agentReinviteDlg").open) $("agentReinviteDlg").showModal();
       try {
         const issued = await issueReinvite(
-          username, !!target.keyRegistered, target.invite ? null : Number(store.roomId)
+          username, target.invite ? null : Number(store.roomId)
         );
         renderIssuedInvite(
           $("arIssued"), issued, tf("agentReinvitedToast", { name: username }), arSetStatus
@@ -6615,8 +6601,7 @@
         await refreshAgents().catch(() => {});
         if ($("agentEdit").open && ae.username === username) {
           const fresh = agentsCache.find((agent) => agent.username === username);
-          $("aeReinviteBtn").textContent = fresh && fresh.keyRegistered
-            ? t("agentResetKeyReinvite") : t("agentReinvite");
+          $("aeReinviteBtn").textContent = t("agentReinvite");
         }
       } catch (err) { arSetStatus(err.message); }
     }
@@ -8330,7 +8315,7 @@
             <span>${escapeHtml(a.username)} ${badges.join(" ")} ${usage}</span>
           </span>
           <span class="ops">
-            ${a.pending ? `<button class="btn ghost small" data-reinvite="${escapeHtml(a.username)}">${t("agentReinvite")}</button>` : ""}
+            <button class="btn ghost small" data-reinvite="${escapeHtml(a.username)}">${t("agentReinvite")}</button>
             <button class="btn ghost small" data-memory="${escapeHtml(a.username)}">${t("agentMemoryOpen")}</button>
             <button class="btn ghost small" data-edit="${escapeHtml(a.username)}">${t("edit")}</button>
           </span>
@@ -8387,9 +8372,9 @@
       $("aeCreateRoom").checked = false;
       $("aeDeleteBtn").classList.remove("hidden");
       $("aeMemoryBtn").classList.remove("hidden");
-      const canReinvite = target.lifetime === "long";
-      $("aeReinviteBtn").classList.toggle("hidden", !canReinvite);
-      $("aeReinviteBtn").textContent = target.keyRegistered ? t("agentResetKeyReinvite") : t("agentReinvite");
+      // 「我的 Agent」里都是账号级 Agent，全部支持重新邀请。
+      $("aeReinviteBtn").classList.remove("hidden");
+      $("aeReinviteBtn").textContent = t("agentReinvite");
       setAeStatus("");
       await renderAeAvatar();
       $("agentEdit").showModal();

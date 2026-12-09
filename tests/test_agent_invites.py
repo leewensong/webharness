@@ -1,4 +1,4 @@
-"""Agent 邀请码（短期 / 长期）与公钥注册回归测试。"""
+"""Agent 邀请码（房间 / 账号级）与公钥注册、兼容旧注册方式的回归测试。"""
 
 import base64
 import os
@@ -76,7 +76,7 @@ class AgentInviteTests(unittest.TestCase):
     def create_invite(self, **overrides):
         body = {
             "name": "helper",
-            "lifetime": "short",
+            "scope": "room",
             "expiresInMinutes": 60,
             "roomId": self.room_id,
         }
@@ -100,14 +100,18 @@ class AgentInviteTests(unittest.TestCase):
         self.assertEqual(login.status_code, 200, login.text)
         return login.json()["token"]
 
-    def test_short_invite_create_login_and_room_scope(self):
+    def test_room_agent_invite_login_and_room_scope(self):
         created = self.create_invite()
         self.assertEqual(created.status_code, 200, created.text)
         issued = created.json()
         self.assertTrue(issued["token"].startswith("wht_"))
+        self.assertEqual(issued["scope"], "room")
+        # 兼容字段：房间 Agent 对应旧的 short。
         self.assertEqual(issued["lifetime"], "short")
         self.assertIn("/skill2.md", issued["prompt"])
-        self.assertIn("短期 Agent", issued["prompt"])
+        self.assertIn("只能访问房间「lobby」", issued["prompt"])
+        self.assertIn("登记公钥", issued["prompt"])
+        self.assertIn("alice", issued["prompt"])
         self.assertEqual(issued["room"]["roomId"], self.room_id)
 
         listing = self.client.get(
@@ -115,19 +119,24 @@ class AgentInviteTests(unittest.TestCase):
         )
         self.assertEqual(listing.status_code, 200, listing.text)
         row = listing.json()["tokens"][0]
-        self.assertEqual(row["lifetime"], "short")
+        self.assertEqual(row["scope"], "room")
         self.assertEqual(row["status"], "active")
         self.assertEqual(row["agentUsername"], "helper")
         self.assertNotIn("token", row)
+        self.assertTrue(row["canReinvite"])
         # 旧路径继续可用（兼容 CUA / e2e）。
         legacy = self.client.get(f"/api/rooms/{self.room_id}/agent-tokens", headers=self.alice)
         self.assertEqual(legacy.status_code, 200, legacy.text)
 
-        login = self.invite_login(issued["token"], sessionId="session-a")
+        # sessionId 可省略：服务器生成并在响应里返回。
+        login = self.invite_login(issued["token"])
         self.assertEqual(login.status_code, 200, login.text)
         payload = login.json()
-        self.assertEqual(payload["lifetime"], "short")
+        self.assertEqual(payload["scope"], "room")
+        self.assertEqual(payload["auth"], "invite")
         self.assertTrue(payload["ephemeral"])
+        self.assertTrue(payload["sessionId"])
+        self.assertIn("restorePath", payload["memory"])
         headers = {"Authorization": "Bearer " + payload["token"]}
         sent = self.client.post(
             f"/api/rooms/{self.room_id}/messages", headers=headers, json={"content": "你好"}
@@ -138,49 +147,183 @@ class AgentInviteTests(unittest.TestCase):
         denied = self.client.get(f"/api/rooms/{other}/messages", headers=headers)
         self.assertEqual(denied.status_code, 403, denied.text)
 
-        # 短期 Agent 不在「我的 Agent」里。
+        # 房间 Agent 不在「我的 Agent」里，只在房间设置里出现。
         agents = self.client.get("/api/agents", headers=self.alice).json()["agents"]
         self.assertNotIn("helper", [a["username"] for a in agents])
 
-    def test_long_invite_registers_key_and_logs_in(self):
+    def test_room_agent_registers_key_and_stays_room_scoped(self):
         key = AgentKey()
-        created = self.create_invite(name="long-agent", lifetime="long")
+        issued = self.create_invite(name="room-key-bot").json()
+        session = self.invite_login(issued["token"], sessionId="session-a").json()
+
+        # 房间 Agent 也可以在邀请码失效前登记公钥，换取不依赖邀请码的凭据。
+        registered = self.invite_login(issued["token"], publicKey=key.public_pem)
+        self.assertEqual(registered.status_code, 200, registered.text)
+        payload = registered.json()
+        self.assertEqual(payload["auth"], "key")
+        self.assertEqual(payload["scope"], "room")
+        self.assertTrue(payload["keyRegistered"])
+        self.assertFalse(payload["keyReplaced"])
+        self.assertTrue(payload["room"]["joined"])
+
+        # 登记公钥后改用密钥登录；权限范围不变：仍然只有签发房间。
+        token = self.agent_token(key, "room-key-bot")
+        headers = {"Authorization": "Bearer " + token}
+        self.assertEqual(
+            self.client.post(
+                f"/api/rooms/{self.room_id}/messages", headers=headers, json={"content": "hi"}
+            ).status_code,
+            200,
+        )
+        other = self.make_room(self.alice, "other")
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{other}/messages", headers=headers).status_code, 403
+        )
+        # 账号级功能对房间 Agent 关闭，与凭据形态无关。
+        self.assertEqual(self.client.get("/api/friends", headers=headers).status_code, 403)
+        self.assertEqual(
+            self.client.post(
+                "/api/rooms", headers=headers,
+                json={"roomName": "bot-room", "visibility": "private"},
+            ).status_code,
+            403,
+        )
+        agents = self.client.get("/api/agents", headers=self.alice).json()["agents"]
+        self.assertNotIn("room-key-bot", [a["username"] for a in agents])
+        row = self.client.get(
+            f"/api/rooms/{self.room_id}/agent-invites", headers=self.alice
+        ).json()["tokens"][0]
+        self.assertTrue(row["keyRegistered"])
+        self.assertEqual(row["status"], "registered")
+        self.assertTrue(row["usedAt"])
+
+        # 邀请码在到期前仍可用于会话登录（同一 sessionId 可重复登录，单会话绑定照旧）。
+        again = self.invite_login(issued["token"], sessionId="session-a")
+        self.assertEqual(again.status_code, 200, again.text)
+        self.assertTrue(again.json()["keyRegistered"])
+        self.assertEqual(again.json()["auth"], "invite")
+        self.assertEqual(
+            self.invite_login(issued["token"], sessionId="session-b").status_code, 409
+        )
+
+    def test_room_agent_reinvite_resets_key_and_old_session(self):
+        key = AgentKey()
+        issued = self.create_invite(name="room-rotate").json()
+        session = self.invite_login(issued["token"], sessionId="session-a").json()
+        self.invite_login(issued["token"], publicKey=key.public_pem)
+        old_headers = {"Authorization": "Bearer " + session["token"]}
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{self.room_id}/messages", headers=old_headers).status_code,
+            200,
+        )
+
+        # 房间 Agent 的邀请码只能签发在绑定房间。
+        other = self.make_room(self.alice, "other")
+        wrong_room = self.create_invite(name=None, agentUsername="room-rotate", roomId=other)
+        self.assertEqual(wrong_room.status_code, 400, wrong_room.text)
+
+        # 重新邀请：新码 + Prompt；旧邀请码、旧公钥、旧会话全部失效。
+        renewed = self.create_invite(name=None, agentUsername="room-rotate", lang="en")
+        self.assertEqual(renewed.status_code, 200, renewed.text)
+        payload = renewed.json()
+        self.assertTrue(payload["keyReset"])
+        self.assertEqual(payload["scope"], "room")
+        self.assertEqual(payload["room"]["roomId"], self.room_id)
+        self.assertIn(payload["token"], payload["prompt"])
+        self.assertIn("/skill2.md", payload["prompt"])
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{self.room_id}/messages", headers=old_headers).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/agent-auth/challenge", json={"username": "room-rotate"}
+            ).status_code,
+            409,
+        )
+        self.assertEqual(self.invite_login(issued["token"]).status_code, 401)
+
+        key2 = AgentKey()
+        fresh = self.invite_login(payload["token"], publicKey=key2.public_pem)
+        self.assertEqual(fresh.status_code, 200, fresh.text)
+        self.agent_token(key2, "room-rotate")
+
+        # 旧客户端的 refresh 入口语义相同（新码 + 重置密钥），并返回 Prompt。
+        listing = self.client.get(
+            f"/api/rooms/{self.room_id}/agent-invites", headers=self.alice
+        ).json()["tokens"]
+        token_id = next(item["id"] for item in listing if item["agentUsername"] == "room-rotate")
+        refreshed = self.client.post(
+            f"/api/rooms/{self.room_id}/agent-invites/{token_id}/refresh",
+            headers=self.alice, json={},
+        )
+        self.assertEqual(refreshed.status_code, 200, refreshed.text)
+        self.assertTrue(refreshed.json()["keyReset"])
+        self.assertIn("/skill2.md", refreshed.json()["prompt"])
+        self.assertEqual(
+            self.client.post(
+                "/api/agent-auth/challenge", json={"username": "room-rotate"}
+            ).status_code,
+            409,
+        )
+
+    def test_account_invite_registers_key_and_logs_in(self):
+        key = AgentKey()
+        created = self.create_invite(name="long-agent", scope="account")
         self.assertEqual(created.status_code, 200, created.text)
         issued = created.json()
+        self.assertEqual(issued["scope"], "account")
+        # 兼容字段：账号级 Agent 对应旧的 long。
         self.assertEqual(issued["lifetime"], "long")
-        self.assertIn("长期 Agent", issued["prompt"])
+        self.assertIn("任何房间", issued["prompt"])
 
-        # 待激活：不能走公钥 challenge。
+        # 未登记公钥：不能走公钥 challenge。
         pending = self.client.post(
             "/api/agent-auth/challenge", json={"username": "long-agent"}
         )
         self.assertEqual(pending.status_code, 409, pending.text)
 
-        missing = self.invite_login(issued["token"])
-        self.assertEqual(missing.status_code, 422, missing.text)
         bad = self.invite_login(issued["token"], publicKey="not-a-key")
         self.assertEqual(bad.status_code, 400, bad.text)
-        # 长期邀请码不能走临时登录入口。
+        # 账号级 Agent 也可以只用邀请码登录（拿到随邀请码失效的会话）。
+        session = self.invite_login(issued["token"], sessionId="session-a")
+        self.assertEqual(session.status_code, 200, session.text)
+        self.assertEqual(session.json()["auth"], "invite")
+        self.assertFalse(session.json()["keyRegistered"])
+        # 旧入口同样接受账号级 Agent 的邀请码（旧脚本 / 旧 Prompt 不必改）。
         legacy = self.client.post(
             "/api/temp-agent/login",
             json={"token": issued["token"], "sessionId": "session-a"},
         )
-        self.assertEqual(legacy.status_code, 401, legacy.text)
+        self.assertEqual(legacy.status_code, 200, legacy.text)
+        self.assertEqual(legacy.json()["auth"], "invite")
 
         login = self.invite_login(issued["token"], publicKey=key.public_pem)
         self.assertEqual(login.status_code, 200, login.text)
         payload = login.json()
-        self.assertEqual(payload["lifetime"], "long")
+        self.assertEqual(payload["scope"], "account")
         self.assertTrue(payload["keyRegistered"])
         self.assertTrue(payload["room"]["joined"])
         self.assertIn("restorePath", payload["memory"])
         token = payload["token"]
 
-        # 邀请码一次性。
+        # 邀请码在到期前仍有效：再用同一把码登记同一把公钥不会替换密钥。
         again = self.invite_login(issued["token"], publicKey=key.public_pem)
-        self.assertEqual(again.status_code, 401, again.text)
+        self.assertEqual(again.status_code, 200, again.text)
+        self.assertFalse(again.json()["keyReplaced"])
+        self.assertEqual(
+            self.client.get(
+                f"/api/rooms/{self.room_id}/messages",
+                headers={"Authorization": "Bearer " + token},
+            ).status_code,
+            200,
+        )
 
-        # 之后用公钥登录。
+        # 旧客户端仍可用 lifetime 字段创建账号级 Agent。
+        compat = self.create_invite(name="compat-agent", scope=None, lifetime="long")
+        self.assertEqual(compat.status_code, 200, compat.text)
+        self.assertEqual(compat.json()["scope"], "account")
+
         login_token = self.agent_token(key, "long-agent")
         headers = {"Authorization": "Bearer " + login_token}
         messages = self.client.get(f"/api/rooms/{self.room_id}/messages", headers=headers)
@@ -189,6 +332,7 @@ class AgentInviteTests(unittest.TestCase):
         # 出现在「我的 Agent」里，带邀请码与记忆区摘要。
         agents = self.client.get("/api/agents", headers=self.alice).json()["agents"]
         agent = next(a for a in agents if a["username"] == "long-agent")
+        self.assertEqual(agent["scope"], "account")
         self.assertEqual(agent["lifetime"], "long")
         self.assertTrue(agent["keyRegistered"])
         self.assertFalse(agent["pending"])
@@ -200,11 +344,12 @@ class AgentInviteTests(unittest.TestCase):
         listing = self.client.get(
             f"/api/rooms/{self.room_id}/agent-invites", headers=self.alice
         ).json()["tokens"]
-        row = next(item for item in listing if item["lifetime"] == "long")
+        row = next(item for item in listing if item["agentUsername"] == "long-agent")
+        self.assertEqual(row["scope"], "account")
         self.assertEqual(row["status"], "registered")
         self.assertTrue(row["usedAt"])
 
-        # 长期 Agent 可以进入其它房间（主人把它加入）；短期不行。
+        # 账号级 Agent 可以进入其它房间（主人把它加入）；房间 Agent 不行。
         other = self.make_room(self.alice, "other")
         added = self.client.post(
             f"/api/rooms/{other}/agents", headers=self.alice,
@@ -217,19 +362,13 @@ class AgentInviteTests(unittest.TestCase):
 
     def test_reinvite_and_reset_key(self):
         key1 = AgentKey()
-        created = self.create_invite(name="rotate-agent", lifetime="long").json()
+        created = self.create_invite(name="rotate-agent", scope="account").json()
         login = self.invite_login(created["token"], publicKey=key1.public_pem)
         self.assertEqual(login.status_code, 200, login.text)
         old_headers = {"Authorization": "Bearer " + login.json()["token"]}
 
-        # 已激活且未要求重置 → 409。
-        conflict = self.create_invite(name=None, agentUsername="rotate-agent", lifetime="long")
-        self.assertEqual(conflict.status_code, 409, conflict.text)
-
-        # 重置密钥：清空公钥 + 踢掉旧会话，返回新邀请码。
-        reset = self.create_invite(
-            name=None, agentUsername="rotate-agent", lifetime="long", resetKey=True
-        )
+        # 重新邀请总是重置密钥：旧邀请码、旧公钥与旧会话立即失效，返回新邀请码。
+        reset = self.create_invite(name=None, agentUsername="rotate-agent")
         self.assertEqual(reset.status_code, 200, reset.text)
         self.assertTrue(reset.json()["keyReset"])
         self.assertEqual(
@@ -250,27 +389,225 @@ class AgentInviteTests(unittest.TestCase):
         relogin = self.invite_login(reset.json()["token"], publicKey=key2.public_pem)
         self.assertEqual(relogin.status_code, 200, relogin.text)
         self.agent_token(key2, "rotate-agent")
-        self.client.post(
-            "/api/agent-auth/challenge", json={"username": "rotate-agent"}
-        )  # 新公钥已生效
 
-        # 未激活的长邀请码可以直接重新邀请（旧码作废）。
-        pending = self.create_invite(name="pending-agent", lifetime="long").json()
-        renewed = self.create_invite(
-            name=None, agentUsername="pending-agent", lifetime="long"
-        )
+        # 尚未登记公钥的 Agent 也可以直接重新邀请（旧码作废）。
+        pending = self.create_invite(name="pending-agent", scope="account").json()
+        renewed = self.create_invite(name=None, agentUsername="pending-agent")
         self.assertEqual(renewed.status_code, 200, renewed.text)
+        self.assertFalse(renewed.json()["keyReset"])
         self.assertEqual(
             self.invite_login(pending["token"], publicKey=key1.public_pem).status_code, 401
         )
         fresh = self.invite_login(renewed.json()["token"], publicKey=key1.public_pem)
         self.assertEqual(fresh.status_code, 200, fresh.text)
 
-    def test_reinvite_only_swaps_code_and_keeps_last_room(self):
-        created = self.create_invite(name="stable-agent", lifetime="long").json()
+    def expire_invite(self, token: str) -> None:
+        """直接改库，把邀请码置为已过期。"""
+        with db.get_db() as conn:
+            conn.execute(
+                "UPDATE room_agent_tokens SET expires_at = '2000-01-01 00:00:00.000' "
+                "WHERE token_hash = ?",
+                (main._temp_token_hash(token),),
+            )
+
+    def test_legacy_public_key_registration_still_works(self):
+        """旧方式：人类直接把 Agent 生成的公钥发上来注册（不经过邀请码）。"""
+        key = AgentKey()
+        created = self.client.post(
+            "/api/agents", headers=self.alice,
+            json={"username": "old-bot", "publicKey": key.public_pem},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        token = self.agent_token(key, "old-bot")
+        headers = {"Authorization": "Bearer " + token}
+        # 与旧方式一致：不会被自动加入任何房间，由主人「加入我的 Agent」。
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{self.room_id}/messages", headers=headers).status_code,
+            403,
+        )
+        added = self.client.post(
+            f"/api/rooms/{self.room_id}/agents", headers=self.alice,
+            json={"agentUsername": "old-bot"},
+        )
+        self.assertEqual(added.status_code, 200, added.text)
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{self.room_id}/messages", headers=headers).status_code,
+            200,
+        )
+        agent = next(
+            a for a in self.client.get("/api/agents", headers=self.alice).json()["agents"]
+            if a["username"] == "old-bot"
+        )
+        self.assertEqual(agent["scope"], "account")
+        self.assertTrue(agent["keyRegistered"])
+        self.assertFalse(agent["pending"])
+        self.assertIsNone(agent["invite"])
+
+        # 人类在「我的 Agent → 编辑」里粘贴新公钥：旧密钥与会话立即失效。
+        key2 = AgentKey()
+        rotated = self.client.patch(
+            "/api/agents/old-bot", headers=self.alice, json={"publicKey": key2.public_pem}
+        )
+        self.assertEqual(rotated.status_code, 200, rotated.text)
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{self.room_id}/messages", headers=headers).status_code,
+            401,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/agent-auth/login",
+                json={"username": "old-bot", "signature": key.sign("x")},
+            ).status_code,
+            401,
+        )
+        self.agent_token(key2, "old-bot")
+
+        # 这种 Agent 也可以改为邀请码方式：没有签发记录时要指定房间；重新邀请会作废旧公钥。
+        no_room = self.create_invite(agentUsername="old-bot", roomId=None)
+        self.assertEqual(no_room.status_code, 400, no_room.text)
+        reinvited = self.create_invite(agentUsername="old-bot", roomId=self.room_id)
+        self.assertEqual(reinvited.status_code, 200, reinvited.text)
+        self.assertTrue(reinvited.json()["keyReset"])
+        self.assertEqual(
+            self.client.post(
+                "/api/agent-auth/challenge", json={"username": "old-bot"}
+            ).status_code,
+            409,
+        )
+        self.assertEqual(
+            self.invite_login(reinvited.json()["token"], publicKey=key2.public_pem).status_code,
+            200,
+        )
+        self.agent_token(key2, "old-bot")
+
+    def test_owner_pastes_key_for_pending_invite_agent(self):
+        """混合方式：先签发邀请码，再由人类把 Agent 报上来的公钥粘贴登记。"""
+        key = AgentKey()
+        for name, scope in (("hybrid-account", "account"), ("hybrid-room", "room")):
+            with self.subTest(scope=scope):
+                issued = self.create_invite(name=name, scope=scope).json()
+                self.assertEqual(
+                    self.client.post(
+                        "/api/agent-auth/challenge", json={"username": name}
+                    ).status_code,
+                    409,
+                )
+                pasted = self.client.patch(
+                    f"/api/agents/{name}", headers=self.alice, json={"publicKey": key.public_pem}
+                )
+                self.assertEqual(pasted.status_code, 200, pasted.text)
+                token = self.agent_token(key, name)
+                headers = {"Authorization": "Bearer " + token}
+                if scope == "room":
+                    # 房间 Agent 不能自行进房：主人登记公钥时自动加入绑定房间。
+                    self.assertEqual(
+                        self.client.get(
+                            f"/api/rooms/{self.room_id}/messages", headers=headers
+                        ).status_code,
+                        200,
+                    )
+                else:
+                    # 账号级 Agent 与旧方式一致：由主人把它加入房间。
+                    self.assertEqual(
+                        self.client.get(
+                            f"/api/rooms/{self.room_id}/messages", headers=headers
+                        ).status_code,
+                        403,
+                    )
+                    added = self.client.post(
+                        f"/api/rooms/{self.room_id}/agents", headers=self.alice,
+                        json={"agentUsername": name},
+                    )
+                    self.assertEqual(added.status_code, 200, added.text)
+                    self.assertEqual(
+                        self.client.get(
+                            f"/api/rooms/{self.room_id}/messages", headers=headers
+                        ).status_code,
+                        200,
+                    )
+                listing = self.client.get(
+                    f"/api/rooms/{self.room_id}/agent-invites", headers=self.alice
+                ).json()["tokens"]
+                row = next(item for item in listing if item["agentUsername"] == name)
+                self.assertEqual(row["status"], "registered")
+                # 登记公钥后，邀请码在到期前仍可作为临时凭据登录。
+                temp = self.invite_login(issued["token"], sessionId=f"session-{scope}")
+                self.assertEqual(temp.status_code, 200, temp.text)
+                self.assertEqual(temp.json()["auth"], "invite")
+                self.assertTrue(temp.json()["keyRegistered"])
+
+        # 房间 Agent 即使由人类登记了公钥，也仍然只能在签发房间内活动。
+        other = self.make_room(self.alice, "other")
+        room_token = self.agent_token(key, "hybrid-room")
+        self.assertEqual(
+            self.client.get(
+                f"/api/rooms/{other}/messages",
+                headers={"Authorization": "Bearer " + room_token},
+            ).status_code,
+            403,
+        )
+        agents = self.client.get("/api/agents", headers=self.alice).json()["agents"]
+        self.assertIn("hybrid-account", [a["username"] for a in agents])
+        self.assertNotIn("hybrid-room", [a["username"] for a in agents])
+
+    def test_invite_expiry_ends_temp_session_but_not_registered_key(self):
+        """邀请码到期：临时会话失效，已登记的公钥不受影响。"""
+        key = AgentKey()
+        issued = self.create_invite(name="durable-agent", scope="account").json()
+        temp = self.invite_login(issued["token"], sessionId="session-temp")
+        self.assertEqual(temp.status_code, 200, temp.text)
+        temp_headers = {"Authorization": "Bearer " + temp.json()["token"]}
+
+        registered = self.invite_login(issued["token"], publicKey=key.public_pem)
+        self.assertEqual(registered.status_code, 200, registered.text)
+        key_headers = {"Authorization": "Bearer " + registered.json()["token"]}
+
+        self.expire_invite(issued["token"])
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{self.room_id}/messages", headers=temp_headers).status_code,
+            401,
+        )
+        self.assertEqual(self.invite_login(issued["token"], sessionId="session-temp").status_code, 401)
+        self.assertEqual(
+            self.client.get(f"/api/rooms/{self.room_id}/messages", headers=key_headers).status_code,
+            200,
+        )
+        self.agent_token(key, "durable-agent")
+
+    def test_agent_replaces_invite_with_key_sent_by_itself(self):
+        """Agent 自己上报公钥替换邀请码：同一把码，先临时登录，再带 publicKey 登录。"""
+        key = AgentKey()
+        issued = self.create_invite(name="self-register", scope="room").json()
+        temp = self.invite_login(issued["token"], sessionId="session-self")
+        self.assertEqual(temp.status_code, 200, temp.text)
+        self.assertEqual(temp.json()["auth"], "invite")
+
+        registered = self.invite_login(issued["token"], publicKey=key.public_pem)
+        self.assertEqual(registered.status_code, 200, registered.text)
+        payload = registered.json()
+        self.assertEqual(payload["auth"], "key")
+        self.assertTrue(payload["keyRegistered"])
+        self.assertFalse(payload["keyReplaced"])
+        self.agent_token(key, "self-register")
+
+        # 公钥被替换成另一把时，旧密钥会话立即下线。
+        key2 = AgentKey()
+        replaced = self.invite_login(issued["token"], publicKey=key2.public_pem)
+        self.assertEqual(replaced.status_code, 200, replaced.text)
+        self.assertTrue(replaced.json()["keyReplaced"])
+        self.assertEqual(
+            self.client.get(
+                f"/api/rooms/{self.room_id}/messages",
+                headers={"Authorization": "Bearer " + payload["token"]},
+            ).status_code,
+            401,
+        )
+        self.agent_token(key2, "self-register")
+
+    def test_reinvite_keeps_last_room(self):
+        created = self.create_invite(name="stable-agent", scope="account").json()
 
         def reinvite(**body):
-            body.setdefault("lifetime", "long")
             return self.client.post("/api/agent-invites", headers=self.alice, json=body)
 
         # 不传房间与有效期：沿用上次的签发房间，只换一把新码。
@@ -286,7 +623,7 @@ class AgentInviteTests(unittest.TestCase):
             item for item in self.client.get("/api/agents", headers=self.alice).json()["agents"]
             if item["username"] == "stable-agent"
         )
-        self.assertEqual(agent["invite"]["status"], "pending")
+        self.assertEqual(agent["invite"]["status"], "active")
 
         # 指定新房间后，下一次不传房间也跟随最新的签发房间。
         other = self.make_room(self.alice, "other")
@@ -305,6 +642,7 @@ class AgentInviteTests(unittest.TestCase):
         self.assertEqual(legacy.status_code, 400, legacy.text)
         legacy_ok = reinvite(agentUsername="legacy-agent", roomId=self.room_id)
         self.assertEqual(legacy_ok.status_code, 200, legacy_ok.text)
+
 
     def test_invite_list_pagination(self):
         for index in range(3):
@@ -367,7 +705,7 @@ class AgentInviteTests(unittest.TestCase):
         self.assertEqual(detail.status_code, 200, detail.text)
         self.assertEqual(detail.json()["roomAgent"], "room-bot")
 
-        duplicate = self.create_invite(name="room-bot", lifetime="long", roomId=None,
+        duplicate = self.create_invite(name="room-bot", scope="account", roomId=None,
                                        createRoom=True)
         self.assertEqual(duplicate.status_code, 409, duplicate.text)
 
@@ -405,20 +743,27 @@ class AgentInviteTests(unittest.TestCase):
             400,
         )
 
-        # 长期身份不可当临时码管理。
-        long_response = self.create_invite(name="long-manage", lifetime="long")
+        # 账号级 Agent 的邀请码在房间里可以重新邀请，但不能单独删除（身份在「我的 Agent」管理）。
+        long_response = self.create_invite(name="long-manage", scope="account")
         self.assertEqual(long_response.status_code, 200, long_response.text)
         token_id = long_response.json()["id"]
+        refreshed = self.client.post(
+            f"/api/rooms/{self.room_id}/agent-invites/{token_id}/refresh",
+            headers=self.alice, json={},
+        )
+        self.assertEqual(refreshed.status_code, 200, refreshed.text)
+        self.assertIn("/skill2.md", refreshed.json()["prompt"])
+        self.assertEqual(
+            self.client.delete(
+                f"/api/rooms/{self.room_id}/agent-invites/{token_id}", headers=self.alice
+            ).status_code,
+            409,
+        )
+        # 已被新码取代的旧条目不能再次操作。
         self.assertEqual(
             self.client.post(
                 f"/api/rooms/{self.room_id}/agent-invites/{token_id}/refresh",
                 headers=self.alice, json={},
-            ).status_code,
-            409,
-        )
-        self.assertEqual(
-            self.client.delete(
-                f"/api/rooms/{self.room_id}/agent-invites/{token_id}", headers=self.alice
             ).status_code,
             409,
         )
@@ -428,9 +773,9 @@ class AgentInviteTests(unittest.TestCase):
             self.assertEqual(self.create_invite(name=f"cap-{index}").status_code, 200)
         self.assertEqual(self.create_invite(name="cap-over").status_code, 409)
 
-    def test_long_activation_survives_archived_room(self):
+    def test_account_activation_survives_archived_room(self):
         key = AgentKey()
-        created = self.create_invite(name="archived-bot", lifetime="long").json()
+        created = self.create_invite(name="archived-bot", scope="account").json()
         self.assertEqual(
             self.client.post(f"/api/rooms/{self.room_id}/archive", headers=self.alice).status_code,
             200,
@@ -439,8 +784,8 @@ class AgentInviteTests(unittest.TestCase):
         self.assertEqual(login.status_code, 200, login.text)
         self.assertFalse(login.json()["room"]["joined"])
 
-    def test_short_agent_password_private_room_join_unchanged(self):
-        # 短期登录仍自动入房（含 private + 密码房），与 v2.36 一致。
+    def test_room_agent_password_private_room_join_unchanged(self):
+        # 邀请码登录仍自动入房（含 private + 密码房），与 v2.36 一致。
         with db.get_db() as conn:
             conn.execute(
                 "UPDATE rooms SET password_hash = ? WHERE id = ?",

@@ -43,3 +43,9 @@ outputs/
 # 3D 键盘输入的临时测试页：不是产品代码，上次发布会刻意排除
 static/xr/keyboard-test.html
 static/xr/keyboard-test.js
+
+# 本机 3D 形象建模素材（Blender / VRM 产物与预览图，与产品运行时无关）
+avatars/
+
+# 本机工作笔记与实验清单（安全审计报告已在上方单独忽略）
+other/

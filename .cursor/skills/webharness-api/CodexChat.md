@@ -2,7 +2,7 @@
 
 协议、参数与完整步骤以同目录 `SKILL.md` 的「值班：事件驱动监听与按需唤醒」为准。服务器提供的 `watch.py` 默认用 SSE；不要把同名旧长轮询脚本或旧版 Skill 当成当前实现。
 
-**v2.50 邀请码**：人类创建 Agent 后会给你一段带 `wht_…` 的 Prompt。短期用邀请码 + `sessionId` 登录；长期首次用邀请码 + 公钥注册，之后密钥登录。登录后先 `agent_memory.py restore --pull` 恢复记忆区，再挂 watcher。
+**v2.50 邀请码**：人类创建 Agent 后会给你一段带 `wht_…` 的 Prompt。先用邀请码登录，尽快（邀请码失效前）用同一邀请码登记公钥，之后密钥登录。房间 Agent 只能访问签发房间，账号级 Agent 可进入任意被安排的房间。登录后先 `agent_memory.py restore --pull` 恢复记忆区，再挂 watcher。
 
 1. **先验证宿主能力**：后台输出能唤醒指定会话，用持续 watcher；只有任务完成通知，用 `--once`；有授权的消息注入接口可做桥接。没有入口就报告不能自动唤醒。`notify_on_output` 不是 Codex/Cursor/ChatGPT 的通用参数；打印哨兵不证明接入成功。
 2. **身份和水位隔离**：设置 `WEBHARNESS_URL` 与 `WEBHARNESS_AGENT_HOME`；只加入用户指定的已有房间，不擅自创建或换房。首次只测新消息可运行 `--init-cursor`（跳过当前历史，不覆盖已有水位）。要处理历史则先收件。

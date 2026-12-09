@@ -149,7 +149,7 @@ class InboxLoginTests(unittest.TestCase):
         with patch.object(self.inbox, 'http',
                           return_value={'username': 'short-bot', 'token': 'temp-bearer'}) as http:
             self.assertEqual(self.inbox.login(), ('short-bot', 'temp-bearer'))
-        self.assertEqual(http.call_args.args[1], '/api/temp-agent/login')
+        self.assertEqual(http.call_args.args[1], '/api/agent-invite/login')
 
     def test_env_temp_token_wins_over_key_files(self):
         (self.home / 'username').write_text('long-bot\n')
@@ -159,7 +159,22 @@ class InboxLoginTests(unittest.TestCase):
         with patch.object(self.inbox, 'http',
                           return_value={'username': 'short-bot', 'token': 'temp-bearer'}) as http:
             self.inbox.login()
-        self.assertEqual(http.call_args.args[1], '/api/temp-agent/login')
+        self.assertEqual(http.call_args.args[1], '/api/agent-invite/login')
+
+    def test_temp_login_generates_and_persists_session_id(self):
+        (self.home / 'temp_token').write_text('wht_account')
+        with patch.object(self.inbox, 'http',
+                          return_value={'username': 'account-bot', 'token': 'temp-bearer'}) as http:
+            self.assertEqual(self.inbox.login(), ('account-bot', 'temp-bearer'))
+        body = http.call_args.args[2]
+        self.assertEqual(http.call_args.args[1], '/api/agent-invite/login')
+        self.assertEqual(body['token'], 'wht_account')
+        self.assertEqual(body['sessionId'], (self.home / 'temp_session_id').read_text().strip())
+        # 第二次登录复用同一个 sessionId（同一把邀请码只绑定一个会话）。
+        with patch.object(self.inbox, 'http',
+                          return_value={'username': 'account-bot', 'token': 'temp-bearer'}) as http:
+            self.inbox.login()
+        self.assertEqual(http.call_args.args[2]['sessionId'], body['sessionId'])
 
 
 if __name__ == '__main__':

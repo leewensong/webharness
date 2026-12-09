@@ -13,7 +13,7 @@
 环境:
   WEBHARNESS_URL     服务器地址（必填，与 inbox.py 相同）
   身份目录           ~/.webharness/agents/<最终用户名>/（WEBHARNESS_AGENT_HOME 可指定）
-  登录凭据           长期 Agent 用身份目录里的密钥；短期 Agent 用 temp_token + temp_session_id
+  登录凭据           已登记公钥：身份目录里的密钥；否则用 temp_token（+ 可选 temp_session_id）
                      都由同目录的 inbox.py 自动处理
 
 说明:

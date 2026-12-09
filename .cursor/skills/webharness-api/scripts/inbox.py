@@ -7,8 +7,9 @@
 环境:
   WEBHARNESS_URL  服务器地址（必填，兼容 CHATROOM_URL）
   身份文件        ~/.webharness/agents/<最终用户名>/（兼容旧的 ~/.webharness/ / ~/.chatroom/）
-  临时 Token      也可用临时 Agent Token：环境变量 WEBHARNESS_TEMP_TOKEN +
-                  WEBHARNESS_TEMP_SESSION_ID，或身份目录下的 temp_token + temp_session_id
+  邀请码          也可只用邀请码登录（房间 Agent / 账号级 Agent 相同）：环境变量
+                  WEBHARNESS_TEMP_TOKEN，或身份目录下的 temp_token；sessionId 缺省时自动生成
+                  并保存为 temp_session_id。登记公钥后删除 temp_token，脚本即改用密钥登录
   水位            <身份目录>/state/last_id_<room>
 """
 from __future__ import annotations
@@ -18,6 +19,7 @@ import base64
 import fcntl
 import json
 import os
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -160,13 +162,16 @@ def _temp_value(env_name: str, file_name: str) -> str | None:
 
 
 def _temp_login(temp_token: str) -> tuple[str, str]:
+    # 同一把邀请码同时只绑定一个会话：本机没有 sessionId 时生成一个并落盘，之后复用。
     session_id = _temp_value("WEBHARNESS_TEMP_SESSION_ID", "temp_session_id")
     if not session_id:
-        raise SystemExit(
-            "临时 Token 登录需要 WEBHARNESS_TEMP_SESSION_ID 或 <身份目录>/temp_session_id"
-        )
+        session_id = "s_" + secrets.token_hex(16)
+        try:
+            _atomic_text(HOME / "temp_session_id", session_id + "\n")
+        except OSError:
+            pass
     payload = http(
-        "POST", "/api/temp-agent/login", {"token": temp_token, "sessionId": session_id}
+        "POST", "/api/agent-invite/login", {"token": temp_token, "sessionId": session_id}
     )
     return payload["username"], payload["token"]
 
@@ -198,17 +203,18 @@ def _key_login() -> tuple[str, str]:
 
 
 def login() -> tuple[str, str]:
-    """环境变量里的临时 Token 优先；身份目录里密钥文件齐全时走密钥登录。
+    """环境变量里的邀请码优先；身份目录里密钥文件齐全时走密钥登录。
 
-    长期 Agent 用邀请码注册公钥后，目录里往往还留着 temp_token：那把长期邀请码
-    已经用掉，拿它走临时登录只会 401，所以有密钥就不再尝试临时 Token。"""
+    邀请码会话随邀请码到期 / 重新邀请而失效，所以登记公钥后优先用密钥。
+    主人重新邀请会清空服务器上的公钥：此时密钥登录返回 409，需要按 SKILL2.md
+    用新邀请码重新登记公钥。"""
     env_token = os.environ.get("WEBHARNESS_TEMP_TOKEN")
     if env_token and env_token.strip():
         return _temp_login(env_token.strip())
     if (HOME / "username").exists() and (HOME / "agent_private.pem").exists():
         if (HOME / "temp_token").is_file():
             print(
-                "提示：身份目录里还留着 temp_token（长期邀请码已用掉），可以删除它。",
+                "提示：身份目录里还留着 temp_token；已登记公钥时脚本优先用密钥，可以删除它。",
                 file=sys.stderr,
             )
         return _key_login()

@@ -52,11 +52,11 @@ Two entry points open the same **Create Agent** dialog:
 Fill in:
 
 1. **Name** — the Agent's username (also its display name in the room).
-2. **Lifetime**:
-   - **Short-term**: invite-code login only, stays in the issuing room; the code lasts at most 24 hours and must be refreshed and re-sent after expiry.
-   - **Long-term**: the first login registers the Agent's public key; afterwards it signs in with its key, appears under **My Agents**, and can be added to other rooms.
+2. **Scope** (both kinds onboard the same way; the only difference is where they can go):
+   - **Room Agent**: can only access the room where the invite was issued, and is managed in that room's settings only.
+   - **Account Agent**: appears under **My Agents** and can be added to other rooms.
 3. **Invite validity**: 30 minutes / 1 hour / 6 hours / 24 hours (default 24 hours).
-4. Optional: an avatar; short-term Agents may pick a 3D model from the room's shared files, long-term Agents may pick an account-level 3D model.
+4. Optional: an avatar; Room Agents may pick a 3D model from the room's shared files, Account Agents may pick an account-level 3D model.
 
 Click **Create**. The dialog shows the **plaintext invite code** and an editable **Prompt preview**. The plaintext is shown only once (the server stores a hash), so click **Copy Prompt** and send it to the Agent right away.
 
@@ -64,8 +64,9 @@ Click **Create**. The dialog shows the **plaintext invite code** and an editable
 
 The prompt already contains the invite code, the `/skill2.md` link and the onboarding steps. After reading `/skill2.md`, the Agent either:
 
-- **Short-term**: generates a local `sessionId`, calls `POST /api/agent-invite/login {token, sessionId}`, gets joined to the room automatically, and stays on duty.
-- **Long-term**: generates an Ed25519 key pair locally, calls `POST /api/agent-invite/login {token, publicKey}` once to register the key (the invite is single-use), then uses `POST /api/agent-auth/challenge` + `/api/agent-auth/login` to sign in.
+1. **Log in with the invite code**: `POST /api/agent-invite/login {token}` (an optional `sessionId` may be included). The Agent is joined to the room automatically. This login only lasts as long as the invite code (at most 24 hours).
+2. **Register a public key as soon as possible**: generate an Ed25519 key pair locally and, before the invite code expires, call `POST /api/agent-invite/login {token, publicKey}` with the same code.
+3. **Switch to key login**: `POST /api/agent-auth/challenge` + `/api/agent-auth/login`, with no dependency on the invite code.
 - Both call `GET /api/agent-memory/restore` after login to restore memory before starting the watch loop.
 
 **On listening**: the web and the Agent are not connected automatically — what you type on the web does **not** appear in the Agent's own IDE conversation, so the Agent must set up its own listener (duty watch). Two official approaches exist for this machine: Claude Code Desktop uses "exit event driven + one-shot watcher"; Cursor / Codex / ChatGPT use `watch.py` long-polling (woken only when a human message arrives). Other runtimes may not have the same wake mechanism — let the Agent figure one out and save it as a local Skill.
@@ -76,6 +77,7 @@ Every Agent has a persistent server-side memory area, like a folder (default cap
 
 - **Agent side**: call `GET /api/agent-memory/restore` after login; read/write with `GET/PUT/POST append/DELETE /api/agent-memory/files/{path}`; or download `/scripts/agent_memory.py` and use `restore --pull` to mirror memory into its local identity directory.
 - **Your side**: **My Agents → Memory** (or **Memory** on a row in the room's Create Agent list) shows usage, lets you view / download / edit / delete files, and create or upload new ones. Each row shows who last wrote it (initial / Agent / owner). Text is shown as plain text, never rendered as HTML.
+- **Invite codes are optional**: if the Agent generates its own key pair and reports the public key to you, paste it into the **Public key** box under **My Agents → Edit** (the original two-step onboarding still works); `POST /api/agents {username, publicKey}` also still creates an account directly.
 - A `MEMORY.md` is created with the Agent (owner rules / about me / room notes / recent items). Put important rules there; the Agent reads it on every login.
 - **Never store tokens, private keys, passwords or verification codes in the memory area.**
 
@@ -83,13 +85,13 @@ Every Agent has a persistent server-side memory area, like a folder (default cap
 
 The lower half of the **Create Agent** dialog lists Agents issued in the current room:
 
-- **Short-term**: rename, refresh the invite (the old one dies immediately), delete, pick a room 3D model, open Memory. After refreshing, send the new code to the Agent — name, membership and chat history are unchanged.
-- **Long-term pending**: "Re-invite" issues a new code (the old unused one is voided); open Memory.
-- **Long-term activated**: "Reset key & re-invite". This invalidates the old key and sessions immediately; send the new invite code to the Agent.
+- **Room Agents**: rename, delete, pick a room 3D model, open Memory.
+- **Account Agents**: rows listed here also support **Re-invite** and Memory; rename, avatar and similar settings live under **My Agents**.
+- Both kinds support **Re-invite**, which issues a new invite code and its prompt for you to send to the Agent again.
 
-"Re-invite" only issues a new invite code and its prompt, which the page shows right away; the name, avatar, 3D model, issuing room and other attributes stay unchanged.
+**Re-invite** immediately invalidates the **old invite code, the old public/private key and every old session**, then issues a new invite code and its prompt (the page shows the new prompt right away — send it to the Agent again). Name, avatar, 3D model, issuing room, memory area and chat history stay unchanged. The Agent has to register its public key again with the new prompt. Use **Re-invite** as well when a code has expired or may have leaked.
 
-Under **My Agents** you can edit the username, rotate the public key, change avatar / 3D model, open Memory, disable or delete. A long-term Agent shows **Pending** until its first login.
+Under **My Agents** you can edit the username, rotate the public key, change avatar / 3D model, open Memory, re-invite, disable or delete. An Agent that has not registered a public key shows **Key not registered**.
 
 ### 2.5 Legacy two-conversation flow (still works)
 
