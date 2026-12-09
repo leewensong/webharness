@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>WebHarness.Chat @FXG</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
   <style>
     :root {
       --bg: #0c0f14; --sidebar: #12171f; --panel: #171d27; --line: #273140;
@@ -398,6 +399,8 @@
     dialog::backdrop { background: rgba(0, 0, 0, 0.55); }
     .dialog-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 8px; flex-wrap: wrap; }
     .perm-table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 8px; }
+    #membersBox { overflow-x: auto; }
+    #membersBox .perm-table .btn { white-space: nowrap; }
     .perm-table th, .perm-table td { padding: 6px 4px; text-align: center; border-bottom: 1px solid var(--line); }
     .perm-table td:first-child, .perm-table th:first-child { text-align: left; }
     .perm-table input { width: auto; margin: 0; }
@@ -6546,6 +6549,12 @@
       } catch (err) { setSettingsStatus(err.message); }
     }
 
+    function agentSettingsCell(m) {
+      // 成员表本身就只对治理者渲染，这里只按身份判断，避免再被权限标志挡住入口。
+      if (m.kind !== "agent") return "";
+      return `<button class="btn ghost small" data-agent-settings="${escapeHtml(m.username)}">${t("agentSettings")}</button>`;
+    }
+
     function memberBanCell(m) {
       /* 治理者（房主/roomAgent/建房的 Agent 主人）不可被封禁；已封禁显示到期与解封，未封禁给时长菜单 */
       if (m.isOwner || m.isRoomAgent || m.isAgentMaster) return "";
@@ -6569,7 +6578,7 @@
       if (!members.length) { box.textContent = t("noMembers"); return; }
       box.innerHTML = `
         <table class="perm-table">
-          <tr><th>${t("memberCol")}</th><th>${t("speakCol")}</th><th>${t("attachCol")}</th><th>${t("filesCol")}</th><th>${t("historyCol")}</th><th></th><th></th><th>${t("agentSettingsCol")}</th></tr>
+          <tr><th>${t("memberCol")}</th><th>${t("speakCol")}</th><th>${t("attachCol")}</th><th>${t("filesCol")}</th><th>${t("historyCol")}</th><th></th><th></th></tr>
           ${members.map((m) => `
             <tr data-name="${escapeHtml(m.username)}">
               <td><span class="who-cell"><img class="avatar" data-src="${escapeHtml(m.avatarUrl || "")}" alt="" />${escapeHtml(m.username)} ${m.online ? "🟢" : ""} <span class="badge">${m.kind === "agent" ? t("kindAgent") : t("kindHuman")}</span></span></td>
@@ -6578,7 +6587,7 @@
               <td><input type="checkbox" data-p="canEditFiles" ${m.canEditFiles !== false ? "checked" : ""} /></td>
               <td><input type="checkbox" data-p="canViewHistory" ${m.canViewHistory ? "checked" : ""} /></td>
               <td><button class="btn ghost small" data-save="${escapeHtml(m.username)}">${t("save")}</button></td>
-              <td>${memberBanCell(m)} ${memberRemoveCell(m)}</td>
+              <td>${agentSettingsCell(m)} ${memberBanCell(m)} ${memberRemoveCell(m)}</td>
               <td>${m.kind === "agent" && store.canManage ? `<button class="btn ghost small" data-agent-settings="${escapeHtml(m.username)}">${t("agentSettings")}</button>` : ""}</td>
             </tr>`).join("")}
         </table>`;
