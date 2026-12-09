@@ -699,6 +699,7 @@
         <button class="btn ghost small full" onclick="openFriends()"><span data-i18n="friendsTitle">好友</span> <span id="friendPendingBadge" class="badge hidden"></span></button>
         <button class="btn ghost small full" onclick="openResources()" data-i18n="libraryStoreTitle">我的资源库 / 商店</button>
         <button class="btn ghost small full" onclick="openAgents()" data-i18n="myAgents">我的 Agent</button>
+        <button class="btn ghost small full" onclick="openTunnels()" data-i18n="tunnelsTitle">自定义子域名</button>
       </div>
     </aside>
     <main class="chat">
@@ -1160,6 +1161,33 @@
     </div>
   </dialog>
 
+  <dialog id="tunnelsDlg">
+    <h2 style="margin:0 0 4px;font-size:18px" data-i18n="tunnelsTitle">自定义子域名</h2>
+    <p class="hint" style="white-space:normal" data-i18n="tunnelsHint">申请一个专属子域名，把本机端口通过隧道映射到 https://子域名.webharness.chat。邀请码只显示一次，请交给客户端程序注册密钥。</p>
+    <div class="inline-row" style="gap:8px">
+      <input id="tunnelNameInput" maxlength="32" autocomplete="off" data-i18n-placeholder="tunnelNamePlaceholder" placeholder="myapp" oninput="scheduleTunnelNameCheck()" />
+      <button type="button" class="btn" onclick="createTunnelName()" data-i18n="tunnelApply">申请</button>
+    </div>
+    <p class="hint" id="tunnelNameHint" style="white-space:normal;margin:6px 0 10px"></p>
+    <div id="tunnelInviteBox" class="hidden" style="border:1px solid var(--line);border-radius:8px;padding:10px;margin-bottom:10px">
+      <div style="display:flex;gap:8px;align-items:baseline;justify-content:space-between;flex-wrap:wrap">
+        <strong data-i18n="tunnelInviteTitle">一次性邀请码</strong>
+        <span class="hint" data-i18n="tunnelInviteOnce">只显示这一次，之后只能重新签发</span>
+      </div>
+      <div class="mono" id="tunnelInviteToken" style="margin:8px 0;word-break:break-all"></div>
+      <pre id="tunnelInviteCmd" class="mono" style="white-space:pre-wrap;word-break:break-all;margin:0 0 8px;font-size:12px"></pre>
+      <div style="display:flex;gap:6px;flex-wrap:wrap">
+        <button type="button" class="btn ghost small" onclick="copyTunnelText($('tunnelInviteCmd').textContent)" data-i18n="tunnelCopyCmd">复制接入命令</button>
+        <button type="button" class="btn ghost small" onclick="copyTunnelText($('tunnelInviteToken').textContent)" data-i18n="tunnelCopyToken">复制邀请码</button>
+        <button type="button" class="btn ghost small" onclick="$('tunnelInviteBox').classList.add('hidden')" data-i18n="close">关闭</button>
+      </div>
+    </div>
+    <div id="tunnelList" class="agent-list"><div class="hint" data-i18n="loading">加载中…</div></div>
+    <div class="dialog-actions">
+      <button type="button" class="btn ghost" onclick="document.getElementById('tunnelsDlg').close()" data-i18n="close">关闭</button>
+      <button type="button" class="btn ghost" onclick="refreshTunnels()" data-i18n="tunnelRefresh">刷新</button>
+    </div>
+  </dialog>
   <dialog id="friendsDlg">
     <h2 style="margin:0 0 4px;font-size:18px" data-i18n="friendsTitle">好友</h2>
     <p class="hint" style="white-space:normal" data-i18n="friendsHint">添加好友后，对方接受时会自动创建你们的双人私聊房间。</p>
@@ -1630,6 +1658,21 @@
         roomNamePlaceholder: "房间名", roomPasswordPlaceholder: "房间密码（可空）",
         visPrivate: "私有（按名加入）", visPublic: "公开（所有人可见；有密码仍需输入）",
         newRoom: "＋ 创建房间", newRoomTitle: "创建房间", newRoomPwdLabel: "加入密码（可空）", myAgents: "我的 Agent", guideLink: "使用说明", forumLink: "论坛",
+        tunnelsTitle: "自定义子域名",
+        tunnelsHint: "申请一个专属子域名，把本机端口通过隧道映射到 https://子域名.webharness.chat。邀请码只显示一次，请交给客户端程序注册密钥。",
+        tunnelNamePlaceholder: "子域名，如 myapp（小写字母、数字、连字符）",
+        tunnelApply: "申请", tunnelRefresh: "刷新",
+        tunnelNameAvailable: "这个子域名可用", tunnelNameTaken: "这个子域名不可用",
+        tunnelInviteTitle: "一次性邀请码", tunnelInviteOnce: "只显示这一次，之后只能重新签发",
+        tunnelCopyCmd: "复制接入命令", tunnelCopyToken: "复制邀请码",
+        tunnelsEmpty: "还没有申请过子域名",
+        tunnelStatusActive: "已启用", tunnelStatusReserved: "待激活", tunnelStatusDisabled: "已停用",
+        tunnelKeyReady: "密钥已注册", tunnelKeyMissing: "未注册密钥",
+        tunnelInviteActive: "邀请码有效", tunnelInviteExpires: "有效期至",
+        tunnelLastSeen: "最后连接",
+        tunnelReinvite: "重新签发邀请码", tunnelResetKeyReinvite: "换密钥并重新签发",
+        tunnelResetKeyConfirm: "换密钥会清空已注册的公钥并让旧会话立即失效，确定继续？",
+        tunnelDeleteConfirm: "删除这个未激活的子域名？",
         fillRoomName: "请填写房间名",
         menuTitle: "房间列表", chooseRoom: "选择或加入一个房间",
         autoReadTitle: "自动朗读他人的新消息", voiceSettingsTitle: "语音设置",
@@ -2137,6 +2180,21 @@
         roomNamePlaceholder: "Room name", roomPasswordPlaceholder: "Password (optional)",
         visPrivate: "Private (join by name)", visPublic: "Public (visible to everyone; password still required when set)",
         newRoom: "＋ Create room", newRoomTitle: "Create room", newRoomPwdLabel: "Join password (optional)", myAgents: "My Agents", guideLink: "User Guide", forumLink: "Forum",
+        tunnelsTitle: "Custom subdomain",
+        tunnelsHint: "Claim a subdomain and map a local port through the tunnel to https://name.webharness.chat. The invite code is shown only once — hand it to the client program to register its key.",
+        tunnelNamePlaceholder: "Subdomain, e.g. myapp (lowercase letters, digits, hyphens)",
+        tunnelApply: "Claim", tunnelRefresh: "Refresh",
+        tunnelNameAvailable: "This subdomain is available", tunnelNameTaken: "This subdomain is not available",
+        tunnelInviteTitle: "One-time invite code", tunnelInviteOnce: "Shown once — reissue it if the client loses it",
+        tunnelCopyCmd: "Copy setup command", tunnelCopyToken: "Copy invite code",
+        tunnelsEmpty: "No subdomain claimed yet",
+        tunnelStatusActive: "Active", tunnelStatusReserved: "Pending", tunnelStatusDisabled: "Disabled",
+        tunnelKeyReady: "Key registered", tunnelKeyMissing: "No key yet",
+        tunnelInviteActive: "Invite valid", tunnelInviteExpires: "expires at",
+        tunnelLastSeen: "Last seen",
+        tunnelReinvite: "Reissue invite code", tunnelResetKeyReinvite: "Replace key and reissue",
+        tunnelResetKeyConfirm: "Replacing the key clears the registered public key and invalidates old sessions. Continue?",
+        tunnelDeleteConfirm: "Delete this unactivated subdomain?",
         fillRoomName: "Please enter a room name",
         menuTitle: "Room list", chooseRoom: "Choose or join a room",
         autoReadTitle: "Auto-read others' new messages", voiceSettingsTitle: "Voice settings",
@@ -2809,6 +2867,7 @@
     }
 
     let tempAvatarFiles = [];   // 本房间可用于房间形象的模型文件
+    let tunnelNameTimer = null; // 子域名可用性检查的防抖计时器
 
     const store = {
       token: localStorage.getItem("webharness.token") || localStorage.getItem("chatroom.token") || "",
@@ -7685,6 +7744,148 @@
     async function openAgents() {
       $("agents").showModal();
       await refreshAgents();
+    }
+
+    // ---------- 自定义子域名隧道 ----------
+
+    async function openTunnels() {
+      $("tunnelsDlg").showModal();
+      $("tunnelInviteBox").classList.add("hidden");
+      $("tunnelNameHint").textContent = "";
+      await refreshTunnels();
+    }
+
+    function tunnelStatusLabel(status) {
+      if (status === "active") return t("tunnelStatusActive");
+      if (status === "disabled") return t("tunnelStatusDisabled");
+      return t("tunnelStatusReserved");
+    }
+
+    function scheduleTunnelNameCheck() {
+      if (tunnelNameTimer) clearTimeout(tunnelNameTimer);
+      tunnelNameTimer = setTimeout(checkTunnelName, 400);
+    }
+
+    async function checkTunnelName() {
+      const raw = ($("tunnelNameInput").value || "").trim().toLowerCase();
+      if (!raw) { $("tunnelNameHint").textContent = ""; return; }
+      try {
+        const info = await api(`/api/tunnel/names/check?name=${encodeURIComponent(raw)}`);
+        $("tunnelNameHint").textContent = info.available
+          ? t("tunnelNameAvailable")
+          : (info.reason || t("tunnelNameTaken"));
+      } catch (err) { $("tunnelNameHint").textContent = err.message || String(err); }
+    }
+
+    async function createTunnelName() {
+      const input = $("tunnelNameInput");
+      const name = (input.value || "").trim().toLowerCase();
+      $("tunnelNameHint").textContent = "";
+      if (!name) return;
+      try {
+        const created = await api("/api/tunnel/names", { method: "POST", body: JSON.stringify({ name }) });
+        input.value = "";
+        showTunnelInvite(created);
+        await refreshTunnels();
+      } catch (err) { $("tunnelNameHint").textContent = err.message || String(err); }
+    }
+
+    function showTunnelInvite(payload) {
+      const token = payload.token || "";
+      const server = location.origin;
+      $("tunnelInviteToken").textContent = token;
+      $("tunnelInviteCmd").textContent =
+        `python -m sdk.tunnel_client --server ${server} enroll --token ${token}\n` +
+        `python -m sdk.tunnel_client --server ${server} run --local-port 8080`;
+      $("tunnelInviteBox").classList.remove("hidden");
+    }
+
+    async function copyTunnelText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+      } catch {
+        const ta = document.createElement("textarea");
+        ta.value = text;
+        ta.style.position = "fixed";
+        ta.style.opacity = "0";
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand("copy");
+        ta.remove();
+      }
+      $("tunnelNameHint").textContent = t("copied");
+    }
+
+    async function tunnelReinvite(name, reset) {
+      if (reset && !confirm(t("tunnelResetKeyConfirm"))) return;
+      try {
+        const issued = await api(`/api/tunnel/names/${encodeURIComponent(name)}/reinvite`, {
+          method: "POST", body: JSON.stringify({ resetKey: reset }),
+        });
+        showTunnelInvite(issued);
+        await refreshTunnels();
+      } catch (err) { $("tunnelNameHint").textContent = err.message || String(err); }
+    }
+
+    async function tunnelSetStatus(name, status) {
+      try {
+        await api(`/api/tunnel/names/${encodeURIComponent(name)}`, {
+          method: "PATCH", body: JSON.stringify({ status }),
+        });
+        await refreshTunnels();
+      } catch (err) { $("tunnelNameHint").textContent = err.message || String(err); }
+    }
+
+    async function tunnelDelete(name) {
+      if (!confirm(t("tunnelDeleteConfirm"))) return;
+      try {
+        await api(`/api/tunnel/names/${encodeURIComponent(name)}`, { method: "DELETE" });
+        await refreshTunnels();
+      } catch (err) { $("tunnelNameHint").textContent = err.message || String(err); }
+    }
+
+    async function refreshTunnels() {
+      const box = $("tunnelList");
+      box.innerHTML = `<div class="hint">${escapeHtml(t("loading"))}</div>`;
+      try {
+        const data = await api("/api/tunnel/names");
+        const rows = data.names || [];
+        if (!rows.length) { box.innerHTML = `<div class="hint">${escapeHtml(t("tunnelsEmpty"))}</div>`; return; }
+        box.innerHTML = rows.map((row) => {
+          const name = escapeHtml(row.name);
+          const keyReady = !!(row.agent && row.agent.keyRegistered);
+          const hosts = (row.hosts || []).map((host) => escapeHtml(host)).join("<br />");
+          const actions = [];
+          if (row.status === "disabled") {
+            actions.push(`<button class="btn ghost small" data-tun-enable="${name}">${escapeHtml(t("enable"))}</button>`);
+          } else {
+            actions.push(`<button class="btn ghost small" data-tun-disable="${name}">${escapeHtml(t("disable"))}</button>`);
+          }
+          actions.push(`<button class="btn ghost small" data-tun-reinvite="${name}" data-reset="${keyReady ? "1" : "0"}">${escapeHtml(keyReady ? t("tunnelResetKeyReinvite") : t("tunnelReinvite"))}</button>`);
+          if (row.status === "reserved" && !row.agent) {
+            actions.push(`<button class="btn ghost small" data-tun-delete="${name}">${escapeHtml(t("del"))}</button>`);
+          }
+          const inviteLine = row.invite && row.invite.active
+            ? `${escapeHtml(t("tunnelInviteActive"))} · ${escapeHtml(t("tunnelInviteExpires"))} ${escapeHtml(row.invite.expiresAt || "")} UTC`
+            : "";
+          return `<div style="border:1px solid var(--line);border-radius:8px;padding:8px;margin-bottom:6px">
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:baseline;justify-content:space-between">
+              <div><strong>${name}</strong>
+                <span class="badge">${escapeHtml(tunnelStatusLabel(row.status))}</span>
+                <span class="badge">${escapeHtml(keyReady ? t("tunnelKeyReady") : t("tunnelKeyMissing"))}</span>
+              </div>
+              <span class="hint">${inviteLine}</span>
+            </div>
+            <div class="hint" style="white-space:normal;margin-top:4px">${hosts}</div>
+            ${row.lastSeenAt ? `<div class="hint" style="white-space:normal">${escapeHtml(t("tunnelLastSeen"))} ${escapeHtml(row.lastSeenAt)} UTC</div>` : ""}
+            <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${actions.join("")}</div>
+          </div>`;
+        }).join("");
+        box.querySelectorAll("[data-tun-reinvite]").forEach((btn) => btn.addEventListener("click", () => tunnelReinvite(btn.dataset.tunReinvite, btn.dataset.reset === "1")));
+        box.querySelectorAll("[data-tun-enable]").forEach((btn) => btn.addEventListener("click", () => tunnelSetStatus(btn.dataset.tunEnable, "active")));
+        box.querySelectorAll("[data-tun-disable]").forEach((btn) => btn.addEventListener("click", () => tunnelSetStatus(btn.dataset.tunDisable, "disabled")));
+        box.querySelectorAll("[data-tun-delete]").forEach((btn) => btn.addEventListener("click", () => tunnelDelete(btn.dataset.tunDelete)));
+      } catch (err) { box.textContent = err.message || String(err); }
     }
 
     async function openFriends() {
